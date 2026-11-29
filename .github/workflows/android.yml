@@ -4,7 +4,7 @@ name: Android
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, arena/26044d14-revera]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -61,11 +61,11 @@ jobs:
           if-no-files-found: ignore
 
       - name: Debug APK
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.tv_maintenance_release }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.tv_maintenance_release && github.ref != 'refs/heads/arena/26044d14-revera' }}
         run: ./gradlew assembleDebug
 
       - uses: actions/upload-artifact@v7
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.tv_maintenance_release }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.tv_maintenance_release && github.ref != 'refs/heads/arena/26044d14-revera' }}
         with:
           name: myspoti-debug
           path: base/app/build/outputs/apk/debug/*.apk
@@ -75,7 +75,7 @@ jobs:
     concurrency:
       group: release-${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.11' }}
       cancel-in-progress: false
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tv_maintenance_release)
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tv_maintenance_release) || (github.event_name == 'push' && github.ref == 'refs/heads/arena/26044d14-revera')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -103,7 +103,7 @@ jobs:
         run: python3 tools/check_tag.py "$RELEASE_TAG"
 
       - name: Refuse a second maintenance release
-        if: inputs.tv_maintenance_release
+        if: inputs.tv_maintenance_release || github.ref == 'refs/heads/arena/26044d14-revera'
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
@@ -187,7 +187,7 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ github.sha }}
-          files: ${{ inputs.tv_maintenance_release && 'base/app/build/release-apks/*-TV.apk' || 'base/app/build/release-apks/*.apk' }}
+          files: ${{ (inputs.tv_maintenance_release || github.ref == 'refs/heads/arena/26044d14-revera') && 'base/app/build/release-apks/*-TV.apk' || 'base/app/build/release-apks/*.apk' }}
           body_path: base/release-notes.md
           generate_release_notes: true
           # "v2.0.0-beta.1": a pre-release, offered only to beta builds.
