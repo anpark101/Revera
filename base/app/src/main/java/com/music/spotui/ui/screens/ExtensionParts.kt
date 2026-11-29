@@ -99,6 +99,8 @@ import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.tone
+import com.music.spotui.ui.tv.Tv
+import com.music.spotui.ui.tv.TvInstallPrompt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -183,6 +185,12 @@ internal fun rememberPackagePicker(): () -> Unit {
  */
 @Composable
 internal fun InstallPrompt() {
+    // On a TV the remote can't scroll a dialog's body, so the permission consent it holds would
+    // be unreachable. Hand the prompt to the TV's full-screen, scrollable page instead.
+    if (Tv.isTv(LocalContext.current)) {
+        TvInstallPrompt()
+        return
+    }
     val p = pending.collectAsState().value ?: return
     ProtectedSurfaceEffect(ProtectedSurface.INSTALL)
     val ctx = LocalContext.current

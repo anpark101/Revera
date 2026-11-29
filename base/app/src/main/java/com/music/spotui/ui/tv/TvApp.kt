@@ -106,6 +106,7 @@ import com.music.spotui.ui.viewmodel.HomeViewModel
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Android TV: a version of the app made for the remote. A floating bar of tabs (Home, Your
@@ -337,12 +338,25 @@ private fun TvSearch(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     val field = remember { FocusRequester() }
     LaunchedEffect(asked) {
-        if (asked.isBlank()) return@LaunchedEffect
-        failed = false
-        when (val r = Graph.api.searchEverything(asked).first { it !is Response.Loading }) {
-            is Response.Success -> found = r.data
-            else -> failed = true
+        if (asked.isBlank()) {
+            found = null
+            failed = false
+            return@LaunchedEffect
         }
+        found = null
+        failed = false
+        // Search answers in steps: songs/albums/artists/playlists first, then podcasts and episodes,
+        // each a `Success`. Collect the last one so the full result shows, and never let the flow
+        // throw (a flow that never answers a non-Loading value would otherwise crash via `first`).
+        var result: SearchResults? = null
+        runCatching {
+            withTimeoutOrNull(30_000) {
+                Graph.api.searchEverything(asked).collect { r ->
+                    if (r is Response.Success) result = r.data
+                }
+            }
+        }
+        if (result == null) failed = true else found = result
     }
     LaunchedEffect(Unit) { runCatching { delay(80); field.requestFocus() } }
     Column(Modifier.fillMaxSize().padding(top = 16.dp)) {

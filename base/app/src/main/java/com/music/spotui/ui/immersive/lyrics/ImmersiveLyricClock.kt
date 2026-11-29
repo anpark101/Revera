@@ -23,6 +23,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.look.LyricClock
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.delayNanos
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
 
@@ -64,9 +65,6 @@ internal const val LYRICS_WORD_FPS = 60
 /** Line-synced lyrics: only a line change moves them (its own animation runs at the screen's rate). */
 internal const val LYRICS_LINE_FPS = 20
 
-/** A frame's own time within the period (see rememberFrameClock). */
-private const val FRAME_SLACK_MS = 4L
-
 private fun playerPosition(): Long = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
 
 /** Where the song whose words are shown is: during the first half of a mix, the song going out. */
@@ -104,7 +102,10 @@ internal fun rememberLyricsPlayhead(trackKey: Any, playing: Boolean, fps: Int = 
                 head.engine.restart()
                 head.lastReadAtMs = Double.NaN
                 while (isActive) {
-                    withFrameNanos { frameNanos ->
+                    // The frame's own start, to pace the tick to the intended rate below.
+                    var frameNanos = 0L
+                    withFrameNanos { it ->
+                        frameNanos = it
                         // Frame time is preferred for being evenly spaced where it is on the
                         // System.nanoTime clock; anywhere it is not, the real clock is used.
                         val system = System.nanoTime()
@@ -136,8 +137,12 @@ internal fun rememberLyricsPlayhead(trackKey: Any, playing: Boolean, fps: Int = 
                             discontinuity = head.discontinuity,
                         )
                     }
-                    // Nothing asks for a frame until the next tick: the LTPO screen can step down.
-                    delay((periodMs - FRAME_SLACK_MS).coerceAtLeast(0))
+                    // Pace the tick to the intended rate: wait out the rest of the period from the
+                    // frame's own start, so a word-synced sweep runs at [fps] rather than one frame
+                    // plus a fixed sleep (which ran it below the rate named and read as lag). The
+                    // LTPO screen can step down in the gap.
+                    val targetNs = frameNanos + periodMs * 1_000_000L
+                    delayNanos((targetNs - System.nanoTime()).coerceAtLeast(0L))
                 }
             }
         }
