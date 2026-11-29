@@ -79,9 +79,10 @@ internal const val LYRICS_LINE_FPS = 30
 private const val FRAME_SLACK_MS = 4L
 
 private fun playerPosition(): Long = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
+private val DEFAULT_LYRICS_POSITION: () -> Long = ::playerPosition
 
 /** Where the song whose words are shown is: during the first half of a mix, the song going out. */
-internal var lyricsPosition: () -> Long = ::playerPosition
+internal var lyricsPosition: () -> Long = DEFAULT_LYRICS_POSITION
 
 /**
  * The song position, ticking while [playing]: [fps] frames a second at most, VSYNC-locked on TV
@@ -142,7 +143,7 @@ internal fun rememberLyricsPlayhead(trackKey: Any, playing: Boolean, fps: Int = 
                         head.lastReadMs = position
                         head.lastReadAtMs = now
 
-                        val engineSample = if (lyricsPosition === ::playerPosition) SongPlayer.getLyricsEngineSample() else null
+                        val engineSample = if (lyricsPosition === DEFAULT_LYRICS_POSITION) SongPlayer.getLyricsEngineSample() else null
                         val reportMs: Long
                         val reportAtMs: Double
                         if (engineSample != null) {
