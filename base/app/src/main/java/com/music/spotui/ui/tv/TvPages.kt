@@ -319,10 +319,18 @@ internal fun TvSectionTitle(title: String, modifier: Modifier = Modifier.padding
 /** A titled row of cards, as Jetcaster's Catalog sections: the row gives the focus back to the card it last had. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun TvShelf(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+internal fun TvShelf(
+    title: String,
+    restoreFocus: Boolean = true,
+    content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
+) {
     Column(Modifier.fillMaxWidth()) {
         TvSectionTitle(title, Modifier.padding(start = TvSpace.start))
-        LazyRow(Modifier.focusRestorer(), contentPadding = PaddingValues(horizontal = TvSpace.start, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(TvSpace.item), content = content)
+        LazyRow(
+            if (restoreFocus) Modifier.focusRestorer() else Modifier,
+            contentPadding = PaddingValues(horizontal = TvSpace.start, vertical = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(TvSpace.item),
+            content = content,
+        )
     }
 }

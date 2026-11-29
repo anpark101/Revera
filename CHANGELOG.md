@@ -4,10 +4,14 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
+## 1.0.11
+
+- **Android TV extensions**: the extension install dialog now uses a TV-safe scrollable window where every permission row, conflict choice, and the risk consent checkbox can be traversed and accepted with a D-pad remote, with pinned Cancel/Install buttons and focus rings across extension screens.
+- **Android TV search**: fixes search crashes on TV caused by main-thread network dispatch, duplicate lazy item keys, dynamic shelf focus restoration, non-Spotify catalog album/playlist URIs, and unisolated provider/JS stack errors.
+- **Android TV lyrics & BitChord stage**: replaces per-line GPU blur and extra glow passes on TV for smooth 60 fps VSYNC-locked lyrics, anchors `LyricClock` to real audio engine sample timestamps with `< 150 ms` drift correction, adds a fullscreen BitChord lyric stage toggle, and pauses auto-scroll while browsing lines with D-pad.
+- **Android TV lyrics size & sync offset**: adds live remote controls on Now Playing and in TV Settings to scale lyrics up to 200% (`85%`–`200%`) and fine-tune HDMI/soundbar sync offset in `±100 ms` steps.
 - **Native Spotify playback**: rapid Next taps can jump directly to their destination when the current queue is known.
-
 - **Native Spotify playback**: slow background preloading no longer blocks Next. Cold playback requests the header and first audio fragment together. Seeking reuses buffered startup audio and does not wait for an unrelated preload.
-
 - **Native Spotify playback**: fixes playback stopping on the last song of a list. The end-of-list event now carries the song so autoplay survives a device change, a Connect transfer no longer holds up the next command's acknowledgement (rapid Next taps no longer wait seconds per song), a device that takes playback without being picked here is undone so the music comes back to the phone, and a dropped dealer connection re-registers and resumes the song from where it stopped even when the app was marked paused.
 
 ## 1.0.10

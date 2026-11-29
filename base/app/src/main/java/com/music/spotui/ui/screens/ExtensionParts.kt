@@ -11,6 +11,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +53,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -60,8 +63,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -74,6 +82,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavController
 import app.myspoti.engine.R
 import app.myspoti.extensions.Ask
@@ -99,10 +109,26 @@ import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.tone
+import com.music.spotui.ui.tv.Tv
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Crisp TV remote focus outline + soft highlight on extension prompts, permission rows and buttons. */
+internal fun Modifier.tvExtFocus(
+    shape: Shape = RoundedCornerShape(10.dp),
+    ringColor: Color = Color.White,
+): Modifier = composed {
+    val ctx = LocalContext.current
+    if (!Tv.isTv(ctx)) return@composed this
+    var focused by remember { mutableStateOf(false) }
+    this
+        .onFocusChanged { focused = it.isFocused }
+        .border(if (focused) 2.dp else 0.dp, if (focused) ringColor else Color.Transparent, shape)
+        .background(if (focused) ringColor.copy(alpha = 0.12f) else Color.Transparent, shape)
+}
 
 // The pieces the extension screens share: the install prompt (the trust model: what it asks, the
 // clashes, the third-party notice and the one tick that the user installs at their own risk), the
@@ -197,6 +223,160 @@ internal fun InstallPrompt() {
     // An update asking nothing new of an extension whose notice was accepted needs no tick.
     val askRisk = plan !is InstallPlan.NotNewer && (!silentUpdate || m.id !in registry.noticeAccepted)
     val dismiss = { pending.value = null }
+    val confirmInstall = {
+        pending.value = null
+        val choice = keepNew.toMap()
+        // Not the prompt's scope: closing the prompt cancelled it, and the cancelled
+        // (yet finished) install showed as an error.
+        installScope.launch {
+            runCatching { Extensions.install(p.zip, p.pkg, Grants.keys(m), p.source, clashes, { choice[it] != false }, noticeAccepted = true, origin = p.origin) }.onFailure { toastError(ctx, it) }
+        }
+        Unit
+    }
+
+    if (Tv.isTv(ctx)) {
+        val scrollState = rememberScrollState()
+        val firstFocus = remember { FocusRequester() }
+        val riskFocus = remember { FocusRequester() }
+        val confirmFocus = remember { FocusRequester() }
+        val scope = rememberCoroutineScope()
+        LaunchedEffect(p) {
+            runCatching { delay(60); firstFocus.requestFocus() }
+        }
+        Dialog(
+            onDismissRequest = dismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth(0.88f)
+                    .heightIn(max = 480.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(tone(0xFF242428))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    ExtIcon(m.id, m.name, null, p.pkg.icon, 44.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(if (plan is InstallPlan.Fresh) R.string.extensions_prompt_title_install else R.string.extensions_prompt_title_update, m.name),
+                            color = AppText, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            stringResource(R.string.extensions_prompt_by, authorLine(m.author, p.origin?.repo), m.version, m.id),
+                            color = AppMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState),
+                ) {
+                    // Focusable top summary block so remote focus starts at the top of the scroll area
+                    // and pressing Down steps smoothly through every permission down to the agreement box.
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .focusRequester(firstFocus)
+                            .tvExtFocus(RoundedCornerShape(10.dp))
+                            .focusable()
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.extensions_prompt_source, if (p.source == "file") stringResource(R.string.extensions_prompt_source_file) else p.source),
+                            color = AppMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (m.description.isNotBlank()) Text(m.description, color = AppText, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+                        if (plan is InstallPlan.Update && m.changelog.isNotBlank()) {
+                            PromptHeader(R.string.extension_changelog)
+                            Text(m.changelog, color = AppText, fontSize = 13.sp)
+                        }
+                        Text(
+                            stringResource(R.string.extensions_prompt_sha, p.pkg.sha256.take(16) + "…"),
+                            color = AppMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    when {
+                        plan is InstallPlan.NotNewer -> Text(stringResource(R.string.extensions_prompt_not_newer, plan.installed.version), color = Warning, modifier = Modifier.padding(top = 10.dp))
+                        silentUpdate -> Text(stringResource(R.string.extensions_prompt_update_same_rights, (plan as InstallPlan.Update).from.version, m.version), color = AppText, modifier = Modifier.padding(top = 10.dp))
+                        else -> {
+                            PromptHeader(R.string.actions_title)
+                            val asks = m.asksShown().filter { plan !is InstallPlan.Update || it.key in newKeys || it.key in plan.refused }.sortedByDescending { it.critical }
+                            asks.forEach { a -> ActionRow(a, new = a.key in newKeys) }
+                            if (asks.any { it.critical }) Text(stringResource(R.string.actions_critical_warning), color = Warning, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                        }
+                    }
+                    if (plan !is InstallPlan.NotNewer) ClashChoices(m.name, clashes, keepNew)
+                    if (askRisk) {
+                        RiskBox(risk, modifier = Modifier.focusRequester(riskFocus)) { accepted ->
+                            risk = accepted
+                            if (accepted) scope.launch { delay(50); runCatching { confirmFocus.requestFocus() } }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                if (scrollState.canScrollForward && askRisk && !risk) {
+                    Text(
+                        "↓  " + stringResource(R.string.tv_ext_scroll_hint),
+                        color = Warning,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .tvExtFocus(RoundedCornerShape(8.dp), Warning)
+                            .clickable {
+                                scope.launch {
+                                    scrollState.animateScrollTo(scrollState.maxValue)
+                                    runCatching { riskFocus.requestFocus() }
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = 0.10f), modifier = Modifier.padding(top = 8.dp, bottom = 10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (askRisk && !risk) {
+                        Text(
+                            stringResource(R.string.extension_accept_tick_first),
+                            color = AppMuted, fontSize = 12.sp, modifier = Modifier.weight(1f),
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = dismiss,
+                        border = BorderStroke(1.dp, AppMuted.copy(alpha = 0.5f)),
+                        modifier = Modifier.tvExtFocus(RoundedCornerShape(50)),
+                    ) { Text(stringResource(R.string.extensions_cancel), color = AppText) }
+                    if (plan !is InstallPlan.NotNewer) {
+                        Button(
+                            enabled = !askRisk || risk,
+                            onClick = confirmInstall,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AppAccent,
+                                contentColor = Color.Black,
+                                disabledContainerColor = AppMuted.copy(alpha = 0.25f),
+                                disabledContentColor = AppText.copy(alpha = 0.5f),
+                            ),
+                            modifier = Modifier.focusRequester(confirmFocus).tvExtFocus(RoundedCornerShape(50), AppAccent),
+                        ) {
+                            Text(stringResource(if (plan is InstallPlan.Fresh) R.string.extensions_install else R.string.extensions_update), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
 
     com.music.spotui.ui.components.LookAlertDialog(
         onDismissRequest = dismiss,
@@ -235,15 +415,7 @@ internal fun InstallPrompt() {
             if (plan !is InstallPlan.NotNewer) {
                 TextButton(
                     enabled = !askRisk || risk,
-                    onClick = {
-                        pending.value = null
-                        val choice = keepNew.toMap()
-                        // Not the prompt's scope: closing the prompt cancelled it, and the cancelled
-                        // (yet finished) install showed as an error.
-                        installScope.launch {
-                            runCatching { Extensions.install(p.zip, p.pkg, Grants.keys(m), p.source, clashes, { choice[it] != false }, noticeAccepted = true, origin = p.origin) }.onFailure { toastError(ctx, it) }
-                        }
-                    },
+                    onClick = confirmInstall,
                 ) { Text(stringResource(if (plan is InstallPlan.Fresh) R.string.extensions_install else R.string.extensions_update), color = AppAccent) }
             }
         },
@@ -257,10 +429,19 @@ internal fun InstallPrompt() {
  * Also on the cards that wait for the user's OK on an installed extension.
  */
 @Composable
-internal fun RiskBox(accepted: Boolean, onAccepted: (Boolean) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(10.dp)).background(Warning.copy(alpha = 0.10f)).padding(10.dp)) {
+internal fun RiskBox(accepted: Boolean, modifier: Modifier = Modifier, onAccepted: (Boolean) -> Unit) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Warning.copy(alpha = 0.10f))
+            .tvExtFocus(RoundedCornerShape(10.dp), Warning)
+            .toggleable(accepted, role = Role.Checkbox, onValueChange = onAccepted)
+            .padding(10.dp),
+    ) {
         Text(stringResource(R.string.ext_third_party_notice), color = AppText, fontSize = 13.sp)
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).toggleable(accepted, role = Role.Checkbox, onValueChange = onAccepted)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
             Checkbox(checked = accepted, onCheckedChange = null, colors = CheckboxDefaults.colors(checkedColor = Warning))
             Text(stringResource(R.string.ext_risk_accept), color = AppText, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
         }
@@ -286,7 +467,14 @@ internal fun ClashChoices(newName: String, clashes: List<Clash>, keepNew: Mutabl
         }
         val state = if (c.kind == Clash.Kind.EXCLUSIVE) R.string.ext_clash_idle else R.string.ext_clash_off
         listOf(true, false).forEach { mine ->
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().toggleable(keepNew[c] == mine, role = Role.RadioButton) { keepNew[c] = mine }) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvExtFocus(RoundedCornerShape(8.dp))
+                    .toggleable(keepNew[c] == mine, role = Role.RadioButton) { keepNew[c] = mine }
+                    .padding(vertical = 2.dp, horizontal = 4.dp),
+            ) {
                 androidx.compose.material3.RadioButton(selected = keepNew[c] == mine, onClick = null)
                 Text(
                     if (mine) stringResource(R.string.ext_clash_keep_new, newName, stringResource(state)) else stringResource(R.string.ext_clash_keep_old, other),
@@ -345,7 +533,14 @@ internal fun ActionTile(a: Ask, size: Dp = 36.dp) {
 /** One action: icon, label, the author's reason (≤ 80 characters), hosts, "Critical", and "new in this version" when [new]. */
 @Composable
 internal fun ActionRow(a: Ask, new: Boolean = false) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+    val isTv = Tv.isTv(LocalContext.current)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isTv) Modifier.tvExtFocus(RoundedCornerShape(8.dp), if (a.critical) Warning else Color.White).focusable().padding(horizontal = 6.dp) else Modifier)
+            .padding(vertical = 5.dp),
+    ) {
         ActionTile(a)
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -460,7 +655,7 @@ internal fun ActionIcons(asks: List<Ask>, max: Int = 6) {
 internal fun StateButton(action: StoreAction, busy: Boolean, large: Boolean = false, onInstall: () -> Unit, onOpen: () -> Unit) {
     val h = if (large) 44.dp else 32.dp
     val pad = PaddingValues(horizontal = if (large) 24.dp else 14.dp)
-    val mod = Modifier.height(h).let { if (large) it.fillMaxWidth() else it.widthIn(min = 92.dp) }
+    val mod = Modifier.height(h).let { if (large) it.fillMaxWidth() else it.widthIn(min = 92.dp) }.tvExtFocus(RoundedCornerShape(50))
     val text = @Composable { id: Int -> Text(stringResource(id), fontSize = if (large) 15.sp else 13.sp, maxLines = 1) }
     when {
         busy -> Box(mod, contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp), color = AppAccent, strokeWidth = 2.dp) }
@@ -492,10 +687,17 @@ internal fun Page(titleRes: Int?, navController: NavController, title: String? =
         }
         return
     }
+    val isTv = Tv.isTv(LocalContext.current)
+    val canGoBack = !isTv || navController.previousBackStackEntry != null
     Column(Modifier.fillMaxSize().background(AppBackground).statusBarsPadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
-            IconButton(onClick = { navController.popBackStack() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = if (isTv) 16.dp else 4.dp, vertical = 4.dp)) {
+            if (canGoBack) {
+                IconButton(
+                    onClick = { navController.popBackStack() },
+                    modifier = Modifier.tvExtFocus(CircleShape),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)
+                }
             }
             Text(title ?: stringResource(titleRes!!), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

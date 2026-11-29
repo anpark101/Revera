@@ -162,6 +162,20 @@ class CatalogTest {
         assertEquals(1, chain.tracks("q").items.size)
     }
 
+    @Test fun aRuntimeFailureOrStackOverflowInOneProviderLeavesTheOthersAnswer() = runBlocking {
+        val runtimeBad = object : FakeProvider("bad-rt") {
+            override suspend fun searchTracks(query: String, offset: Int, limit: Int): Page<Hit> =
+                throw IllegalStateException("bridge crashed")
+        }
+        val stackBad = object : FakeProvider("bad-so") {
+            override suspend fun searchTracks(query: String, offset: Int, limit: Int): Page<Hit> =
+                throw StackOverflowError("deep js ast")
+        }
+        val good = FakeProvider("good", listOf(Hit(track("good:track:1", "Song", "Band"))))
+        val chain = ProviderChain(listOf(runtimeBad, stackBad, good))
+        assertEquals(listOf("good:track:1"), chain.tracks("q").items.map { it.uri })
+    }
+
     @Test fun allProvidersDownIsAnError() = runBlocking {
         val chain = ProviderChain(listOf(FakeProvider("a", down = true), FakeProvider("b", down = true)))
         assertTrue(runCatching { chain.tracks("q") }.exceptionOrNull() is ProviderDown)

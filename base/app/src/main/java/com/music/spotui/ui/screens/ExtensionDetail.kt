@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -506,9 +507,9 @@ private fun AcceptRow(accept: String, enabled: Boolean, tint: Color, onAccept: (
             onClick = onAccept,
             enabled = enabled,
             colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = tint, contentColor = Color.Black, disabledContainerColor = AppMuted.copy(alpha = 0.25f), disabledContentColor = AppText.copy(alpha = 0.6f)),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).tvExtFocus(RoundedCornerShape(50), tint),
         ) { Text(accept, fontWeight = FontWeight.SemiBold) }
-        if (keep != null) androidx.compose.material3.OutlinedButton(onClick = onKeep, modifier = Modifier.weight(1f)) { Text(keep, color = AppText) }
+        if (keep != null) androidx.compose.material3.OutlinedButton(onClick = onKeep, modifier = Modifier.weight(1f).tvExtFocus(RoundedCornerShape(50))) { Text(keep, color = AppText) }
     }
 }
 
@@ -548,7 +549,14 @@ private fun ChangeRow(c: app.myspoti.extensions.Change) {
         app.myspoti.extensions.Change.Kind.REPLACES -> stringResource(R.string.extension_change_replaces, c.key)
         app.myspoti.extensions.Change.Kind.CONFLICTS -> stringResource(R.string.extension_change_conflicts, c.key)
     }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    val isTv = com.music.spotui.ui.tv.Tv.isTv(LocalContext.current)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isTv) Modifier.tvExtFocus(RoundedCornerShape(8.dp), if (c.critical) Warning else Color.White).focusable().padding(horizontal = 6.dp) else Modifier)
+            .padding(vertical = 4.dp),
+    ) {
         ActionTile(ask, 32.dp)
         Column(Modifier.padding(start = 10.dp)) {
             Text(title, color = if (c.critical) Warning else AppText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)

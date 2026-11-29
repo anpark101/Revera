@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.focusable
@@ -60,13 +62,15 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -82,7 +86,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,6 +99,9 @@ import app.myspoti.engine.R
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.Features
 import com.music.spotui.data.entity.HomeSection
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.ContextPageModel
 import com.music.spotui.data.entity.HomeItem
@@ -317,7 +326,7 @@ private fun TvGrid(entries: List<LibraryEntry>, modifier: Modifier = Modifier, o
     val first = remember { FocusRequester() }
     LazyVerticalGrid(GridCells.Adaptive(180.dp), modifier, contentPadding = PaddingValues(horizontal = TvSpace.start, vertical = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(TvSpace.item), verticalArrangement = Arrangement.spacedBy(TvSpace.medium)) {
-        itemsIndexed(entries, key = { _, it -> it.uri.ifEmpty { it.folderUri.ifEmpty { it.spotifyId } } }) { i, e ->
+        itemsIndexed(entries, key = { i, it -> "$i:${it.uri.ifEmpty { it.folderUri.ifEmpty { it.spotifyId } } }" }) { i, e ->
             TvAlbumCard(e.name, e.subtitle, e.coverUri, 156.dp, round = ":artist:" in e.uri, modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) { onClick(e) }
         }
     }
@@ -325,58 +334,181 @@ private fun TvGrid(entries: List<LibraryEntry>, modifier: Modifier = Modifier, o
 }
 
 /**
- * Search: the field (the TV's own keyboard opens on it), then the songs in two columns and shelves
+ * Search: a TV-safe BasicTextField search bar (no Material3 TextField BringIntoView/IME crash),
+ * off-main-thread query execution with full fault isolation, then songs in two columns and shelves
  * of artists, albums, playlists and (podcasts on) shows.
  */
 @Composable
-private fun TvSearch(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
+internal fun TvSearch(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
     val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var query by remember { mutableStateOf("") }
     var asked by remember { mutableStateOf("") }
     var found by remember { mutableStateOf<SearchResults?>(null) }
+    var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    val field = remember { FocusRequester() }
-    LaunchedEffect(asked) {
-        if (asked.isBlank()) return@LaunchedEffect
-        failed = false
-        when (val r = Graph.api.searchEverything(asked).first { it !is Response.Loading }) {
-            is Response.Success -> found = r.data
-            else -> failed = true
+    var attempt by remember { mutableIntStateOf(0) }
+    val searchBtnFocus = remember { FocusRequester() }
+
+    // Live debounced search as the user types on remote / voice / keyboard.
+    LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            asked = ""
+            found = null
+            loading = false
+            failed = false
+            return@LaunchedEffect
+        }
+        if (trimmed.length >= 2 && trimmed != asked) {
+            delay(350)
+            asked = trimmed
         }
     }
-    LaunchedEffect(Unit) { runCatching { delay(80); field.requestFocus() } }
+
+    LaunchedEffect(asked, attempt) {
+        if (asked.isBlank()) return@LaunchedEffect
+        loading = true
+        failed = false
+        try {
+            withContext(Dispatchers.IO) {
+                Graph.api.searchEverything(asked).collect { r ->
+                    when (r) {
+                        is Response.Loading -> Unit
+                        is Response.Success -> withContext(Dispatchers.Main) {
+                            found = r.data
+                            loading = false
+                            failed = false
+                        }
+                        is Response.Error -> withContext(Dispatchers.Main) {
+                            loading = false
+                            if (found == null) failed = true
+                        }
+                    }
+                }
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            android.util.Log.e("TvSearch", "Search failed for '$asked'", t)
+            loading = false
+            if (found == null) failed = true
+        }
+    }
+
     Column(Modifier.fillMaxSize().padding(top = 16.dp)) {
         Row(
             Modifier.padding(horizontal = TvSpace.start),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            TextField(query, { query = it }, singleLine = true, placeholder = { Text(stringResource(R.string.immersive_shell_search_hint)) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { asked = query.trim() }),
-                shape = RoundedCornerShape(12.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color(0xFF2C2C2E), unfocusedContainerColor = Color(0xFF1C1C1E),
-                    focusedTextColor = Color.White, unfocusedTextColor = Color.White,
-                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = TvAccent,
-                ),
-                modifier = Modifier.width(520.dp).focusRequester(field))
-            TvPillButton(Icons.Default.Search, stringResource(R.string.tv_search_button), filled = true) {
-                asked = query.trim()
+            TvSearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = stringResource(R.string.immersive_shell_search_hint),
+                onSubmit = {
+                    val trimmed = query.trim()
+                    if (trimmed.isNotEmpty()) {
+                        keyboard?.hide()
+                        if (asked == trimmed) attempt++ else asked = trimmed
+                    }
+                },
+                modifier = Modifier.width(520.dp),
+            )
+            TvPillButton(
+                Icons.Default.Search,
+                stringResource(R.string.tv_search_button),
+                filled = true,
+                modifier = Modifier.focusRequester(searchBtnFocus),
+            ) {
+                val trimmed = query.trim()
+                if (trimmed.isNotEmpty()) {
+                    keyboard?.hide()
+                    if (asked == trimmed) attempt++ else asked = trimmed
+                }
             }
             if (query.isNotEmpty()) {
                 TvPillButton(Icons.Default.Clear, stringResource(R.string.tv_clear_button), filled = false) {
-                    query = ""; asked = ""; found = null; failed = false
+                    query = ""; asked = ""; found = null; loading = false; failed = false
                 }
             }
         }
         Spacer(Modifier.height(20.dp))
         val f = found
         when {
-            failed -> Text(stringResource(R.string.search_failed), color = TvSubtle, fontSize = 16.sp, modifier = Modifier.padding(start = TvSpace.start))
+            failed && f == null -> TvRetry { attempt++ }
+            loading && f == null -> TvShelfSkeleton(rows = 2)
             f == null -> Unit
-            f.isEmpty() -> Text(context.getString(R.string.assisted_curation_search_empty_view_no_result_title, asked), color = TvSubtle, fontSize = 16.sp,
-                modifier = Modifier.padding(start = TvSpace.start))
+            f.isEmpty() -> Text(
+                context.getString(R.string.assisted_curation_search_empty_view_no_result_title, asked),
+                color = TvSubtle,
+                fontSize = 16.sp,
+                modifier = Modifier.padding(start = TvSpace.start),
+            )
             else -> TvSearchResults(f, onOpen) { s -> play(s, null, listOf(s)); onPlayed() }
+        }
+    }
+}
+
+@Composable
+private fun TvSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    onSubmit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val inputFocus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    val borderColor by animateColorAsState(if (focused) TvAccent else Color.White.copy(alpha = 0.14f), tween(150), label = "searchBorder")
+    val bgColor by animateColorAsState(if (focused) Color(0xFF28282C) else Color(0xFF1C1C1E), tween(150), label = "searchBg")
+    val shape = RoundedCornerShape(12.dp)
+
+    LaunchedEffect(Unit) {
+        // Focus the field container gently without forcing soft keyboard popup until OK/Enter.
+        runCatching { delay(80); inputFocus.requestFocus() }
+    }
+
+    Row(
+        modifier = modifier
+            .height(50.dp)
+            .clip(shape)
+            .background(bgColor)
+            .border(if (focused) 2.dp else 1.dp, borderColor, shape)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.Default.Search, contentDescription = null, tint = if (focused) TvAccent else TvSubtle, modifier = Modifier.size(20.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) {
+                Text(placeholder, color = TvSubtle, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
+                cursorBrush = SolidColor(TvAccent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(inputFocus)
+                    .onFocusChanged { focused = it.isFocused }
+                    .onKeyEvent { e ->
+                        if (e.type == KeyEventType.KeyDown && (e.key == Key.DirectionCenter || e.key == Key.NumPadEnter)) {
+                            runCatching { keyboard?.show() }
+                            true
+                        } else if (e.type == KeyEventType.KeyDown && e.key == Key.Enter) {
+                            onSubmit()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+            )
         }
     }
 }
@@ -399,33 +531,35 @@ internal fun TvSearchResults(f: SearchResults, onOpen: (TvPage) -> Unit, onSong:
         }
         val artists = f.artists.filter { it.id.isNotBlank() }
         if (artists.isNotEmpty()) item("artists") {
-            TvShelf(stringResource(R.string.assisted_curation_search_filter_artists)) {
-                itemsIndexed(artists, key = { i, a -> "$i:${a.id}" }) { _, a ->
+            TvShelf(stringResource(R.string.assisted_curation_search_filter_artists), restoreFocus = false) {
+                itemsIndexed(artists, key = { i, a -> "artist:$i:${a.id}" }) { _, a ->
                     TvAlbumCard(a.name, "", a.coverUri, 140.dp, round = true) { onOpen(TvPage.Artist(a.id, a.name)) }
                 }
             }
         }
         val albums = f.albums.filter { it.spotifyId.isNotBlank() }
         if (albums.isNotEmpty()) item("albums") {
-            TvShelf(stringResource(R.string.assisted_curation_search_filter_albums)) {
-                itemsIndexed(albums, key = { i, a -> "$i:${a.spotifyId}" }) { _, a ->
+            TvShelf(stringResource(R.string.assisted_curation_search_filter_albums), restoreFocus = false) {
+                itemsIndexed(albums, key = { i, a -> "album:$i:${a.spotifyId}" }) { _, a ->
+                    val albumUri = if (':' in a.spotifyId) a.spotifyId else "spotify:album:${a.spotifyId}"
                     TvAlbumCard(a.name, a.artists, a.coverUri, 156.dp) {
-                        onOpen(TvPage.Songs(LibraryEntry(a.spotifyId, a.name, a.artists, a.coverUri, isPlaylist = false, uri = "spotify:album:${a.spotifyId}")))
+                        onOpen(TvPage.Songs(LibraryEntry(a.spotifyId, a.name, a.artists, a.coverUri, isPlaylist = false, uri = albumUri)))
                     }
                 }
             }
         }
         if (f.playlists.isNotEmpty()) item("playlists") {
-            TvShelf(stringResource(R.string.assisted_curation_search_filter_playlists)) {
-                itemsIndexed(f.playlists, key = { i, e -> "$i:${e.uri}" }) { _, e ->
-                    TvAlbumCard(e.name, e.subtitle, e.coverUri, 156.dp) { onOpen(TvPage.Songs(e)) }
+            TvShelf(stringResource(R.string.assisted_curation_search_filter_playlists), restoreFocus = false) {
+                itemsIndexed(f.playlists, key = { i, e -> "playlist:$i:${e.uri.ifBlank { e.spotifyId }}" }) { _, e ->
+                    val entry = if (e.uri.isNotBlank()) e else e.copy(uri = "spotify:playlist:${e.spotifyId}")
+                    TvAlbumCard(entry.name, entry.subtitle, entry.coverUri, 156.dp) { onOpen(TvPage.Songs(entry)) }
                 }
             }
         }
         val shows = if (Features.PODCASTS) f.shows.filter { it.id.isNotBlank() } else emptyList()
         if (shows.isNotEmpty()) item("shows") {
-            TvShelf(stringResource(R.string.assisted_curation_search_filter_podcasts)) {
-                itemsIndexed(shows, key = { i, sh -> "$i:${sh.id}" }) { _, sh ->
+            TvShelf(stringResource(R.string.assisted_curation_search_filter_podcasts), restoreFocus = false) {
+                itemsIndexed(shows, key = { i, sh -> "show:$i:${sh.id}" }) { _, sh ->
                     TvAlbumCard(sh.name, sh.publisher, sh.coverUri, 156.dp) { onOpen(TvPage.Show(sh.id, sh.name)) }
                 }
             }
@@ -442,10 +576,10 @@ private fun TvSongs(entry: LibraryEntry, onPlayed: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     LaunchedEffect(entry, attempt) {
         failed = false
-        val id = entry.uri.substringAfterLast(':')
+        val id = entry.uri.substringAfterLast(':').ifBlank { entry.spotifyId }
         val flow = when {
             entry.uri == LIKED -> Graph.api.getLikedPage()
-            ":album:" in entry.uri -> Graph.api.getAlbumPage(id)
+            ":album:" in entry.uri || !entry.isPlaylist -> Graph.api.getAlbumPage(entry.uri.removePrefix("spotify:album:").ifBlank { id })
             else -> Graph.api.getPlaylistPage(id)
         }
         // The pages come in as they are read (a big list): each one shown, the last one kept.
@@ -588,6 +722,6 @@ internal fun formatMs(ms: Long): String {
 }
 
 private fun play(song: SongsModel, contextUri: String?, songs: List<SongsModel>) {
-    SongPlayer.playSong(song.url, contextUri = contextUri, songs = songs)
+    SongPlayer.playSong(song.url, contextUri = contextUri, songs = songs, alone = contextUri == null)
     Graph.currentSongState.updateSongState(song.coverUri, song.title, song.singer, true, song.id, songs.indexOf(song).coerceAtLeast(0), song.album)
 }

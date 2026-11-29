@@ -38,19 +38,31 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.myspoti.power.EnergySettings
 import app.myspoti.engine.BuildConfig
 import app.myspoti.engine.R
+import app.myspoti.power.EnergySettings
 import com.music.spotui.data.preferences.AutoplayPref
 import com.music.spotui.data.preferences.ConnectMirrorPref
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SessionActions
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.ui.components.TV_LYRICS_SIZE_CHOICES
+import com.music.spotui.ui.components.rememberLyricsAppearance
+import com.music.spotui.ui.components.rememberLyricsOffsetMs
+import com.music.spotui.ui.components.setLyricsOffsetMs
+import com.music.spotui.ui.components.setLyricsTextPercent
+import com.music.spotui.ui.components.stepLyricsOffsetMs
+import com.music.spotui.ui.components.stepTvLyricsTextPercent
 import kotlinx.coroutines.delay
 
 @Composable
@@ -59,6 +71,8 @@ internal fun TvSettings(onBlackout: () -> Unit) {
     val first = remember { FocusRequester() }
     val energy by EnergySettings.state.collectAsState()
     val sleepEndsAt by SongPlayer.sleepEndsAt
+    val lyricsAppearance = rememberLyricsAppearance()
+    val lyricsOffsetMs = rememberLyricsOffsetMs()
     LaunchedEffect(Unit) { runCatching { delay(80); first.requestFocus() } }
 
     LazyColumn(
@@ -66,12 +80,36 @@ internal fun TvSettings(onBlackout: () -> Unit) {
         contentPadding = PaddingValues(horizontal = TvSpace.start, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item("lyrics_size") {
+            TvSettingsStepperRow(
+                title = stringResource(R.string.tv_settings_lyrics_size_title),
+                subtitle = stringResource(R.string.tv_settings_lyrics_size_summary),
+                value = "${lyricsAppearance.percent}%",
+                modifier = Modifier.focusRequester(first),
+                onLeft = { stepTvLyricsTextPercent(context, -1) },
+                onRight = { stepTvLyricsTextPercent(context, +1) },
+                onClick = {
+                    val idx = TV_LYRICS_SIZE_CHOICES.indexOf(lyricsAppearance.percent)
+                    val next = if (idx < 0 || idx == TV_LYRICS_SIZE_CHOICES.lastIndex) TV_LYRICS_SIZE_CHOICES.first() else TV_LYRICS_SIZE_CHOICES[idx + 1]
+                    setLyricsTextPercent(context, next)
+                },
+            )
+        }
+        item("lyrics_offset") {
+            TvSettingsStepperRow(
+                title = stringResource(R.string.tv_settings_lyrics_offset_title),
+                subtitle = stringResource(R.string.tv_settings_lyrics_offset_summary),
+                value = formatLyricsOffset(lyricsOffsetMs),
+                onLeft = { stepLyricsOffsetMs(context, -100L) },
+                onRight = { stepLyricsOffsetMs(context, +100L) },
+                onClick = { setLyricsOffsetMs(context, 0L) },
+            )
+        }
         item("connect") {
             TvSettingsToggleRow(
                 title = stringResource(R.string.tv_settings_connect_title),
                 subtitle = stringResource(R.string.tv_settings_connect_summary),
                 checked = ConnectMirrorPref.on,
-                modifier = Modifier.focusRequester(first),
                 onToggle = { ConnectMirrorPref.set(context, !ConnectMirrorPref.on) },
             )
         }
@@ -142,6 +180,57 @@ internal fun cycleTvSleepTimer(current: Long?) {
         }
     }
     SongPlayer.setSleepTimer(next)
+}
+
+@Composable
+private fun TvSettingsStepperRow(
+    title: String,
+    subtitle: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onLeft: () -> Unit,
+    onRight: () -> Unit,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "stepFocus")
+    val bg by animateColorAsState(if (focused) TvOnSurface else Color(0xFF1A1A1D), tween(150), label = "stepBg")
+    val fg = if (focused) TvInverseOnSurface else Color.White
+    val sub = if (focused) TvInverseOnSurface.copy(alpha = 0.72f) else TvSubtle
+    Row(
+        modifier.fillMaxWidth()
+            .graphicsLayer { val s = 1f + 0.015f * f; scaleX = s; scaleY = s }
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .onFocusChanged { focused = it.isFocused }
+            .onKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (e.key) {
+                    Key.DirectionLeft -> { onLeft(); true }
+                    Key.DirectionRight -> { onRight(); true }
+                    else -> false
+                }
+            }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = fg)
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(subtitle, fontSize = 13.sp, color = sub)
+            }
+        }
+        Spacer(Modifier.width(16.dp))
+        Box(
+            Modifier.clip(RoundedCornerShape(50))
+                .background(if (focused) TvAccent else Color(0x26FFFFFF))
+                .padding(horizontal = 16.dp, vertical = 7.dp),
+        ) {
+            Text("◀  $value  ▶", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        }
+    }
 }
 
 @Composable

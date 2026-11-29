@@ -1,5 +1,6 @@
 package com.music.spotui.ui.components
 
+import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,17 +30,73 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.myspoti.engine.R
+import kotlin.math.abs
+
+const val LYRICS_MIN_PERCENT = 70
+const val LYRICS_MAX_PERCENT = 200
+val TV_LYRICS_SIZE_CHOICES = listOf(85, 100, 120, 140, 165, 200)
+
+private const val LYRICS_OFFSET_KEY = "lyrics_sync_offset_ms"
+private const val LYRICS_OFFSET_LIMIT_MS = 3_000L
 
 data class LyricsAppearance(val percent: Int, val argb: Int) {
     val scale: Float get() = percent / 100f
     fun color(default: Color): Color = if (argb == 0) default else Color(argb)
 }
 
+fun setLyricsTextPercent(context: Context, percent: Int): Int {
+    val clamped = percent.coerceIn(LYRICS_MIN_PERCENT, LYRICS_MAX_PERCENT)
+    context.getSharedPreferences("settings_prefs", 0).edit().putInt("lyrics_text_percent", clamped).apply()
+    return clamped
+}
+
+/** Steps through [TV_LYRICS_SIZE_CHOICES] by [delta] (-1 smaller, +1 larger) from the nearest preset. */
+fun stepTvLyricsTextPercent(context: Context, delta: Int): Int {
+    val prefs = context.getSharedPreferences("settings_prefs", 0)
+    val current = prefs.getInt("lyrics_text_percent", 100).coerceIn(LYRICS_MIN_PERCENT, LYRICS_MAX_PERCENT)
+    val nearestIdx = TV_LYRICS_SIZE_CHOICES.indices.minByOrNull { abs(TV_LYRICS_SIZE_CHOICES[it] - current) } ?: 1
+    val next = TV_LYRICS_SIZE_CHOICES[(nearestIdx + delta).coerceIn(0, TV_LYRICS_SIZE_CHOICES.lastIndex)]
+    prefs.edit().putInt("lyrics_text_percent", next).apply()
+    return next
+}
+
+fun setLyricsOffsetMs(context: Context, offsetMs: Long): Long {
+    val clamped = offsetMs.coerceIn(-LYRICS_OFFSET_LIMIT_MS, LYRICS_OFFSET_LIMIT_MS)
+    context.getSharedPreferences("settings_prefs", 0).edit().putLong(LYRICS_OFFSET_KEY, clamped).apply()
+    return clamped
+}
+
+fun stepLyricsOffsetMs(context: Context, deltaMs: Long): Long {
+    val prefs = context.getSharedPreferences("settings_prefs", 0)
+    val current = prefs.getLong(LYRICS_OFFSET_KEY, 0L)
+    return setLyricsOffsetMs(context, current + deltaMs)
+}
+
+@Composable
+fun rememberLyricsOffsetMs(): Long {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("settings_prefs", 0) }
+    fun read() = prefs.getLong(LYRICS_OFFSET_KEY, 0L).coerceIn(-LYRICS_OFFSET_LIMIT_MS, LYRICS_OFFSET_LIMIT_MS)
+    var offsetMs by remember(prefs) { mutableLongStateOf(read()) }
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == LYRICS_OFFSET_KEY) offsetMs = read()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        offsetMs = read()
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return offsetMs
+}
+
 @Composable
 fun rememberLyricsAppearance(): LyricsAppearance {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("settings_prefs", 0) }
-    fun read() = LyricsAppearance(prefs.getInt("lyrics_text_percent", 100).coerceIn(70, 140), prefs.getInt("lyrics_text_color", 0))
+    fun read() = LyricsAppearance(
+        prefs.getInt("lyrics_text_percent", 100).coerceIn(LYRICS_MIN_PERCENT, LYRICS_MAX_PERCENT),
+        prefs.getInt("lyrics_text_color", 0),
+    )
     var appearance by remember(prefs) { mutableStateOf(read()) }
     DisposableEffect(prefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->

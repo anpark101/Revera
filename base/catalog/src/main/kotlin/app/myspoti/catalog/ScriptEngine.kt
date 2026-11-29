@@ -161,6 +161,8 @@ internal class ScriptEngine(
             } catch (e: RuntimeException) {
                 // An answer that is not JSON, a script without its entry point: the script, not the service.
                 throw ScriptFailed(name, e.message ?: e.toString(), e)
+            } catch (e: StackOverflowError) {
+                throw ScriptFailed(name, "stack overflow", e)
             }
         }
     }
@@ -174,6 +176,7 @@ internal class ScriptEngine(
         val FACTORY = object : ContextFactory() {
             override fun makeContext(): Context = super.makeContext().apply {
                 isInterpretedMode = true
+                maximumInterpreterStackDepth = 800
                 languageVersion = Context.VERSION_ES6
                 instructionObserverThreshold = 10_000
                 setClassShutter { false }

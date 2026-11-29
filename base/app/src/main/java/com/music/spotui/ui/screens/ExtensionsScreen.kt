@@ -248,7 +248,7 @@ private fun Tabs(selected: Int, updates: Int, onSelect: (Int) -> Unit) {
         listOf(R.string.extensions_tab_store, R.string.extensions_installed).forEachIndexed { i, label ->
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { onSelect(i) }.padding(top = 10.dp),
+                modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).tvExtFocus(RoundedCornerShape(8.dp)).clickable { onSelect(i) }.padding(top = 10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(label), color = if (i == selected) AppText else AppMuted, fontSize = 15.sp, fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Normal)
@@ -303,6 +303,7 @@ private fun CategoryChips(categories: List<Category>, selected: Category?, onSel
             val on = c == selected
             Text(stringResource(categoryLabel(c)), color = if (on) (if (immersive) Color.White else Color.Black) else AppText, fontSize = 13.sp, maxLines = 1,
                 modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) chipOn else chipOff)
+                    .tvExtFocus(RoundedCornerShape(50))
                     .clickable { onSelect(if (on) null else c) }.padding(horizontal = 14.dp, vertical = 7.dp))
         }
     }
@@ -380,7 +381,7 @@ private fun StoreRow(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 20.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().tvExtFocus(RoundedCornerShape(10.dp)).clickable(onClick = onOpen).padding(horizontal = 20.dp, vertical = 10.dp),
     ) {
         ExtIcon(e.id, e.name, iconOf(repo, e), null)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -481,7 +482,7 @@ private fun InstalledRow(e: InstalledExtension, error: String?, status: app.mysp
     val scope = rememberCoroutineScope()
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 20.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().tvExtFocus(RoundedCornerShape(10.dp)).clickable(onClick = onOpen).padding(horizontal = 20.dp, vertical = 10.dp),
     ) {
         Box {
             ExtIcon(e.id, e.name, null, pkg?.icon)
@@ -533,9 +534,9 @@ private fun InstallButtons(onRepo: (() -> Unit)?, onFile: () -> Unit, onUrl: () 
     }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val border = BorderStroke(1.dp, AppMuted.copy(alpha = 0.5f))
-        onRepo?.let { OutlinedButton(onClick = it, border = border) { Text(stringResource(R.string.extensions_repository_add), color = AppText, fontSize = 13.sp) } }
-        OutlinedButton(onClick = onFile, border = border) { Text(stringResource(R.string.extensions_install_file), color = AppText, fontSize = 13.sp) }
-        OutlinedButton(onClick = onUrl, border = border) { Text(stringResource(R.string.extensions_install_url), color = AppText, fontSize = 13.sp) }
+        onRepo?.let { OutlinedButton(onClick = it, border = border, modifier = Modifier.tvExtFocus(RoundedCornerShape(50))) { Text(stringResource(R.string.extensions_repository_add), color = AppText, fontSize = 13.sp) } }
+        OutlinedButton(onClick = onFile, border = border, modifier = Modifier.tvExtFocus(RoundedCornerShape(50))) { Text(stringResource(R.string.extensions_install_file), color = AppText, fontSize = 13.sp) }
+        OutlinedButton(onClick = onUrl, border = border, modifier = Modifier.tvExtFocus(RoundedCornerShape(50))) { Text(stringResource(R.string.extensions_install_url), color = AppText, fontSize = 13.sp) }
     }
 }
 

@@ -41,6 +41,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.contentOrNull
 
@@ -283,6 +284,7 @@ class Api constructor(
         subtitle = context.getString(R.string.assisted_curation_search_playlist) + (p.owner?.let { " • $it" } ?: ""),
         coverUri = cover(p.images),
         isPlaylist = true,
+        uri = p.uri,
     )
 
     private fun homeItem(c: MediaCard): HomeItem? {
@@ -473,7 +475,7 @@ class Api constructor(
             shows = shows.map { PodcastModel(it.uri.substringAfterLast(':'), it.title, it.subtitle.orEmpty(), cover(it.images)) },
             episodes = episodes.map(::episodeSong),
         )))
-    }
+    }.flowOn(Dispatchers.IO)
 
     // ── Podcasts ──
 

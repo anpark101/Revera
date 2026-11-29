@@ -33,6 +33,16 @@
     <string name="tv_settings_autoplay_title" tools:ignore="MissingTranslation">Autoplay similar songs</string>
     <string name="tv_settings_autoplay_summary" tools:ignore="MissingTranslation">Keep playing similar tracks when a playlist or album ends</string>
     <string name="tv_settings_sign_out" tools:ignore="MissingTranslation">Sign out</string>
+    <string name="tv_settings_lyrics_size_title" tools:ignore="MissingTranslation">Lyrics text size</string>
+    <string name="tv_settings_lyrics_size_summary" tools:ignore="MissingTranslation">Scale lyrics on the TV Now Playing stage (press Left / Right or OK to change)</string>
+    <string name="tv_settings_lyrics_offset_title" tools:ignore="MissingTranslation">Lyrics sync offset</string>
+    <string name="tv_settings_lyrics_offset_summary" tools:ignore="MissingTranslation">Adjust lyric timing for HDMI, soundbar or Bluetooth latency (Left delays · Right advances · OK resets)</string>
+    <string name="tv_lyrics_size_smaller" tools:ignore="MissingTranslation">Smaller lyrics</string>
+    <string name="tv_lyrics_size_larger" tools:ignore="MissingTranslation">Larger lyrics</string>
+    <string name="tv_lyrics_fullscreen" tools:ignore="MissingTranslation">Fullscreen lyrics</string>
+    <string name="tv_lyrics_exit_fullscreen" tools:ignore="MissingTranslation">Split player</string>
+    <string name="tv_lyrics_sync_label" tools:ignore="MissingTranslation">Sync %1$s</string>
+    <string name="tv_ext_scroll_hint" tools:ignore="MissingTranslation">Scroll down with the remote to review permissions and agree below</string>
     <string name="tv_search_button" tools:ignore="MissingTranslation">Search</string>
     <string name="tv_clear_button" tools:ignore="MissingTranslation">Clear</string>
     <string name="ab_loop_title" tools:ignore="MissingTranslation">A-B loop</string>

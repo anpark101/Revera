@@ -27,6 +27,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
@@ -65,6 +66,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -77,6 +79,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
@@ -292,12 +295,15 @@ private fun LyricsToggle(
     modifier: Modifier = Modifier,
     loading: Boolean = false,
 ) {
+    var focused by remember { mutableStateOf(false) }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(36.dp)
             .clip(CircleShape)
-            .background(if (on) Color.White else Color.White.copy(alpha = 0.14f))
+            .background(if (on) Color.White else Color.White.copy(alpha = if (focused) 0.28f else 0.14f))
+            .border(if (focused) 2.dp else 0.dp, if (focused) Color.White else Color.Transparent, CircleShape)
+            .onFocusChanged { focused = it.isFocused }
             .immersiveClickable(onClick = onClick, enabled = !loading, pressedScale = 0.9f),
     ) {
         if (loading) {
@@ -533,9 +539,15 @@ private fun LyricsList(
     }
     val keepScroll = remember(listState) { keepScrollInList(listState) }
     var browsing by remember { mutableStateOf(false) }
+    var dpadFocusedRow by remember { mutableIntStateOf(-1) }
+    val userBrowsing = browsing || dpadFocusedRow >= 0
 
+    val isTv = remember(context) { com.music.spotui.ui.tv.Tv.isTv(context) }
+    val energy by app.myspoti.power.EnergySettings.state.collectAsState()
     val reduceMotion = rememberReduceMotion()
-    val blurOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion
+    // On 1080p/4K Android TVs and battery saver, skip multi-row RenderNode Gaussian blur & 3rd-copy
+    // glow blur so BitChord's word sweep, staggered spring motion and opacity hierarchy run at 60 fps.
+    val blurOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion && !isTv && !energy.saver
 
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
@@ -550,14 +562,14 @@ private fun LyricsList(
     }
     // Paused, there is no song to follow back to, so a hand scroll should sit wherever it was
     // left rather than snapping back on these timers.
-    LaunchedEffect(browsing, activeOnScreen, listState.isScrollInProgress, playing) {
-        if (playing && browsing && activeOnScreen && !listState.isScrollInProgress) {
+    LaunchedEffect(browsing, dpadFocusedRow, activeOnScreen, listState.isScrollInProgress, playing) {
+        if (playing && browsing && dpadFocusedRow < 0 && activeOnScreen && !listState.isScrollInProgress) {
             delay(600)
             browsing = false
         }
     }
-    LaunchedEffect(browsing, listState.isScrollInProgress, playing) {
-        if (playing && browsing && !listState.isScrollInProgress) {
+    LaunchedEffect(browsing, dpadFocusedRow, listState.isScrollInProgress, playing) {
+        if (playing && browsing && dpadFocusedRow < 0 && !listState.isScrollInProgress) {
             delay(5_000)
             browsing = false
         }
@@ -580,8 +592,8 @@ private fun LyricsList(
     var placed by remember { mutableStateOf(isSynced && focusLine >= 0) }
     // A newer line replaces an unfinished automatic scroll. Only a user's browsing gesture
     // should suspend following, not our own animation.
-    LaunchedEffect(focusLine, browsing, selecting) {
-        if (isSynced && !browsing && !selecting && focusLine >= 0 && focusLine in rows.indices) {
+    LaunchedEffect(focusLine, userBrowsing, selecting) {
+        if (isSynced && !userBrowsing && !selecting && focusLine >= 0 && focusLine in rows.indices) {
             snapshotFlow { listState.layoutInfo.viewportSize.height }.first { it > 0 }
             val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
             when {
@@ -608,6 +620,7 @@ private fun LyricsList(
 
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
+    val sideGutter = if (isTv) 12.dp else Immersive.Gutter
     LazyColumn(
         state = listState,
         modifier = modifier
@@ -616,17 +629,17 @@ private fun LyricsList(
         // Each row carries GLOW_ROOM of its own inset for the halo, so the list hands that
         // much back — otherwise the lines would sit a glow's width further apart and further in.
         contentPadding = PaddingValues(
-            start = (Immersive.Gutter + contentPadding.calculateStartPadding(layoutDirection) - GLOW_ROOM)
+            start = (sideGutter + contentPadding.calculateStartPadding(layoutDirection) - GLOW_ROOM)
                 .coerceAtLeast(0.dp),
-            top = contentPadding.calculateTopPadding() + 40.dp - GLOW_ROOM,
-            end = (Immersive.Gutter + contentPadding.calculateEndPadding(layoutDirection) - GLOW_ROOM)
+            top = contentPadding.calculateTopPadding() + (if (isTv) 20.dp else 40.dp) - GLOW_ROOM,
+            end = (sideGutter + contentPadding.calculateEndPadding(layoutDirection) - GLOW_ROOM)
                 .coerceAtLeast(0.dp),
             // Room for the last lines to rise a little, not to the top: with 80 % of the window
             // under them, the list scrolled on into a blank page at the end of a song (#120).
             bottom = contentPadding.calculateBottomPadding() +
                 if (isSynced) with(density) { viewportHeight.toDp() } * LAST_LINE_ROOM else 40.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(0.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 4.dp else 0.dp),
     ) {
         itemsIndexed(rows) { index, row ->
             PanelRow(
@@ -638,7 +651,7 @@ private fun LyricsList(
                 run = run,
                 since = since,
                 // Reading to pick lines flattens the stack the way reading by hand does.
-                browsing = browsing || selecting,
+                browsing = userBrowsing || selecting,
                 blurOk = blurOk && com.music.spotui.data.preferences.LyricsBlurPref.on,
                 glowing = blurOk,
                 clock = clock,
@@ -669,6 +682,10 @@ private fun LyricsList(
                     head.announceJump()
                     SongPlayer.seekTo(timeMs)
                     SongPlayer.play()
+                },
+                onRowFocusChanged = { focused ->
+                    if (focused) dpadFocusedRow = index
+                    else if (dpadFocusedRow == index) dpadFocusedRow = -1
                 },
             )
         }
@@ -706,6 +723,7 @@ private fun PanelRow(
     /** Set while lines are being picked: a tap selects this row instead of seeking. */
     onPick: (() -> Unit)?,
     onSeek: (Long) -> Unit,
+    onRowFocusChanged: (Boolean) -> Unit = {},
 ) {
     if (!synced && row.isGap) {
         Spacer(Modifier.height(14.dp))
@@ -725,9 +743,10 @@ private fun PanelRow(
         .coerceAtMost(LINE_FALLOFF_BLUR.lastIndex)
     // These three animate on every line change: they are read in the row's layer (see `shape`),
     // so a line settling redraws the rows it touches without recomposing them and their text.
+    var rowFocused by remember { mutableStateOf(false) }
     val blur = animateDpAsState(
         targetValue = when {
-            !synced || !blurOk || browsing || (focusLine >= 0 && index == focusLine) -> 0.dp
+            !synced || !blurOk || browsing || rowFocused || (focusLine >= 0 && index == focusLine) -> 0.dp
             else -> LINE_FALLOFF_BLUR[focusStep]
         },
         animationSpec = tween(BLUR_SWITCH_MS, easing = LYRIC_EASING),
@@ -736,7 +755,7 @@ private fun PanelRow(
     val lineAlpha = animateFloatAsState(
         targetValue = when {
             !synced -> 0.95f
-            isActive || selected -> 1f
+            isActive || selected || rowFocused -> 1f
             // Reading by hand is not following along: the stack flattens to one brightness.
             browsing -> BROWSING_ALPHA
             else -> LINE_FALLOFF_ALPHA[step]
@@ -770,7 +789,7 @@ private fun PanelRow(
     val scale = animateFloatAsState(
         targetValue = when {
             pressed -> PRESSED_SCALE
-            isActive || !synced -> 1f
+            isActive || !synced || rowFocused -> 1f
             else -> INACTIVE_SCALE
         },
         animationSpec = tween(
@@ -786,9 +805,14 @@ private fun PanelRow(
         label = "lyricGlow",
     )
     val pickedFill by animateColorAsState(
-        if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
-        tween(180), label = "lyricPicked",
+        when {
+            selected -> Color.White.copy(alpha = 0.16f)
+            rowFocused -> Color.White.copy(alpha = 0.12f)
+            else -> Color.Transparent
+        },
+        tween(150), label = "lyricPicked",
     )
+    val rowCorner = RoundedCornerShape(12.dp)
     val shape = Modifier
         .fillMaxWidth()
         .graphicsLayer {
@@ -814,8 +838,9 @@ private fun PanelRow(
             val radius = blur.value.toPx()
             renderEffect = if (radius > 0f) BlurEffect(radius, radius, TileMode.Decal) else null
         }
-        .clip(RoundedCornerShape(10.dp))
+        .clip(rowCorner)
         .background(pickedFill)
+        .border(if (rowFocused) 1.5.dp else 0.dp, if (rowFocused) Color.White.copy(alpha = 0.50f) else Color.Transparent, rowCorner)
         .then(if (onNote != null) Modifier.drawWithCache {
             // Genius explains this line: each row of its words sits on a faint pill, as Genius
             // marks the lines it explains. Drawn behind the words, inside the row, so the sweep
@@ -835,6 +860,7 @@ private fun PanelRow(
                 pills.forEach { r -> drawRoundRect(NOTE_PILL_COLOR, r.topLeft, r.size, radius) }
             }
         } else Modifier)
+        .onFocusChanged { rowFocused = it.isFocused; onRowFocusChanged(it.isFocused) }
         .secondaryClick(onHold)
         .lastPress { at, size -> pressAt = at; pressWidth = size.width }
         .combinedClickable(
@@ -843,9 +869,13 @@ private fun PanelRow(
             onClick = {
                 if (onPick != null) onPick()
                 else if (synced) {
-                    val room = with(density) { GLOW_ROOM.roundToPx() }
-                    val laid = measureNoteLine(noteMeasurer, row.text, lineStyle, pressWidth, room)
-                    onSeek(tapTime(row.swept, laid, pressAt - Offset(room.toFloat(), room.toFloat())))
+                    if (pressWidth > 0 && pressAt != Offset.Zero) {
+                        val room = with(density) { GLOW_ROOM.roundToPx() }
+                        val laid = measureNoteLine(noteMeasurer, row.text, lineStyle, pressWidth, room)
+                        onSeek(tapTime(row.swept, laid, pressAt - Offset(room.toFloat(), room.toFloat())))
+                    } else {
+                        onSeek(row.timeMs)
+                    }
                 }
             },
         )

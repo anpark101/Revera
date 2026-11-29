@@ -3,26 +3,35 @@ package com.music.spotui.extensions
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
+import com.music.spotui.ui.screens.tvExtFocus
 import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.tone
+import com.music.spotui.ui.tv.Tv
 import app.myspoti.extensions.Consent
 import app.myspoti.extensions.RawGrant
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
@@ -66,6 +75,9 @@ fun ExtensionConfirmHost() {
     val waiting by ExtensionConfirm.waiting.collectAsState()
     val q = waiting.firstOrNull() ?: return
     ProtectedSurfaceEffect(app.myspoti.extensions.ProtectedSurface.CONFIRM)
+    val isTv = Tv.isTv(LocalContext.current)
+    val safeFocus = remember { FocusRequester() }
+    LaunchedEffect(q, isTv) { if (isTv) runCatching { delay(60); safeFocus.requestFocus() } }
     AlertDialog(
         onDismissRequest = { ExtensionConfirm.answer(q, false) },
         containerColor = tone(0xFF282828),
@@ -78,14 +90,27 @@ fun ExtensionConfirmHost() {
                 if (rest.isNotBlank()) Text(rest, color = AppMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 8.dp))
                 Text(stringResource(R.string.extension_confirm_detail), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 q.offer?.let { g ->
-                    TextButton(onClick = { ExtensionConfirm.answer(q, Consent.ALWAYS) }, modifier = Modifier.padding(top = 8.dp)) {
+                    TextButton(
+                        onClick = { ExtensionConfirm.answer(q, Consent.ALWAYS) },
+                        modifier = Modifier.padding(top = 8.dp).tvExtFocus(RoundedCornerShape(50), AppAccent),
+                    ) {
                         Text(stringResource(R.string.extension_confirm_always, g.toString()), color = AppAccent, fontSize = 13.sp)
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { ExtensionConfirm.answer(q, true) }) { Text(stringResource(if (q.offer != null) R.string.extension_confirm_once else R.string.extension_confirm_allow), color = AppAccent) } },
-        dismissButton = { TextButton(onClick = { ExtensionConfirm.answer(q, false) }) { Text(stringResource(R.string.extension_confirm_refuse), color = AppText) } },
+        confirmButton = {
+            TextButton(
+                onClick = { ExtensionConfirm.answer(q, true) },
+                modifier = Modifier.tvExtFocus(RoundedCornerShape(50), AppAccent),
+            ) { Text(stringResource(if (q.offer != null) R.string.extension_confirm_once else R.string.extension_confirm_allow), color = AppAccent) }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = { ExtensionConfirm.answer(q, false) },
+                modifier = Modifier.focusRequester(safeFocus).tvExtFocus(RoundedCornerShape(50)),
+            ) { Text(stringResource(R.string.extension_confirm_refuse), color = AppText) }
+        },
     )
 }
 

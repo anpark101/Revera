@@ -78,7 +78,7 @@ class ProviderChain(
      * while the account's own answer was there in half a second (reported: search slow to load).
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private suspend fun <T> fromAll(quick: Boolean = false, call: suspend (MetadataProvider) -> T): List<T> = coroutineScope {
+    private suspend fun <T> fromAll(quick: Boolean = false, call: suspend (MetadataProvider) -> T): List<T> = kotlinx.coroutines.supervisorScope {
         val asked = available()
         val failures = arrayOfNulls<Throwable>(asked.size)
         val answers = asked.mapIndexed { i, p ->
@@ -86,10 +86,15 @@ class ProviderChain(
                 try {
                     withTimeoutOrNull(timeoutMs) { guarded(p) { call(p) } }
                         ?: run { failures[i] = ProviderDown(p.id, "timed out"); null }
-                } catch (e: IOException) {
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: NotFound) {
+                    null
+                } catch (e: Exception) {
                     failures[i] = e
                     null
-                } catch (_: NotFound) {
+                } catch (e: StackOverflowError) {
+                    failures[i] = ProviderDown(p.id, "script stack overflow", e)
                     null
                 }
             }

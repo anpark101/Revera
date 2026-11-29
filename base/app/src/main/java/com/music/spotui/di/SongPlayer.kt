@@ -139,6 +139,10 @@ object SongPlayer {
     @Volatile private var durationMs = 0L
     @Volatile private var positionMs = 0L
     @Volatile private var positionAt = 0L
+    @Volatile private var lyricsReportedMs = 0L
+    @Volatile private var lyricsReportedAtNanos = 0L
+    @Volatile private var lyricsReportedAnchorAt = -1L
+    @Volatile private var lyricsReportedUri = ""
     /** The page says it plays, but nothing is heard (see [onSoundStalled]): the clock waits. */
     @Volatile private var soundStalled = false
     @Volatile var currentTrackId: String = ""
@@ -788,10 +792,19 @@ object SongPlayer {
         // A seek on its way: the page's old position does not take the clock back (see [seekTo]).
         if (seekHeld(uri) && seekLanded(s)) seekUntil = 0L
         val seeking = seekHeld(uri)
-        // Keep the running clock when the player only nudges it (< 1 s).
-        if (!seeking && !(wasPlaying && playing && !wasBuffering && !isBuffering && kotlin.math.abs(reported - predicted) < 1000)) {
+        // Keep the running clock when the player only nudges it (< 150 ms) so sub-second engine
+        // startup / HDMI / WebView drift is corrected instead of leaving lyrics up to 1 s off.
+        if (!seeking && !(wasPlaying && playing && !wasBuffering && !isBuffering && kotlin.math.abs(reported - predicted) < 150)) {
             positionMs = reported
             positionAt = SystemClock.elapsedRealtime()
+        }
+        if (!seeking && playing && !isBuffering) {
+            lyricsReportedMs = reported
+            lyricsReportedAtNanos = System.nanoTime()
+            lyricsReportedAnchorAt = positionAt
+            lyricsReportedUri = uri
+        } else {
+            lyricsReportedAtNanos = 0L
         }
         val leftId = trackIdOf(_nowPlaying.value.uri)
         val trackChanged = uri != _nowPlaying.value.uri
@@ -3843,6 +3856,19 @@ object SongPlayer {
         val rate = if (isEpisode) _speed.value.coerceIn(0.5, 3.5) else 1.0
         val now = base + ((SystemClock.elapsedRealtime() - positionAt) * rate).toLong()
         return if (durationMs > 0) now.coerceAtMost(durationMs) else now
+    }
+
+    /**
+     * Timestamped engine reading `(reportedMs, sampledAtMs)` in the `System.nanoTime() / 1e6` domain
+     * for [com.music.spotui.ui.look.LyricClock], or null when the caller should sample [getCurrentPosition].
+     */
+    fun getLyricsEngineSample(): Pair<Long, Double>? {
+        if (LocalPlayer.active.value && !routing) return null
+        val atNanos = lyricsReportedAtNanos
+        if (atNanos == 0L || !playing || isBuffering) return null
+        val uri = _nowPlaying.value.uri
+        if (seekHeld(uri) || lyricsReportedUri != uri || lyricsReportedAnchorAt != positionAt) return null
+        return lyricsReportedMs to (atNanos / 1_000_000.0)
     }
 
     /**
