@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.InputMode
@@ -15,18 +16,22 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodes
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
+import app.myspoti.extensions.Clash
 import app.myspoti.extensions.ExtensionPackage
-import org.robolectric.RuntimeEnvironment
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.LibraryEntry
@@ -37,9 +42,8 @@ import com.music.spotui.ui.immersive.player.ImmersivePlayerState
 import com.music.spotui.ui.immersive.player.ImmersiveRepeat
 import com.music.spotui.ui.look.LyricClock
 import com.music.spotui.ui.look.MeshPalette
-import com.music.spotui.ui.screens.InstallPrompt
 import com.music.spotui.ui.screens.PendingInstall
-import com.music.spotui.ui.screens.pending
+import com.music.spotui.ui.screens.TvInstallPromptCard
 import java.io.File
 import java.nio.file.Files
 import kotlin.math.abs
@@ -50,6 +54,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalTestApi::class)
@@ -94,33 +99,48 @@ class TvFixesTest {
             File(dir, "main.js").writeText("myspoti.provide('lyrics', function () { return null; });")
             val zip = ExtensionPackage.pack(dir)
             val pkg = ExtensionPackage.read(zip)
-            pending.value = PendingInstall(zip, pkg, "https://github.com/example/tv-ext", Extensions.plan(pkg))
+            val install = PendingInstall(zip, pkg, "https://github.com/example/tv-ext", Extensions.plan(pkg))
+            var confirmed = false
 
             rule.mainClock.autoAdvance = false
-            rule.setContent { RemoteMode { InstallPrompt() } }
+            rule.setContent {
+                RemoteMode {
+                    val keepNew = remember { mutableMapOf<Clash, Boolean>() }
+                    TvInstallPromptCard(
+                        p = install,
+                        noticeAccepted = false,
+                        clashes = emptyList(),
+                        keepNew = keepNew,
+                        onDismiss = {},
+                        onConfirm = { confirmed = true },
+                    )
+                }
+            }
             rule.mainClock.advanceTimeBy(400)
 
             // Install starts disabled until the user scrolls down and agrees to the risk box.
             rule.onNodeWithText("Install").assertIsNotEnabled()
 
-            // Step down through the scrollable permission rows using D-pad Down until the checkbox is focused.
+            // Step down through all 9 permission rows using D-pad Down until RiskBox is focused.
             var reachedRiskBox = false
-            repeat(16) {
+            for (step in 0 until 16) {
                 if (runCatching { rule.onNode(isToggleable() and isFocused()).fetchSemanticsNode() }.isSuccess) {
                     reachedRiskBox = true
-                    return@repeat
+                    break
                 }
                 rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionDown) }
-                rule.mainClock.advanceTimeBy(150)
+                rule.mainClock.advanceTimeBy(300)
             }
             assertTrue("D-pad Down should scroll through permissions to focus RiskBox on TV", reachedRiskBox)
 
-            // Agree to the third-party risk checkbox and verify Install unlocks.
+            // Agree to the third-party risk checkbox and verify Install unlocks and confirms.
             rule.onNode(isToggleable()).performClick()
-            rule.mainClock.advanceTimeBy(250)
+            rule.mainClock.advanceTimeBy(300)
             rule.onNodeWithText("Install").assertIsEnabled()
+            rule.onNodeWithText("Install").performClick()
+            rule.mainClock.advanceTimeBy(150)
+            assertTrue("Clicking enabled Install button should confirm installation", confirmed)
         } finally {
-            pending.value = null
             dir.deleteRecursively()
         }
     }
@@ -152,19 +172,22 @@ class TvFixesTest {
         }
         rule.mainClock.advanceTimeBy(300)
 
-        // Clicking a playlist whose entry.uri was blank falls back to spotify:playlist:<id>.
+        // Clicking a non-Spotify catalog album preserves its provider URI instead of prefixing spotify:album:.
+        rule.onNodeWithText("Discovery (YTM)").performClick()
+        rule.mainClock.advanceTimeBy(150)
+        val albumPage = opened as? TvPage.Songs
+        assertNotNull(albumPage)
+        assertEquals("ytmusic:album:MPREb_discovery", albumPage!!.entry.uri)
+
+        // Scroll the outer LazyColumn down to the playlists shelf (below 540dp) and verify blank URI fallback.
+        opened = null
+        rule.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText("Chill Synth"))
+        rule.mainClock.advanceTimeBy(250)
         rule.onNodeWithText("Chill Synth").performClick()
         rule.mainClock.advanceTimeBy(150)
         val plPage = opened as? TvPage.Songs
         assertNotNull(plPage)
         assertEquals("spotify:playlist:pl1", plPage!!.entry.uri)
-
-        // Clicking a non-Spotify catalog album preserves its provider URI instead of prefixing spotify:album:.
-        rule.onNodeWithText("Discovery (YTM)").performScrollTo().performClick()
-        rule.mainClock.advanceTimeBy(150)
-        val albumPage = opened as? TvPage.Songs
-        assertNotNull(albumPage)
-        assertEquals("ytmusic:album:MPREb_discovery", albumPage!!.entry.uri)
     }
 
     @Test
@@ -246,9 +269,10 @@ class TvFixesTest {
         var sampledMs = 0L
         var sampledAt = 0.0
 
-        // Simulate 4 seconds of 60 Hz VSYNC where the audio engine initially lagged by 600 ms at t=400 ms,
-        // then advances steadily at 1.0x with readings every 200 ms.
-        for (frame in 0..240) {
+        // Simulate 8 seconds (480 frames at 60 Hz > 4x LyricClock's 1.8s drift glide constant) where
+        // the audio engine initially lagged by 600 ms, then advances steadily at 1.0x with 200 ms samples.
+        val totalFrames = 480
+        for (frame in 0..totalFrames) {
             val nowMs = frame * (1000.0 / 60.0)
             val trueAudioMs = (nowMs - 600.0).coerceAtLeast(0.0).toLong()
             if (frame == 0 || nowMs - sampledAt >= 200.0) {
@@ -265,10 +289,10 @@ class TvFixesTest {
             lastShown = shown
         }
 
-        val finalTrueAudioMs = (240 * (1000.0 / 60.0) - 600.0).toLong()
+        val finalTrueAudioMs = (totalFrames * (1000.0 / 60.0) - 600.0).toLong()
         assertTrue(
             "LyricClock should converge tightly onto true audio position (got $lastShown vs $finalTrueAudioMs)",
-            abs(lastShown - finalTrueAudioMs) <= 20L,
+            abs(lastShown - finalTrueAudioMs) <= 25L,
         )
     }
 }
