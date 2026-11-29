@@ -39,7 +39,7 @@ jobs:
 
       - uses: android-actions/setup-android@v4
         with:
-          packages: "platforms;android-37.0 build-tools;36.0.0"
+          packages: "platforms;android-37.0 build-tools;37.0.0"
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -110,7 +110,7 @@ jobs:
 
       - uses: android-actions/setup-android@v4
         with:
-          packages: "platforms;android-37.0 build-tools;36.0.0"
+          packages: "platforms;android-37.0 build-tools;37.0.0"
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -182,8 +182,8 @@ jobs:
       - name: Verify release APKs
         run: |
           for apk in app/build/release-apks/*.apk; do
-            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
-            "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep "package: name='app.revera.dev'"
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$apk"
+            "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$apk" | grep "package: name='app.revera.dev'"
           done
 
       # This version's section of CHANGELOG.md becomes the release description.
