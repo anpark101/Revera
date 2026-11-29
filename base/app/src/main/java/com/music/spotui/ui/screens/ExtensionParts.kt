@@ -66,13 +66,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -236,17 +239,35 @@ internal fun InstallPrompt() {
 
     if (Tv.isTv(ctx)) {
         val scrollState = rememberScrollState()
-        val firstFocus = remember { FocusRequester() }
-        val riskFocus = remember { FocusRequester() }
-        val confirmFocus = remember { FocusRequester() }
-        val scope = rememberCoroutineScope()
-        LaunchedEffect(p) {
-            runCatching { delay(60); firstFocus.requestFocus() }
+        val asksShown = remember(p, newKeys) {
+            if (plan is InstallPlan.NotNewer || silentUpdate) emptyList()
+            else m.asksShown().filter { plan !is InstallPlan.Update || it.key in newKeys || it.key in plan.refused }.sortedByDescending { it.critical }
         }
+        val firstFocus = remember(p) { FocusRequester() }
+        val askFocuses = remember(p, asksShown.size) { List(asksShown.size) { FocusRequester() } }
+        val riskFocus = remember(p) { FocusRequester() }
+        val cancelFocus = remember(p) { FocusRequester() }
+        val confirmFocus = remember(p) { FocusRequester() }
+        val canInstall = plan !is InstallPlan.NotNewer && (!askRisk || risk)
+        val scrollChain = remember(firstFocus, askFocuses, riskFocus, askRisk) {
+            buildList {
+                add(firstFocus)
+                addAll(askFocuses)
+                if (askRisk) add(riskFocus)
+            }
+        }
+        val footerTarget = if (canInstall) confirmFocus else cancelFocus
+        val scope = rememberCoroutineScope()
         Dialog(
             onDismissRequest = dismiss,
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
+            val dialogInputMode = LocalInputModeManager.current
+            LaunchedEffect(p) {
+                dialogInputMode.requestInputMode(InputMode.Keyboard)
+                delay(40)
+                runCatching { firstFocus.requestFocus() }
+            }
             Column(
                 Modifier
                     .widthIn(max = 680.dp)
@@ -277,12 +298,14 @@ internal fun InstallPrompt() {
                         .fillMaxWidth()
                         .verticalScroll(scrollState),
                 ) {
-                    // Focusable top summary block so remote focus starts at the top of the scroll area
-                    // and pressing Down steps smoothly through every permission down to the agreement box.
+                    // Focusable top summary block chained down through every permission row to RiskBox.
                     Column(
                         Modifier
                             .fillMaxWidth()
                             .focusRequester(firstFocus)
+                            .focusProperties {
+                                down = scrollChain.getOrNull(1) ?: footerTarget
+                            }
                             .tvExtFocus(RoundedCornerShape(10.dp))
                             .focusable()
                             .padding(8.dp),
@@ -306,14 +329,36 @@ internal fun InstallPrompt() {
                         silentUpdate -> Text(stringResource(R.string.extensions_prompt_update_same_rights, (plan as InstallPlan.Update).from.version, m.version), color = AppText, modifier = Modifier.padding(top = 10.dp))
                         else -> {
                             PromptHeader(R.string.actions_title)
-                            val asks = m.asksShown().filter { plan !is InstallPlan.Update || it.key in newKeys || it.key in plan.refused }.sortedByDescending { it.critical }
-                            asks.forEach { a -> ActionRow(a, new = a.key in newKeys) }
-                            if (asks.any { it.critical }) Text(stringResource(R.string.actions_critical_warning), color = Warning, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                            asksShown.forEachIndexed { idx, a ->
+                                val chainIdx = idx + 1
+                                ActionRow(
+                                    a = a,
+                                    new = a.key in newKeys,
+                                    modifier = Modifier
+                                        .focusRequester(askFocuses[idx])
+                                        .focusProperties {
+                                            up = scrollChain[chainIdx - 1]
+                                            if (clashes.isEmpty()) {
+                                                down = scrollChain.getOrNull(chainIdx + 1) ?: footerTarget
+                                            }
+                                        },
+                                )
+                            }
+                            if (asksShown.any { it.critical }) Text(stringResource(R.string.actions_critical_warning), color = Warning, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                         }
                     }
                     if (plan !is InstallPlan.NotNewer) ClashChoices(m.name, clashes, keepNew)
                     if (askRisk) {
-                        RiskBox(risk, modifier = Modifier.focusRequester(riskFocus)) { accepted ->
+                        val prevInChain = scrollChain.getOrNull(scrollChain.size - 2) ?: firstFocus
+                        RiskBox(
+                            accepted = risk,
+                            modifier = Modifier
+                                .focusRequester(riskFocus)
+                                .focusProperties {
+                                    if (clashes.isEmpty()) up = prevInChain
+                                    down = footerTarget
+                                },
+                        ) { accepted ->
                             risk = accepted
                             if (accepted) scope.launch { delay(50); runCatching { confirmFocus.requestFocus() } }
                         }
@@ -328,19 +373,11 @@ internal fun InstallPrompt() {
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .tvExtFocus(RoundedCornerShape(8.dp), Warning)
-                            .clickable {
-                                scope.launch {
-                                    scrollState.animateScrollTo(scrollState.maxValue)
-                                    runCatching { riskFocus.requestFocus() }
-                                }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(top = 6.dp, start = 4.dp, end = 4.dp),
                     )
                 }
                 HorizontalDivider(color = Color.White.copy(alpha = 0.10f), modifier = Modifier.padding(top = 8.dp, bottom = 10.dp))
+                val lastInScroll = scrollChain.last()
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
@@ -355,7 +392,13 @@ internal fun InstallPrompt() {
                     OutlinedButton(
                         onClick = dismiss,
                         border = BorderStroke(1.dp, AppMuted.copy(alpha = 0.5f)),
-                        modifier = Modifier.tvExtFocus(RoundedCornerShape(50)),
+                        modifier = Modifier
+                            .focusRequester(cancelFocus)
+                            .focusProperties {
+                                up = lastInScroll
+                                if (canInstall) right = confirmFocus
+                            }
+                            .tvExtFocus(RoundedCornerShape(50)),
                     ) { Text(stringResource(R.string.extensions_cancel), color = AppText) }
                     if (plan !is InstallPlan.NotNewer) {
                         Button(
@@ -367,7 +410,13 @@ internal fun InstallPrompt() {
                                 disabledContainerColor = AppMuted.copy(alpha = 0.25f),
                                 disabledContentColor = AppText.copy(alpha = 0.5f),
                             ),
-                            modifier = Modifier.focusRequester(confirmFocus).tvExtFocus(RoundedCornerShape(50), AppAccent),
+                            modifier = Modifier
+                                .focusRequester(confirmFocus)
+                                .focusProperties {
+                                    up = lastInScroll
+                                    left = cancelFocus
+                                }
+                                .tvExtFocus(RoundedCornerShape(50), AppAccent),
                         ) {
                             Text(stringResource(if (plan is InstallPlan.Fresh) R.string.extensions_install else R.string.extensions_update), fontWeight = FontWeight.SemiBold)
                         }
@@ -532,11 +581,11 @@ internal fun ActionTile(a: Ask, size: Dp = 36.dp) {
 
 /** One action: icon, label, the author's reason (≤ 80 characters), hosts, "Critical", and "new in this version" when [new]. */
 @Composable
-internal fun ActionRow(a: Ask, new: Boolean = false) {
+internal fun ActionRow(a: Ask, new: Boolean = false, modifier: Modifier = Modifier) {
     val isTv = Tv.isTv(LocalContext.current)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .then(if (isTv) Modifier.tvExtFocus(RoundedCornerShape(8.dp), if (a.critical) Warning else Color.White).focusable().padding(horizontal = 6.dp) else Modifier)
             .padding(vertical = 5.dp),

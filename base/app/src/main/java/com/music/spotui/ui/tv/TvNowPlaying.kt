@@ -289,11 +289,11 @@ internal fun TvPlayerScreen(
         } else {
             // BitChord Split Stage: balanced left cover/transport column + wide right BitChord lyric stage.
             Row(
-                Modifier.fillMaxSize().padding(horizontal = 52.dp, vertical = 30.dp),
-                horizontalArrangement = Arrangement.spacedBy(44.dp),
+                Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 28.dp),
+                horizontalArrangement = Arrangement.spacedBy(32.dp),
             ) {
                 Column(
-                    Modifier.width(336.dp).fillMaxHeight().graphicsLayer {
+                    Modifier.width(304.dp).fillMaxHeight().graphicsLayer {
                         val s = 1f + 0.03f * idle
                         scaleX = s; scaleY = s
                         translationY = idle * 60f
@@ -302,24 +302,24 @@ internal fun TvPlayerScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Crossfade(state.coverUrl, animationSpec = tween(800), label = "cover") { url ->
-                        TvCover(url, Modifier.size(244.dp).shadow(32.dp, RoundedCornerShape(18.dp)), RoundedCornerShape(18.dp), seed = state.title)
+                        TvCover(url, Modifier.size(228.dp).shadow(32.dp, RoundedCornerShape(18.dp)), RoundedCornerShape(18.dp), seed = state.title)
                     }
-                    Spacer(Modifier.height(16.dp))
-                    TvMarquee(state.title, 25.sp, FontWeight.Bold, Color.White)
+                    Spacer(Modifier.height(14.dp))
+                    TvMarquee(state.title, 24.sp, FontWeight.Bold, Color.White)
                     Box(Modifier.fillMaxWidth().tvPill(RoundedCornerShape(8.dp), focusedFill = Color(0x1FFFFFFF), focusedScale = 1f, onClick = onArtist)) {
                         TvMarquee(state.artist, 17.sp, FontWeight.Medium, TvAccent)
                     }
                     state.deviceName?.let { Text(it, color = TvSubtle, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp)) }
-                    Spacer(Modifier.height(16.dp))
-                    TvTransport(state, actions, Modifier.graphicsLayer { alpha = chromeAlpha })
                     Spacer(Modifier.height(14.dp))
+                    TvTransport(state, actions, Modifier.graphicsLayer { alpha = chromeAlpha })
+                    Spacer(Modifier.height(12.dp))
                     TvSeekBar(state, actions, Modifier.graphicsLayer { alpha = chromeAlpha })
                 }
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     // Lyrics appearance, sync offset, fullscreen expand, queue & player tools.
                     Row(
-                        Modifier.align(Alignment.End).padding(top = 18.dp).graphicsLayer { alpha = chromeAlpha },
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Modifier.align(Alignment.End).padding(top = 14.dp).graphicsLayer { alpha = chromeAlpha },
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (!queue) {
@@ -336,20 +336,20 @@ internal fun TvPlayerScreen(
                             TvIconButton(
                                 Icons.Rounded.OpenInFull,
                                 stringResource(R.string.tv_lyrics_fullscreen),
-                                size = 40.dp, tint = Color.White.copy(alpha = 0.8f),
+                                size = 36.dp, tint = Color.White.copy(alpha = 0.8f),
                             ) { lyricsFullscreen = true }
                         }
-                        TvIconButton(Icons.Default.Lyrics, stringResource(R.string.immersive_player_lyrics), size = 40.dp,
+                        TvIconButton(Icons.Default.Lyrics, stringResource(R.string.immersive_player_lyrics), size = 36.dp,
                             tint = if (!queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = false }
-                        TvIconButton(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.immersive_player_queue), size = 40.dp,
+                        TvIconButton(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.immersive_player_queue), size = 36.dp,
                             tint = if (queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = true; lyricsFullscreen = false }
-                        TvIconButton(Icons.Default.Devices, stringResource(R.string.listen_on), size = 40.dp,
+                        TvIconButton(Icons.Default.Devices, stringResource(R.string.listen_on), size = 36.dp,
                             tint = if (state.deviceName != null) TvAccent else Color.White.copy(alpha = 0.6f), onClick = onDevices)
-                        TvIconButton(Icons.Default.Bedtime, stringResource(R.string.tv_sleep_timer), size = 40.dp,
+                        TvIconButton(Icons.Default.Bedtime, stringResource(R.string.tv_sleep_timer), size = 36.dp,
                             tint = if (sleepEndsAt != null) TvAccent else Color.White.copy(alpha = 0.6f)) {
                             cycleTvSleepTimer(sleepEndsAt)
                         }
-                        TvIconButton(Icons.Default.DarkMode, stringResource(R.string.tv_blackout_screen), size = 40.dp,
+                        TvIconButton(Icons.Default.DarkMode, stringResource(R.string.tv_blackout_screen), size = 36.dp,
                             tint = Color.White.copy(alpha = 0.6f), onClick = onBlackout)
                     }
                     // Lyrics stay visible when controls hide; queue fades with chrome.
@@ -383,9 +383,11 @@ private fun TvLyricsSizeControls(
         Text(
             "$percent%",
             color = Color.White.copy(alpha = 0.85f),
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 4.dp),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 3.dp),
         )
         TvLyricsChipButton(
             label = "A+",
@@ -407,16 +409,16 @@ private fun TvLyricsChipButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .height(32.dp)
+            .height(30.dp)
             .clip(CircleShape)
             .background(bg)
             .border(if (focused) 2.dp else 0.dp, if (focused) TvAccent else Color.Transparent, CircleShape)
             .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = description }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 8.dp),
     ) {
-        Text(label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
     }
 }
 
@@ -463,9 +465,9 @@ private fun TvLyricsSyncPill(
                 }
             }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onReset)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 9.dp),
     ) {
-        Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(label, color = fg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
     }
 }
 

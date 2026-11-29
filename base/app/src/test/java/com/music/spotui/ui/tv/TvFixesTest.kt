@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import app.myspoti.extensions.ExtensionPackage
@@ -159,7 +160,7 @@ class TvFixesTest {
         assertEquals("spotify:playlist:pl1", plPage!!.entry.uri)
 
         // Clicking a non-Spotify catalog album preserves its provider URI instead of prefixing spotify:album:.
-        rule.onNodeWithText("Discovery (YTM)").performClick()
+        rule.onNodeWithText("Discovery (YTM)").performScrollTo().performClick()
         rule.mainClock.advanceTimeBy(150)
         val albumPage = opened as? TvPage.Songs
         assertNotNull(albumPage)

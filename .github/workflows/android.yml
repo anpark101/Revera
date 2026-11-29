@@ -41,6 +41,29 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :catalog:test :api-spotify:test :host-cdp:test
 
+      - name: Surface failed test annotations
+        if: ${{ failure() }}
+        working-directory: .
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          shown = 0
+          for path in sorted(glob.glob("base/**/build/test-results/**/*.xml", recursive=True)):
+              try:
+                  root = ET.parse(path).getroot()
+              except Exception:
+                  continue
+              for tc in root.iter("testcase"):
+                  for bad in list(tc.findall("failure")) + list(tc.findall("error")):
+                      cls = tc.attrib.get("classname", "")
+                      name = tc.attrib.get("name", "")
+                      msg = (bad.attrib.get("message") or (bad.text or ""))[:600].replace("\n", " | ")
+                      print(f"::error title={cls}.{name}::{msg}")
+                      shown += 1
+                      if shown >= 9:
+                          raise SystemExit(0)
+          PY
+
       - name: Test reports
         if: ${{ failure() }}
         uses: actions/upload-artifact@v7
