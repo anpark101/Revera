@@ -595,6 +595,7 @@ private fun LyricsList(
         ) { value, _ -> since.floatValue = value }
     }
     var placed by remember { mutableStateOf(isSynced && focusLine >= 0) }
+    var lastFollowedLine by remember { mutableStateOf(focusLine) }
     // A newer line replaces an unfinished automatic scroll. Only a user's browsing gesture
     // should suspend following, not our own animation.
     val textAppearance = com.music.spotui.ui.components.rememberLyricsAppearance(tvMode = tvMode)
@@ -603,7 +604,8 @@ private fun LyricsList(
             snapshotFlow { listState.layoutInfo.viewportSize.height }.first { it > 0 }
             val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
             when {
-                !placed -> {
+                !placed || (tvMode && abs(focusLine - lastFollowedLine) > 1) -> {
+                    // A seek is a jump, not a long animated tour through the intervening verses.
                     listState.scrollToItem(focusLine, scrollOffset = 0)
                     placed = true
                 }
@@ -619,8 +621,10 @@ private fun LyricsList(
                     )
                 }
                 // Somewhere off screen — after a seek, or a long instrumental scrolled past.
+                tvMode -> listState.scrollToItem(focusLine, scrollOffset = 0)
                 else -> listState.animateScrollToItem(focusLine, scrollOffset = 0)
             }
+            lastFollowedLine = focusLine
         }
     }
 

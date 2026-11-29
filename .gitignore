@@ -1,6 +1,7 @@
 # build outputs
 build/
 .gradle/
+.cache/
 .kotlin/
 *.apk
 *.zip

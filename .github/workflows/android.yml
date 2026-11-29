@@ -8,9 +8,19 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      tv_maintenance_release:
+        description: "Build and publish the single TV maintenance release (v1.0.11); requires the original Revera signing secrets"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
+
+env:
+  # Manual maintenance builds publish just this version, from the selected working branch.
+  RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.11' }}
 
 defaults:
   run:
@@ -51,18 +61,21 @@ jobs:
           if-no-files-found: ignore
 
       - name: Debug APK
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.tv_maintenance_release }}
         run: ./gradlew assembleDebug
 
       - uses: actions/upload-artifact@v7
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.tv_maintenance_release }}
         with:
           name: myspoti-debug
           path: base/app/build/outputs/apk/debug/*.apk
           retention-days: 14
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    concurrency:
+      group: release-${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.11' }}
+      cancel-in-progress: false
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tv_maintenance_release)
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -87,7 +100,19 @@ jobs:
       # of the next version, above the last stable) or "v2.2.1". See tools/check_tag.py.
       - name: Tag format
         working-directory: .
-        run: python3 tools/check_tag.py "$GITHUB_REF_NAME"
+        run: python3 tools/check_tag.py "$RELEASE_TAG"
+
+      - name: Refuse a second maintenance release
+        if: inputs.tv_maintenance_release
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAGS="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')"
+          if printf '%s\n' "$TAGS" | grep -Fxq "$RELEASE_TAG"; then
+            echo "::error::$RELEASE_TAG already exists. This workflow will not replace it or create another version."
+            exit 1
+          fi
 
       # The release key rotates from the historical debug key through APK Signature Scheme v3.
       # All three files must stay together, otherwise installed builds cannot update.
@@ -121,7 +146,7 @@ jobs:
 
       - name: Release APK
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${RELEASE_TAG#v}"
           IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
           if [[ "$VERSION" == *-* ]]; then
             VERSION_CODE="$((1000 + GITHUB_RUN_NUMBER))"
@@ -131,7 +156,7 @@ jobs:
           # One build, every APK (ABI splits), same versionCode, named by :app:collectApks:
           # Revera-<version>-ARMv8.apk, -ARMv7.apk, -universal.apk, -TV.apk (betas: Revera-Beta-...).
           # The app's update check picks this phone's one (UpdateChecker.apkAsset).
-          ./gradlew assembleRelease :app:collectApks \
+          ./gradlew :app:assembleRelease :app:collectApks \
             -PappVersionName="$VERSION" \
             -PappVersionCode="$VERSION_CODE" \
             -PupdateRepo="$GITHUB_REPOSITORY"
@@ -146,7 +171,7 @@ jobs:
       # This version's section of CHANGELOG.md becomes the release description.
       - name: Release notes
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${RELEASE_TAG#v}"
           awk -v v="$VERSION" '$0 == "## " v {f=1; next} /^## / && f {exit} f' ../CHANGELOG.md > release-notes.md
           # A beta without its own section: the CHANGELOG lines added since the previous tag,
           # else (first beta) the section of the version it leads to.
@@ -160,11 +185,13 @@ jobs:
 
       - uses: softprops/action-gh-release@v3
         with:
-          files: base/app/build/release-apks/*.apk
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          files: ${{ inputs.tv_maintenance_release && 'base/app/build/release-apks/*-TV.apk' || 'base/app/build/release-apks/*.apk' }}
           body_path: base/release-notes.md
           generate_release_notes: true
           # "v2.0.0-beta.1": a pre-release, offered only to beta builds.
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
 
       # Announces the release on Discord (secret DISCORD_WEBHOOK_URL; nothing posted without it).
       # A release created with GITHUB_TOKEN triggers no other workflow, hence this step here.
@@ -174,4 +201,4 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 tools/discord_release.py "$GITHUB_REF_NAME"
+        run: python3 tools/discord_release.py "$RELEASE_TAG"

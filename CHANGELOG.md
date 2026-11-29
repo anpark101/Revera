@@ -10,6 +10,13 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 - **Native Spotify playback**: fixes playback stopping on the last song of a list. The end-of-list event now carries the song so autoplay survives a device change, a Connect transfer no longer holds up the next command's acknowledgement (rapid Next taps no longer wait seconds per song), a device that takes playback without being picked here is undone so the music comes back to the phone, and a dropped dealer connection re-registers and resumes the song from where it stopped even when the app was marked paused.
 
+## 1.0.11
+
+- **TV extension installation**: remote-scrollable permission details, with the risk agreement and Install/Cancel controls kept on screen. Permission consent is still required.
+- **TV search**: recover from provider errors instead of letting them close the app, support retrying the same query, and avoid forcing the TV keyboard open when entering Search.
+- **TV lyrics**: follow the player's existing playback clock directly, including seeks and buffering; keep the BitChord-derived active-line and word-sweep interface without expensive per-line blur, glow, or trailing layers on TV.
+- **TV lyrics size**: cycle through 100%, 125%, 150%, 175%, and 200% using the size button beside Lyrics, or Settings → Lyrics text size. The choice is saved separately from phone text size.
+
 ## 1.0.10
 
 - **Spotify playback**: Pause now controls the Web Player when it is playing instead of sending the command to an idle native engine.
