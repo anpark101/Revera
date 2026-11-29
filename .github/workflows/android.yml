@@ -47,7 +47,25 @@ jobs:
       # testDebugUnitTest, the JVM modules (extensions, api-spotify, host-cdp) run test.
       # The live tests in host-cdp skip themselves without a browser to drive.
       - name: Unit tests
-        run: ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :api-spotify:test :host-cdp:test
+        run: |
+          set +e
+          ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :api-spotify:test :host-cdp:test 2>&1 | tee "$RUNNER_TEMP/unit-tests.log"
+          RESULT=${PIPESTATUS[0]}
+          set -e
+          if [ "$RESULT" -ne 0 ]; then
+            # Keep diagnostics in the Checks API too, not only the downloadable log archive.
+            python3 - "$RUNNER_TEMP/unit-tests.log" <<'PYLOG'
+          import pathlib, sys
+          lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
+          selected = [line for line in lines if " FAILED" in line or line.startswith("e: ")]
+          selected += lines[-100:]
+          for start in range(0, len(selected), 20):
+              text = "\n".join(selected[start:start + 20])
+              text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print("::error title=Gradle test diagnostics::" + text)
+          PYLOG
+          fi
+          exit "$RESULT"
 
       - name: Test reports
         if: ${{ failure() }}
