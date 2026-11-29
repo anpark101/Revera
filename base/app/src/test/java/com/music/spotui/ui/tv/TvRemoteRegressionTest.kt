@@ -66,12 +66,15 @@ class TvRemoteRegressionTest {
             }
         }
         // The button, not the IME, takes initial focus on entering Search.
-        rule.onNode(hasText("Search") and hasClickAction()).assertIsFocused()
+        rule.onNode(hasText("Search") and hasClickAction() and !hasSetTextAction()).assertIsFocused()
         rule.onNode(hasSetTextAction()).performTextInput("M83")
-        rule.onNode(hasText("Search") and hasClickAction()).requestFocus()
-        rule.onNode(hasText("Search") and hasClickAction()).performKeyInput { pressKey(Key.DirectionCenter) }
+        rule.onNode(hasText("Search") and hasClickAction() and !hasSetTextAction()).requestFocus()
+        rule.onNode(hasText("Search") and hasClickAction() and !hasSetTextAction()).performKeyInput { pressKey(Key.DirectionCenter) }
         rule.runOnIdle { assertEquals("M83", submitted) }
         rule.onNode(hasText("Clear") and hasClickAction()).performClick()
-        rule.onNode(hasSetTextAction()).assertTextEquals("")
+        rule.onNode(hasSetTextAction()).assert(SemanticsMatcher.expectValue(
+            androidx.compose.ui.semantics.SemanticsProperties.EditableText,
+            androidx.compose.ui.text.AnnotatedString(""),
+        ))
     }
 }

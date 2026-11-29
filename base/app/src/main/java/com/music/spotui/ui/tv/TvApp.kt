@@ -337,7 +337,7 @@ private fun TvSearch(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
-    val submit = { asked = query.trim(); attempt++ }
+    val submit: () -> Unit = { asked = query.trim(); attempt++ }
     LaunchedEffect(asked, attempt) {
         found = null
         failed = false
