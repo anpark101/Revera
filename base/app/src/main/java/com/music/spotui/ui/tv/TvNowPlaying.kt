@@ -194,6 +194,7 @@ internal fun TvPlayerScreen(
 
     val appearance = rememberLyricsAppearance()
     val offsetMs = rememberLyricsOffsetMs()
+    val weakTv = remember(context) { runCatching { TvCaps.probe(context).weak }.getOrDefault(true) }
 
     Box(
         Modifier.fillMaxSize().background(TvBg).onPreviewKeyEvent { e ->
@@ -209,7 +210,7 @@ internal fun TvPlayerScreen(
             palette,
             Modifier.fillMaxSize(),
             trackKey = state.title,
-            blurRadius = if (TvCaps.weak) 0.dp else 36.dp,
+            blurRadius = if (weakTv) 0.dp else 36.dp,
         )
         // BitChord velvety contrast scrim: rich colour glow with crisp white lyric legibility.
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color(0x38000000), 0.42f to Color(0x60000000), 1f to Color(0xAD000000))))

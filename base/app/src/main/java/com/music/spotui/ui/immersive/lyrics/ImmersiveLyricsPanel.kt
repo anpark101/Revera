@@ -547,7 +547,7 @@ private fun LyricsList(
     val reduceMotion = rememberReduceMotion()
     // On 1080p/4K Android TVs and battery saver, skip multi-row RenderNode Gaussian blur & 3rd-copy
     // glow blur so BitChord's word sweep, staggered spring motion and opacity hierarchy run at 60 fps.
-    val blurOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion && !isTv && !energy.saver
+    val blurOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion && !isTv && !energy.policy.saverEnabled
 
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
