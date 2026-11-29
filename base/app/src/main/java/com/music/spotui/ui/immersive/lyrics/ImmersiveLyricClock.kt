@@ -44,6 +44,13 @@ internal class LyricsPlayhead(startMs: Long) {
         discontinuity++
     }
 
+    internal fun followPlayer(positionMs: Long, nowMs: Double) {
+        engine.hold(positionMs, nowMs)
+        clock.longValue = positionMs.coerceAtLeast(0L)
+        lastReadMs = positionMs
+        lastReadAtMs = Double.NaN
+    }
+
     internal var lastReadMs = startMs
     internal var lastReadAtMs = Double.NaN
 }
@@ -83,12 +90,12 @@ internal var lyricsPosition: () -> Long = ::playerPosition
  * pause nor a spell in the background is mistaken for one very long frame.
  */
 @Composable
-internal fun rememberLyricsPlayhead(trackKey: Any, playing: Boolean, fps: Int = LYRICS_WORD_FPS): LyricsPlayhead {
+internal fun rememberLyricsPlayhead(trackKey: Any, playing: Boolean, fps: Int = LYRICS_WORD_FPS, authoritativePosition: Boolean = false): LyricsPlayhead {
     val head = remember(trackKey) { LyricsPlayhead(lyricsPosition()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val energy by app.myspoti.power.EnergySettings.state.collectAsStateWithLifecycle()
     val periodMs = 1000L / minOf(fps, energy.policy.lyricsFps).coerceIn(1, 120)
-    LaunchedEffect(head, playing, lifecycle, periodMs) {
+    LaunchedEffect(head, playing, lifecycle, periodMs, authoritativePosition) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (!playing) {
                 // Not moving: each reading is the truth, including a seek made while paused.
@@ -120,6 +127,12 @@ internal fun rememberLyricsPlayhead(trackKey: Any, playing: Boolean, fps: Int = 
                             head.clock.longValue = position
                             head.lastReadMs = position
                             head.lastReadAtMs = Double.NaN
+                            return@withFrameNanos
+                        }
+                        if (authoritativePosition) {
+                            // SongPlayer already extrapolates its position (including playback speed).
+                            // A second steering clock adds catch-up lag after seeks / stream corrections.
+                            head.followPlayer(position, now)
                             return@withFrameNanos
                         }
                         if (!head.lastReadAtMs.isNaN() &&

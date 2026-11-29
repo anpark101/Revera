@@ -335,50 +335,63 @@ private fun TvSearch(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
     var asked by remember { mutableStateOf("") }
     var found by remember { mutableStateOf<SearchResults?>(null) }
     var failed by remember { mutableStateOf(false) }
-    val field = remember { FocusRequester() }
-    LaunchedEffect(asked) {
-        if (asked.isBlank()) return@LaunchedEffect
+    var attempt by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(false) }
+    val submit = { asked = query.trim(); attempt++ }
+    LaunchedEffect(asked, attempt) {
+        found = null
         failed = false
-        when (val r = Graph.api.searchEverything(asked).first { it !is Response.Loading }) {
-            is Response.Success -> found = r.data
-            else -> failed = true
+        if (asked.isBlank()) { loading = false; return@LaunchedEffect }
+        loading = true
+        try {
+            collectTvSearch(asked, { Graph.api.searchEverything(it) },
+                onResult = { found = it; loading = false },
+                onFailure = { failed = true; loading = false })
+        } finally {
+            loading = false
         }
     }
-    LaunchedEffect(Unit) { runCatching { delay(80); field.requestFocus() } }
     Column(Modifier.fillMaxSize().padding(top = 16.dp)) {
-        Row(
-            Modifier.padding(horizontal = TvSpace.start),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            TextField(query, { query = it }, singleLine = true, placeholder = { Text(stringResource(R.string.immersive_shell_search_hint)) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { asked = query.trim() }),
-                shape = RoundedCornerShape(12.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color(0xFF2C2C2E), unfocusedContainerColor = Color(0xFF1C1C1E),
-                    focusedTextColor = Color.White, unfocusedTextColor = Color.White,
-                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = TvAccent,
-                ),
-                modifier = Modifier.width(520.dp).focusRequester(field))
-            TvPillButton(Icons.Default.Search, stringResource(R.string.tv_search_button), filled = true) {
-                asked = query.trim()
-            }
-            if (query.isNotEmpty()) {
-                TvPillButton(Icons.Default.Clear, stringResource(R.string.tv_clear_button), filled = false) {
-                    query = ""; asked = ""; found = null; failed = false
-                }
-            }
-        }
+        TvSearchField(query, onQueryChange = { query = it }, onSearch = submit, onClear = {
+            query = ""; asked = ""; found = null; failed = false
+        })
         Spacer(Modifier.height(20.dp))
         val f = found
         when {
-            failed -> Text(stringResource(R.string.search_failed), color = TvSubtle, fontSize = 16.sp, modifier = Modifier.padding(start = TvSpace.start))
+            failed -> TvRetry { attempt++ }
+            loading -> TvShelfSkeleton(rows = 1)
             f == null -> Unit
             f.isEmpty() -> Text(context.getString(R.string.assisted_curation_search_empty_view_no_result_title, asked), color = TvSubtle, fontSize = 16.sp,
                 modifier = Modifier.padding(start = TvSpace.start))
             else -> TvSearchResults(f, onOpen) { s -> play(s, null, listOf(s)); onPlayed() }
         }
     }
+}
+
+/** Starts on the Search button, not the edit field: no forced IME launch on tab entry. */
+@Composable
+internal fun TvSearchField(query: String, onQueryChange: (String) -> Unit, onSearch: () -> Unit, onClear: () -> Unit) {
+    val initialFocus = remember { FocusRequester() }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = TvSpace.start),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        TextField(query, onQueryChange, singleLine = true,
+            placeholder = { Text(stringResource(R.string.immersive_shell_search_hint)) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+            shape = RoundedCornerShape(12.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color(0xFF2C2C2E), unfocusedContainerColor = Color(0xFF1C1C1E),
+                focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = TvAccent,
+            ), modifier = Modifier.weight(1f))
+        TvPillButton(Icons.Default.Search, stringResource(R.string.tv_search_button), filled = true,
+            modifier = Modifier.focusRequester(initialFocus), onClick = onSearch)
+        if (query.isNotEmpty()) TvPillButton(Icons.Default.Clear, stringResource(R.string.tv_clear_button), filled = false, onClick = onClear)
+    }
+    LaunchedEffect(Unit) { androidx.compose.runtime.withFrameNanos { }; initialFocus.requestFocus() }
 }
 
 private fun SearchResults.isEmpty() = songs.isEmpty() && albums.isEmpty() && artists.isEmpty() && playlists.isEmpty() && (!Features.PODCASTS || shows.isEmpty())

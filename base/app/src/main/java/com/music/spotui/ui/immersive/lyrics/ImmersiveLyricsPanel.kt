@@ -155,8 +155,23 @@ import com.music.spotui.ui.components.shareLyricLines
  * The list brings its own side gutter and top margin; [contentPadding] is the extra room the
  * list keeps clear of whatever the player draws over it.
  */
+// TV GPUs often struggle with a separate RenderEffect and glow layer for every lyric row.
+private val LocalTvLyrics = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 @Composable
 fun ImmersiveLyricsPanel(
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(),
+    onExpand: (() -> Unit)? = null,
+    tvMode: Boolean = false,
+) {
+    CompositionLocalProvider(LocalTvLyrics provides tvMode) {
+        ImmersiveLyricsPanelContent(modifier, contentPadding, onExpand)
+    }
+}
+
+@Composable
+private fun ImmersiveLyricsPanelContent(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
     onExpand: (() -> Unit)? = null,
@@ -475,7 +490,9 @@ private fun LyricsList(
     val duet = remember(lyrics) { lyrics.hasDuet }
     val playing = Graph.currentSongState.playingState.value
     val wordSynced = remember(lyrics) { lyrics.lines.any { !it.words.isNullOrEmpty() } }
-    val head = rememberLyricsPlayhead(trackKey, playing && isSynced, if (wordSynced) LYRICS_WORD_FPS else LYRICS_LINE_FPS)
+    val tvMode = LocalTvLyrics.current
+    val head = rememberLyricsPlayhead(trackKey, playing && isSynced,
+        if (wordSynced) LYRICS_WORD_FPS else LYRICS_LINE_FPS, authoritativePosition = tvMode)
     val clock = head.clock
 
     // Genius's notes on the lines, read in the background when the song started (App.kt) and kept
@@ -535,7 +552,7 @@ private fun LyricsList(
     var browsing by remember { mutableStateOf(false) }
 
     val reduceMotion = rememberReduceMotion()
-    val blurOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion
+    val blurOk = !tvMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion
 
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
@@ -580,7 +597,8 @@ private fun LyricsList(
     var placed by remember { mutableStateOf(isSynced && focusLine >= 0) }
     // A newer line replaces an unfinished automatic scroll. Only a user's browsing gesture
     // should suspend following, not our own animation.
-    LaunchedEffect(focusLine, browsing, selecting) {
+    val textAppearance = com.music.spotui.ui.components.rememberLyricsAppearance(tvMode = tvMode)
+    LaunchedEffect(focusLine, browsing, selecting, textAppearance.percent, viewportHeight) {
         if (isSynced && !browsing && !selecting && focusLine >= 0 && focusLine in rows.indices) {
             snapshotFlow { listState.layoutInfo.viewportSize.height }.first { it > 0 }
             val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
@@ -750,7 +768,7 @@ private fun PanelRow(
         return
     }
 
-    val appearance = com.music.spotui.ui.components.rememberLyricsAppearance()
+    val appearance = com.music.spotui.ui.components.rememberLyricsAppearance(tvMode = LocalTvLyrics.current)
     val baseStyle = if (synced) Immersive.Lyric else Immersive.Lyric.copy(fontSize = 26.sp, lineHeight = 33.sp)
     val style = baseStyle.copy(fontSize = baseStyle.fontSize * appearance.scale, lineHeight = baseStyle.lineHeight * appearance.scale)
     val lane = endLane(row, duet)
@@ -760,7 +778,7 @@ private fun PanelRow(
     // from arrive together.
     val sung = offset < 0
     val behind = if (run.delta >= 0f) index - focusLine else focusLine - index
-    val staggerDelay = behind.coerceIn(0, STAGGER_STEPS) * STAGGER_FRACTION * run.durationMs
+    val staggerDelay = if (LocalTvLyrics.current) 0f else behind.coerceIn(0, STAGGER_STEPS) * STAGGER_FRACTION * run.durationMs
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     // Where the finger went down and how wide the row was: a tap plays from the word it hit.
@@ -1097,7 +1115,7 @@ private fun PanelVoice(
     // handover rather than cut, so a line warms as it is reached and cools as it is left.
     // Lyrics with no timing have no line being sung, and stay white throughout.
     val color by animateColorAsState(
-        targetValue = com.music.spotui.ui.components.rememberLyricsAppearance().color(if (isActive || !synced) Color.White else Immersive.TextSecondary.copy(alpha = 0.85f)),
+        targetValue = com.music.spotui.ui.components.rememberLyricsAppearance(tvMode = LocalTvLyrics.current).color(if (isActive || !synced) Color.White else Immersive.TextSecondary.copy(alpha = 0.85f)),
         label = "lyricLineColor",
     )
     if (row.isWordSynced && synced) {
@@ -1155,7 +1173,7 @@ private fun PanelBackground(
     modifier: Modifier = Modifier,
 ) {
     val color by animateColorAsState(
-        targetValue = com.music.spotui.ui.components.rememberLyricsAppearance().color(if (isActive || !synced) Color.White else Immersive.TextSecondary.copy(alpha = 0.85f)),
+        targetValue = com.music.spotui.ui.components.rememberLyricsAppearance(tvMode = LocalTvLyrics.current).color(if (isActive || !synced) Color.White else Immersive.TextSecondary.copy(alpha = 0.85f)),
         label = "lyricBackgroundColor",
     )
     val dimmer = modifier.graphicsLayer { alpha = BACKGROUND_ALPHA }

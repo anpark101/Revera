@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_lyrics_size">Lyrics text size</string>
+    <string name="tv_lyrics_size_summary" formatted="false">Press OK to cycle through 100%, 125%, 150%, 175%, and 200%. Saved for this TV.</string>
+    <string name="tv_lyrics_size_value">Lyrics text size: %1$d percent. Press OK to change.</string>
+</resources>

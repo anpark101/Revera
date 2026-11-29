@@ -198,7 +198,8 @@ internal fun InstallPrompt() {
     val askRisk = plan !is InstallPlan.NotNewer && (!silentUpdate || m.id !in registry.noticeAccepted)
     val dismiss = { pending.value = null }
 
-    com.music.spotui.ui.components.LookAlertDialog(
+    ExtensionInstallDialog(
+        consent = { if (askRisk) RiskBox(risk) { risk = it } },
         onDismissRequest = dismiss,
         containerColor = tone(0xFF282828),
         icon = { ExtIcon(m.id, m.name, null, p.pkg.icon, 48.dp) },
@@ -206,7 +207,7 @@ internal fun InstallPrompt() {
             Text(stringResource(if (plan is InstallPlan.Fresh) R.string.extensions_prompt_title_install else R.string.extensions_prompt_title_update, m.name), color = AppText)
         },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column {
                 Text(stringResource(R.string.extensions_prompt_by, authorLine(m.author, p.origin?.repo), m.version, m.id), color = AppMuted, fontSize = 12.sp)
                 Text(stringResource(R.string.extensions_prompt_source, if (p.source == "file") stringResource(R.string.extensions_prompt_source_file) else p.source),
                     color = AppMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -228,7 +229,6 @@ internal fun InstallPrompt() {
                     }
                 }
                 if (plan !is InstallPlan.NotNewer) ClashChoices(m.name, clashes, keepNew)
-                if (askRisk) RiskBox(risk) { risk = it }
             }
         },
         confirmButton = {
@@ -249,6 +249,31 @@ internal fun InstallPrompt() {
         },
         dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.extensions_cancel), color = AppText) } },
     )
+}
+
+/** The phone keeps its existing scrollable prompt; TV pins the consent below the scroll area. */
+@Composable
+private fun ExtensionInstallDialog(
+    onDismissRequest: () -> Unit,
+    containerColor: Color,
+    icon: @Composable () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    consent: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: @Composable () -> Unit,
+) {
+    if (com.music.spotui.ui.tv.Tv.isTv(LocalContext.current)) {
+        com.music.spotui.ui.tv.TvPermissionDialog(
+            onDismissRequest, icon, title, consent, confirmButton, dismissButton, text,
+        )
+    } else {
+        com.music.spotui.ui.components.LookAlertDialog(
+            onDismissRequest = onDismissRequest, containerColor = containerColor,
+            icon = icon, title = title, confirmButton = confirmButton, dismissButton = dismissButton,
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { text(); consent() } },
+        )
+    }
 }
 
 /**

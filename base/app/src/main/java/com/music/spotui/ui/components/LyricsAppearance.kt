@@ -35,14 +35,18 @@ data class LyricsAppearance(val percent: Int, val argb: Int) {
 }
 
 @Composable
-fun rememberLyricsAppearance(): LyricsAppearance {
+fun rememberLyricsAppearance(tvMode: Boolean = false): LyricsAppearance {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("settings_prefs", 0) }
-    fun read() = LyricsAppearance(prefs.getInt("lyrics_text_percent", 100).coerceIn(70, 140), prefs.getInt("lyrics_text_color", 0))
-    var appearance by remember(prefs) { mutableStateOf(read()) }
-    DisposableEffect(prefs) {
+    val sizeKey = if (tvMode) "tv_lyrics_text_percent" else "lyrics_text_percent"
+    fun read() = LyricsAppearance(
+        prefs.getInt(sizeKey, 100).coerceIn(if (tvMode) 100 else 70, if (tvMode) 200 else 140),
+        prefs.getInt("lyrics_text_color", 0),
+    )
+    var appearance by remember(prefs, tvMode) { mutableStateOf(read()) }
+    DisposableEffect(prefs, tvMode) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == "lyrics_text_percent" || key == "lyrics_text_color") appearance = read()
+            if (key == sizeKey || key == "lyrics_text_color") appearance = read()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         appearance = read()

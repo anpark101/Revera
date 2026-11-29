@@ -134,7 +134,7 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit, onBlacko
         onDevices = { devices = true },
         onBlackout = onBlackout,
     ) { queue, modifier ->
-        if (queue) ImmersiveQueuePanel(modifier, PaddingValues(vertical = 8.dp)) else ImmersiveLyricsPanel(modifier, PaddingValues(vertical = 8.dp))
+        if (queue) ImmersiveQueuePanel(modifier, PaddingValues(vertical = 8.dp)) else ImmersiveLyricsPanel(modifier, PaddingValues(vertical = 8.dp), tvMode = true)
     }
 }
 
@@ -238,6 +238,7 @@ internal fun TvPlayerScreen(
                 Row(Modifier.align(Alignment.End).graphicsLayer { alpha = chromeAlpha }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvIconButton(Icons.Default.Lyrics, stringResource(R.string.immersive_player_lyrics), size = 44.dp,
                         tint = if (!queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = false }
+                    if (!queue) TvLyricsSizeButton()
                     TvIconButton(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.immersive_player_queue), size = 44.dp,
                         tint = if (queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = true }
                     TvIconButton(Icons.Default.Devices, stringResource(R.string.listen_on), size = 44.dp,

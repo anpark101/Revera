@@ -58,6 +58,7 @@ internal fun TvSettings(onBlackout: () -> Unit) {
     val context = LocalContext.current
     val first = remember { FocusRequester() }
     val energy by EnergySettings.state.collectAsState()
+    val lyricAppearance = com.music.spotui.ui.components.rememberLyricsAppearance(tvMode = true)
     val sleepEndsAt by SongPlayer.sleepEndsAt
     LaunchedEffect(Unit) { runCatching { delay(80); first.requestFocus() } }
 
@@ -81,6 +82,14 @@ internal fun TvSettings(onBlackout: () -> Unit) {
                 subtitle = stringResource(R.string.tv_settings_autoplay_summary),
                 checked = AutoplayPref.on,
                 onToggle = { AutoplayPref.set(context, !AutoplayPref.on) },
+            )
+        }
+        item("lyrics-size") {
+            TvSettingsActionRow(
+                title = stringResource(R.string.tv_lyrics_size),
+                subtitle = stringResource(R.string.tv_lyrics_size_summary),
+                value = "${lyricAppearance.percent}%",
+                onClick = { cycleTvLyricsSize(context, lyricAppearance.percent) },
             )
         }
         item("energy") {
