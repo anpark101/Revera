@@ -115,8 +115,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.compose.rememberNavController
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.AutoplayPref
@@ -183,7 +181,6 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit, onBlacko
     var tuneLyrics by remember { mutableStateOf(false) }
     val tvOptimized = readTvLyricsOptimized(context)
     if (devices) TvDevicesDialog { devices = false }
-    if (tuneLyrics) TvLyricsTuneDialog { tuneLyrics = false }
     val scope = rememberCoroutineScope()
 
     TvPlayerScreen(
@@ -199,7 +196,8 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit, onBlacko
         },
         onDevices = { devices = true },
         onBlackout = onBlackout,
-        onLyricsTune = { tuneLyrics = true },
+        showLyricsTuneExternal = tuneLyrics,
+        onShowLyricsTuneChange = { tuneLyrics = it },
         tvOptimized = tvOptimized,
     ) { queue, modifier ->
         if (queue) {
@@ -226,34 +224,25 @@ internal fun TvPlayerScreen(
     onArtist: () -> Unit,
     onDevices: () -> Unit,
     onBlackout: () -> Unit = {},
-    onLyricsTune: (() -> Unit)? = null,
+    showLyricsTuneExternal: Boolean = false,
+    onShowLyricsTuneChange: ((Boolean) -> Unit)? = null,
     tvOptimized: Boolean = true,
     panel: @Composable (queue: Boolean, Modifier) -> Unit,
 ) {
     val context = LocalContext.current
     var internalLyricsTune by remember { mutableStateOf(false) }
+    val lyricsTuneOpen = if (onShowLyricsTuneChange != null) showLyricsTuneExternal else internalLyricsTune
+    val setLyricsTuneOpen: (Boolean) -> Unit = { open ->
+        if (onShowLyricsTuneChange != null) onShowLyricsTuneChange(open) else internalLyricsTune = open
+    }
     var showMore by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(true) }
     var showUpNext by remember { mutableStateOf(false) }
     var showFullQueue by remember { mutableStateOf(false) }
     var scrubActive by remember { mutableStateOf(false) }
+    val overlayOpen = lyricsTuneOpen || showMore
 
-    val openLyricsTune: () -> Unit = {
-        if (onLyricsTune != null) onLyricsTune() else internalLyricsTune = true
-    }
-    if (internalLyricsTune) {
-        TvLyricsTuneDialog { internalLyricsTune = false }
-    }
-    if (showMore) {
-        TvNowPlayingMoreDialog(
-            state = state,
-            onArtist = { showMore = false; onArtist() },
-            onDevices = { showMore = false; onDevices() },
-            onLyricsTune = { showMore = false; openLyricsTune() },
-            onBlackout = { showMore = false; onBlackout() },
-            onDismiss = { showMore = false },
-        )
-    }
+    val openLyricsTune: () -> Unit = { setLyricsTuneOpen(true) }
 
     var flashSeq by remember { mutableIntStateOf(0) }
     var flashIconRes by remember { mutableIntStateOf(R.drawable.ic_bc_play) }
@@ -262,7 +251,7 @@ internal fun TvPlayerScreen(
         flashSeq++
     }
 
-    val keepTransportUp = !state.playing || scrubActive || showUpNext || showFullQueue || showMore || internalLyricsTune
+    val keepTransportUp = !state.playing || scrubActive || showUpNext || showFullQueue || overlayOpen
     var transportVisible by remember { mutableStateOf(true) }
     var wakeTick by remember { mutableIntStateOf(0) }
     fun wakeTransport() {
@@ -291,6 +280,8 @@ internal fun TvPlayerScreen(
 
     val playFocus = remember { FocusRequester() }
     val scrubberFocus = remember { FocusRequester() }
+    val lyricsTuneFocus = remember { FocusRequester() }
+    val moreFocus = remember { FocusRequester() }
     LaunchedEffect(state.title.isNotBlank()) {
         if (state.title.isNotBlank()) {
             runCatching { delay(80); playFocus.requestFocus() }
@@ -413,45 +404,49 @@ internal fun TvPlayerScreen(
         }
 
         // ── BitChord TvNowPlayingStage ─────────────────────────────────────────────────
-        TvNowPlayingStage(
-            state = state,
-            showPanel = stagePanelShown,
-            showQueue = showFullQueue,
-            transportAlpha = transportAlpha,
-            panel = panel,
-        )
+        Box(Modifier.fillMaxSize().focusProperties { canFocus = !overlayOpen }) {
+            TvNowPlayingStage(
+                state = state,
+                showPanel = stagePanelShown,
+                showQueue = showFullQueue,
+                transportAlpha = transportAlpha,
+                panel = panel,
+            )
 
-        // ── BitChord TvTransport + TvScrubber + TvUpNext ───────────────────────────────
-        TvBottomTransport(
-            state = state,
-            actions = actions,
-            transportVisible = transportVisible,
-            transportAlpha = transportAlpha,
-            showLyrics = showLyrics && !showFullQueue,
-            showUpNext = showUpNext,
-            showFullQueue = showFullQueue,
-            playFocus = playFocus,
-            scrubberFocus = scrubberFocus,
-            onScrubActiveChange = { scrubActive = it },
-            onToggleLyrics = {
-                if (showFullQueue) {
-                    showFullQueue = false
-                    showLyrics = true
-                } else {
-                    showLyrics = !showLyrics
-                }
-            },
-            onOpenLyricsTune = openLyricsTune,
-            onToggleUpNext = { showUpNext = !showUpNext },
-            onToggleFullQueue = {
-                showUpNext = false
-                showFullQueue = !showFullQueue
-            },
-            onOpenDevices = onDevices,
-            onOpenMore = { showMore = true },
-            context = context,
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
+            // ── BitChord TvTransport + TvScrubber + TvUpNext ───────────────────────────
+            TvBottomTransport(
+                state = state,
+                actions = actions,
+                transportVisible = transportVisible,
+                transportAlpha = transportAlpha,
+                showLyrics = showLyrics && !showFullQueue,
+                showUpNext = showUpNext,
+                showFullQueue = showFullQueue,
+                playFocus = playFocus,
+                scrubberFocus = scrubberFocus,
+                lyricsTuneFocus = lyricsTuneFocus,
+                moreFocus = moreFocus,
+                onScrubActiveChange = { scrubActive = it },
+                onToggleLyrics = {
+                    if (showFullQueue) {
+                        showFullQueue = false
+                        showLyrics = true
+                    } else {
+                        showLyrics = !showLyrics
+                    }
+                },
+                onOpenLyricsTune = openLyricsTune,
+                onToggleUpNext = { showUpNext = !showUpNext },
+                onToggleFullQueue = {
+                    showUpNext = false
+                    showFullQueue = !showFullQueue
+                },
+                onOpenDevices = onDevices,
+                onOpenMore = { showMore = true },
+                context = context,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
 
         // ── BitChord TvFlashGlyph ──────────────────────────────────────────────────────
         TvFlashGlyph(
@@ -459,6 +454,29 @@ internal fun TvPlayerScreen(
             iconRes = flashIconRes,
             modifier = Modifier.align(Alignment.Center),
         )
+
+        // ── In-window TV overlays (kept in single Compose window so D-pad/Keyboard focus stays intact)
+        if (showMore) {
+            TvNowPlayingMoreDialog(
+                state = state,
+                onArtist = { showMore = false; onArtist() },
+                onDevices = { showMore = false; onDevices() },
+                onLyricsTune = { showMore = false; openLyricsTune() },
+                onBlackout = { showMore = false; onBlackout() },
+                onDismiss = {
+                    showMore = false
+                    runCatching { moreFocus.requestFocus() }
+                },
+            )
+        }
+        if (lyricsTuneOpen) {
+            TvLyricsTuneDialog(
+                onDismiss = {
+                    setLyricsTuneOpen(false)
+                    runCatching { lyricsTuneFocus.requestFocus() }
+                },
+            )
+        }
     }
 }
 
@@ -608,6 +626,8 @@ private fun TvBottomTransport(
     showFullQueue: Boolean,
     playFocus: FocusRequester,
     scrubberFocus: FocusRequester,
+    lyricsTuneFocus: FocusRequester,
+    moreFocus: FocusRequester,
     onScrubActiveChange: (Boolean) -> Unit,
     onToggleLyrics: () -> Unit,
     onOpenLyricsTune: () -> Unit,
@@ -715,7 +735,7 @@ private fun TvBottomTransport(
                         label = stringResource(R.string.lyrics_appearance_title),
                         selected = lyricsTuned,
                         activeTint = if (lyricsTuned) TvAccent else Color.White,
-                        modifier = downToScrubber,
+                        modifier = downToScrubber.focusRequester(lyricsTuneFocus),
                         onClick = onOpenLyricsTune,
                     )
                     TvTransportPlatter(
@@ -737,7 +757,7 @@ private fun TvBottomTransport(
                         painter = rememberVectorPainter(Icons.Rounded.MoreHoriz),
                         label = "More options",
                         selected = false,
-                        modifier = downToScrubber,
+                        modifier = downToScrubber.focusRequester(moreFocus),
                         onClick = onOpenMore,
                     )
                 }
@@ -1298,81 +1318,77 @@ private fun TvNowPlayingMoreDialog(
     val appearance = rememberLyricsAppearance()
     LaunchedEffect(Unit) { runCatching { delay(60); firstFocus.requestFocus() } }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    BackHandler(onBack = onDismiss)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .pointerInput(Unit) { detectTapGestures { onDismiss() } },
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.45f))
-                .pointerInput(Unit) { detectTapGestures { onDismiss() } },
-            contentAlignment = Alignment.CenterEnd,
+                .padding(end = StageEndInset)
+                .width(380.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xF216161A))
+                .border(1.dp, TvGlass.Hairline, RoundedCornerShape(22.dp))
+                .pointerInput(Unit) { detectTapGestures {} }
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(end = StageEndInset)
-                    .width(380.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xF216161A))
-                    .border(1.dp, TvGlass.Hairline, RoundedCornerShape(22.dp))
-                    .pointerInput(Unit) { detectTapGestures {} }
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = state.title,
-                    style = TvType.Headline,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = state.artist,
-                    style = TvType.Callout,
-                    color = TvGlass.Secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-                TvSheetOptionRow(
-                    icon = Icons.Rounded.FormatSize,
-                    title = stringResource(R.string.lyrics_appearance_title),
-                    value = "${appearance.percent}% · ${formatLyricsOffsetMs(appearance.offsetMs)}",
-                    modifier = Modifier.focusRequester(firstFocus),
-                    onClick = onLyricsTune,
-                )
-                TvSheetOptionRow(
-                    icon = Icons.Rounded.FormatQuote,
-                    title = stringResource(R.string.tv_lyrics_optimize_title),
-                    value = if (tvOptimized) "On" else "Off",
-                    onClick = { setTvLyricsOptimized(context, !tvOptimized) },
-                )
-                TvSheetOptionRow(
-                    icon = Icons.Rounded.Person,
-                    title = state.artist.ifBlank { "Artist" },
-                    value = "",
-                    onClick = onArtist,
-                )
-                TvSheetOptionRow(
-                    icon = Icons.Rounded.Devices,
-                    title = stringResource(R.string.listen_on),
-                    value = state.deviceName.orEmpty(),
-                    onClick = onDevices,
-                )
-                TvSheetOptionRow(
-                    icon = Icons.Rounded.Bedtime,
-                    title = stringResource(R.string.tv_sleep_timer),
-                    value = tvSleepLabel(sleepEndsAt),
-                    onClick = { cycleTvSleepTimer(sleepEndsAt) },
-                )
-                TvSheetOptionRow(
-                    icon = Icons.Rounded.DarkMode,
-                    title = stringResource(R.string.tv_blackout_screen),
-                    value = "",
-                    onClick = onBlackout,
-                )
-            }
+            Text(
+                text = state.title,
+                style = TvType.Headline,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = state.artist,
+                style = TvType.Callout,
+                color = TvGlass.Secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+            TvSheetOptionRow(
+                icon = Icons.Rounded.FormatSize,
+                title = stringResource(R.string.lyrics_appearance_title),
+                value = "${appearance.percent}% · ${formatLyricsOffsetMs(appearance.offsetMs)}",
+                modifier = Modifier.focusRequester(firstFocus),
+                onClick = onLyricsTune,
+            )
+            TvSheetOptionRow(
+                icon = Icons.Rounded.FormatQuote,
+                title = stringResource(R.string.tv_lyrics_optimize_title),
+                value = if (tvOptimized) "On" else "Off",
+                onClick = { setTvLyricsOptimized(context, !tvOptimized) },
+            )
+            TvSheetOptionRow(
+                icon = Icons.Rounded.Person,
+                title = state.artist.ifBlank { "Artist" },
+                value = "",
+                onClick = onArtist,
+            )
+            TvSheetOptionRow(
+                icon = Icons.Rounded.Devices,
+                title = stringResource(R.string.listen_on),
+                value = state.deviceName.orEmpty(),
+                onClick = onDevices,
+            )
+            TvSheetOptionRow(
+                icon = Icons.Rounded.Bedtime,
+                title = stringResource(R.string.tv_sleep_timer),
+                value = tvSleepLabel(sleepEndsAt),
+                onClick = { cycleTvSleepTimer(sleepEndsAt) },
+            )
+            TvSheetOptionRow(
+                icon = Icons.Rounded.DarkMode,
+                title = stringResource(R.string.tv_blackout_screen),
+                value = "",
+                onClick = onBlackout,
+            )
         }
     }
 }
@@ -1432,150 +1448,146 @@ internal fun TvLyricsTuneDialog(onDismiss: () -> Unit) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { delay(60); firstFocus.requestFocus() } }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    BackHandler(onBack = onDismiss)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.35f))
+            .pointerInput(Unit) { detectTapGestures { onDismiss() } },
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.35f))
-                .pointerInput(Unit) { detectTapGestures { onDismiss() } },
-            contentAlignment = Alignment.Center,
+                .width(610.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xF216161A))
+                .border(1.dp, TvGlass.Hairline, RoundedCornerShape(24.dp))
+                .pointerInput(Unit) { detectTapGestures {} }
+                .padding(horizontal = 28.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .width(610.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xF216161A))
-                    .border(1.dp, TvGlass.Hairline, RoundedCornerShape(24.dp))
-                    .pointerInput(Unit) { detectTapGestures {} }
-                    .padding(horizontal = 28.dp, vertical = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Text(
+                text = stringResource(R.string.lyrics_appearance_title),
+                style = TvType.Title,
+                color = Color.White,
+            )
+
+            // TV Lyrics Optimization toggle
+            TvDialogSwitchRow(
+                title = stringResource(R.string.tv_lyrics_optimize_title),
+                subtitle = stringResource(R.string.tv_lyrics_optimize_summary),
+                checked = tvOptimized,
+                onToggle = {
+                    val next = !tvOptimized
+                    tvOptState = next
+                    setTvLyricsOptimized(context, next)
+                },
+            )
+
+            // Text Size (70% .. 200%)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(R.string.lyrics_appearance_title),
-                    style = TvType.Title,
-                    color = Color.White,
-                )
-
-                // TV Lyrics Optimization toggle
-                TvDialogSwitchRow(
-                    title = stringResource(R.string.tv_lyrics_optimize_title),
-                    subtitle = stringResource(R.string.tv_lyrics_optimize_summary),
-                    checked = tvOptimized,
-                    onToggle = {
-                        val next = !tvOptimized
-                        tvOptState = next
-                        setTvLyricsOptimized(context, next)
-                    },
-                )
-
-                // Text Size (70% .. 200%)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.extension_detail_size),
-                        style = TvType.Body.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color(0xFFD5D5DC),
-                    )
-                    Text(
-                        text = "${appearance.percent}%",
-                        style = TvType.Body.copy(fontWeight = FontWeight.Bold),
-                        color = TvAccent,
-                    )
-                }
-                val defaultFocusIndex = LYRICS_SIZE_PRESETS.indexOf(appearance.percent).takeIf { it >= 0 } ?: 2
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LYRICS_SIZE_PRESETS.forEachIndexed { idx, p ->
-                        val chosen = appearance.percent == p
-                        TvTuneChip(
-                            label = "${p}%",
-                            selected = chosen,
-                            modifier = if (idx == defaultFocusIndex) Modifier.weight(1f).focusRequester(firstFocus) else Modifier.weight(1f),
-                            onClick = { LyricsAppearancePrefs.setPercent(context, p) },
-                        )
-                    }
-                }
-
-                // Color presets
-                Text(
-                    text = stringResource(R.string.supporter_accent),
+                    text = stringResource(R.string.extension_detail_size),
                     style = TvType.Body.copy(fontWeight = FontWeight.SemiBold),
                     color = Color(0xFFD5D5DC),
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TV_LYRICS_COLOR_OPTIONS.forEach { (argb, labelRes) ->
-                        val label = if (labelRes != 0) stringResource(labelRes) else "Gold"
-                        TvColorChip(
-                            argb = argb,
-                            label = label,
-                            selected = appearance.argb == argb,
-                            modifier = Modifier.weight(1f),
-                            onClick = { LyricsAppearancePrefs.setColor(context, argb) },
-                        )
-                    }
-                }
-
-                // Lyrics Sync Offset (-250 .. +250 ms + Reset)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.lyrics_offset_title),
-                        style = TvType.Body.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color(0xFFD5D5DC),
-                    )
-                    Text(
-                        text = formatLyricsOffsetMs(appearance.offsetMs),
-                        style = TvType.Body.copy(fontWeight = FontWeight.Bold),
-                        color = if (appearance.offsetMs == 0) TvGlass.Secondary else TvAccent,
-                    )
-                }
                 Text(
-                    text = stringResource(R.string.lyrics_offset_detail),
-                    style = TvType.Caption,
-                    color = TvGlass.Secondary,
+                    text = "${appearance.percent}%",
+                    style = TvType.Body.copy(fontWeight = FontWeight.Bold),
+                    color = TvAccent,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val steps = listOf(
-                        -250 to "−250",
-                        -100 to "−100",
-                        -50 to "−50",
-                        0 to stringResource(R.string.lyrics_offset_reset),
-                        50 to "+50",
-                        100 to "+100",
-                        250 to "+250",
-                    )
-                    steps.forEach { (delta, label) ->
-                        TvTuneChip(
-                            label = label,
-                            selected = delta == 0 && appearance.offsetMs == 0,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val next = if (delta == 0) 0 else appearance.offsetMs + delta
-                                LyricsAppearancePrefs.setOffsetMs(context, next)
-                            },
-                        )
-                    }
-                }
-
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            }
+            val defaultFocusIndex = LYRICS_SIZE_PRESETS.indexOf(appearance.percent).takeIf { it >= 0 } ?: 2
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LYRICS_SIZE_PRESETS.forEachIndexed { idx, p ->
+                    val chosen = appearance.percent == p
                     TvTuneChip(
-                        label = stringResource(R.string.tv_lyrics_done),
-                        selected = true,
-                        modifier = Modifier.width(120.dp),
-                        onClick = onDismiss,
+                        label = "${p}%",
+                        selected = chosen,
+                        modifier = if (idx == defaultFocusIndex) Modifier.weight(1f).focusRequester(firstFocus) else Modifier.weight(1f),
+                        onClick = { LyricsAppearancePrefs.setPercent(context, p) },
                     )
                 }
+            }
+
+            // Color presets
+            Text(
+                text = stringResource(R.string.supporter_accent),
+                style = TvType.Body.copy(fontWeight = FontWeight.SemiBold),
+                color = Color(0xFFD5D5DC),
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TV_LYRICS_COLOR_OPTIONS.forEach { (argb, labelRes) ->
+                    val label = if (labelRes != 0) stringResource(labelRes) else "Gold"
+                    TvColorChip(
+                        argb = argb,
+                        label = label,
+                        selected = appearance.argb == argb,
+                        modifier = Modifier.weight(1f),
+                        onClick = { LyricsAppearancePrefs.setColor(context, argb) },
+                    )
+                }
+            }
+
+            // Lyrics Sync Offset (-250 .. +250 ms + Reset)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.lyrics_offset_title),
+                    style = TvType.Body.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFFD5D5DC),
+                )
+                Text(
+                    text = formatLyricsOffsetMs(appearance.offsetMs),
+                    style = TvType.Body.copy(fontWeight = FontWeight.Bold),
+                    color = if (appearance.offsetMs == 0) TvGlass.Secondary else TvAccent,
+                )
+            }
+            Text(
+                text = stringResource(R.string.lyrics_offset_detail),
+                style = TvType.Caption,
+                color = TvGlass.Secondary,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val steps = listOf(
+                    -250 to "−250",
+                    -100 to "−100",
+                    -50 to "−50",
+                    0 to stringResource(R.string.lyrics_offset_reset),
+                    50 to "+50",
+                    100 to "+100",
+                    250 to "+250",
+                )
+                steps.forEach { (delta, label) ->
+                    TvTuneChip(
+                        label = label,
+                        selected = delta == 0 && appearance.offsetMs == 0,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val next = if (delta == 0) 0 else appearance.offsetMs + delta
+                            LyricsAppearancePrefs.setOffsetMs(context, next)
+                        },
+                    )
+                }
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TvTuneChip(
+                    label = stringResource(R.string.tv_lyrics_done),
+                    selected = true,
+                    modifier = Modifier.width(120.dp),
+                    onClick = onDismiss,
+                )
             }
         }
     }

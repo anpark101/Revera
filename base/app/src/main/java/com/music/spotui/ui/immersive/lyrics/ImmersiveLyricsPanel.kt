@@ -491,43 +491,6 @@ private val LINE_FALLOFF_ALPHA_PHONE = floatArrayOf(1f, 0.74f, 0.60f, 0.48f, 0.4
 private val LINE_FALLOFF_ALPHA_TV = floatArrayOf(1f, 0.44f, 0.26f, 0.16f, 0.12f)
 private const val INACTIVE_SCALE_TV = 0.92f
 
-/**
- * Computes the pixel scroll delta for [animateScrollBy] so an item at [itemOffset] with [itemSize]
- * (in `LazyListLayoutInfo` coordinates, where 0 is after `beforeContentPadding` and the visible
- * viewport spans `[viewportStartOffset, viewportEndOffset]`) sits at the exact vertical center of
- * the visible viewport when [centerFocus] is true, regardless of text scale (`70%..200%`).
- */
-internal fun computeLyricsScrollDelta(
-    centerFocus: Boolean,
-    viewportStartOffset: Int,
-    viewportEndOffset: Int,
-    itemOffset: Int,
-    itemSize: Int,
-): Float {
-    if (!centerFocus) return itemOffset.toFloat()
-    val visibleHeight = (viewportEndOffset - viewportStartOffset).coerceAtLeast(1)
-    val viewportCenter = (viewportStartOffset + viewportEndOffset) / 2f
-    val centeredTop = viewportCenter - itemSize / 2f
-    val minTop = viewportStartOffset + visibleHeight * 0.08f
-    val targetTop = if (itemSize > visibleHeight * 0.78f) maxOf(centeredTop, minTop) else centeredTop
-    return itemOffset - targetTop
-}
-
-/**
- * Computes the `scrollOffset` for `scrollToItem` / `animateScrollToItem` (`itemOffset == -scrollOffset`)
- * before the target item is measured in `visibleItemsInfo`.
- */
-internal fun computeInitialLyricsScrollOffset(
-    centerFocus: Boolean,
-    viewportStartOffset: Int,
-    viewportEndOffset: Int,
-    estimatedItemSize: Int,
-): Int {
-    if (!centerFocus) return 0
-    val viewportCenter = (viewportStartOffset + viewportEndOffset) / 2
-    return estimatedItemSize / 2 - viewportCenter
-}
-
 /** The row being sung at [positionMs], or -1 before the first one. */
 private fun activeRow(rows: List<PanelLine>, positionMs: Long): Int =
     rows.indexOfLast { it.timeMs <= positionMs }

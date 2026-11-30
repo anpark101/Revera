@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -58,95 +59,104 @@ import kotlinx.coroutines.delay
 internal fun TvSettings(onBlackout: () -> Unit) {
     val context = LocalContext.current
     val first = remember { FocusRequester() }
+    val syncFocus = remember { FocusRequester() }
     val energy by EnergySettings.state.collectAsState()
     val sleepEndsAt by SongPlayer.sleepEndsAt
     val lyricsAppearance = com.music.spotui.ui.components.rememberLyricsAppearance()
     var tuneLyrics by remember { mutableStateOf(false) }
-    if (tuneLyrics) TvLyricsTuneDialog { tuneLyrics = false }
     LaunchedEffect(Unit) { runCatching { delay(80); first.requestFocus() } }
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = TvSpace.start, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item("connect") {
-            TvSettingsToggleRow(
-                title = stringResource(R.string.tv_settings_connect_title),
-                subtitle = stringResource(R.string.tv_settings_connect_summary),
-                checked = ConnectMirrorPref.on,
-                modifier = Modifier.focusRequester(first),
-                onToggle = { ConnectMirrorPref.set(context, !ConnectMirrorPref.on) },
-            )
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().focusProperties { canFocus = !tuneLyrics },
+            contentPadding = PaddingValues(horizontal = TvSpace.start, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item("connect") {
+                TvSettingsToggleRow(
+                    title = stringResource(R.string.tv_settings_connect_title),
+                    subtitle = stringResource(R.string.tv_settings_connect_summary),
+                    checked = ConnectMirrorPref.on,
+                    modifier = Modifier.focusRequester(first),
+                    onToggle = { ConnectMirrorPref.set(context, !ConnectMirrorPref.on) },
+                )
+            }
+            item("autoplay") {
+                TvSettingsToggleRow(
+                    title = stringResource(R.string.tv_settings_autoplay_title),
+                    subtitle = stringResource(R.string.tv_settings_autoplay_summary),
+                    checked = AutoplayPref.on,
+                    onToggle = { AutoplayPref.set(context, !AutoplayPref.on) },
+                )
+            }
+            item("energy") {
+                TvSettingsToggleRow(
+                    title = stringResource(R.string.energy_saver_title),
+                    subtitle = stringResource(R.string.energy_saver_summary),
+                    checked = energy.manualSaver,
+                    onToggle = { EnergySettings.setSaver(!energy.manualSaver) },
+                )
+            }
+            item("lyrics_tv_opt") {
+                TvSettingsToggleRow(
+                    title = stringResource(R.string.tv_lyrics_optimize_title),
+                    subtitle = stringResource(R.string.tv_lyrics_optimize_summary),
+                    checked = TvLyricsOptimizedPref.on,
+                    onToggle = { TvLyricsOptimizedPref.set(context, !TvLyricsOptimizedPref.on) },
+                )
+            }
+            item("lyrics_size") {
+                TvSettingsActionRow(
+                    title = "${stringResource(R.string.settings_section_lyrics)} · ${stringResource(R.string.extension_detail_size)}",
+                    subtitle = stringResource(R.string.lyrics_appearance_title),
+                    value = "${lyricsAppearance.percent}%",
+                    onClick = {
+                        val presets = com.music.spotui.ui.components.LYRICS_SIZE_PRESETS
+                        val idx = presets.indexOf(lyricsAppearance.percent)
+                        val next = presets[(idx + 1) % presets.size]
+                        com.music.spotui.ui.components.LyricsAppearancePrefs.setPercent(context, next)
+                    },
+                )
+            }
+            item("lyrics_sync") {
+                TvSettingsActionRow(
+                    title = stringResource(R.string.lyrics_offset_title),
+                    subtitle = stringResource(R.string.lyrics_offset_detail),
+                    value = com.music.spotui.ui.components.formatLyricsOffsetMs(lyricsAppearance.offsetMs),
+                    modifier = Modifier.focusRequester(syncFocus),
+                    onClick = { tuneLyrics = true },
+                )
+            }
+            item("blackout") {
+                TvSettingsActionRow(
+                    title = stringResource(R.string.tv_blackout_screen),
+                    subtitle = stringResource(R.string.tv_blackout_summary),
+                    value = "",
+                    onClick = onBlackout,
+                )
+            }
+            item("sleep") {
+                TvSettingsActionRow(
+                    title = stringResource(R.string.tv_sleep_timer),
+                    subtitle = "",
+                    value = tvSleepLabel(sleepEndsAt),
+                    onClick = { cycleTvSleepTimer(sleepEndsAt) },
+                )
+            }
+            item("signout") {
+                TvSettingsActionRow(
+                    title = stringResource(R.string.tv_settings_sign_out),
+                    subtitle = "Revera ${BuildConfig.VERSION_NAME}",
+                    value = "",
+                    onClick = { SessionActions.logout(Graph.app) },
+                )
+            }
         }
-        item("autoplay") {
-            TvSettingsToggleRow(
-                title = stringResource(R.string.tv_settings_autoplay_title),
-                subtitle = stringResource(R.string.tv_settings_autoplay_summary),
-                checked = AutoplayPref.on,
-                onToggle = { AutoplayPref.set(context, !AutoplayPref.on) },
-            )
-        }
-        item("energy") {
-            TvSettingsToggleRow(
-                title = stringResource(R.string.energy_saver_title),
-                subtitle = stringResource(R.string.energy_saver_summary),
-                checked = energy.manualSaver,
-                onToggle = { EnergySettings.setSaver(!energy.manualSaver) },
-            )
-        }
-        item("lyrics_tv_opt") {
-            TvSettingsToggleRow(
-                title = stringResource(R.string.tv_lyrics_optimize_title),
-                subtitle = stringResource(R.string.tv_lyrics_optimize_summary),
-                checked = TvLyricsOptimizedPref.on,
-                onToggle = { TvLyricsOptimizedPref.set(context, !TvLyricsOptimizedPref.on) },
-            )
-        }
-        item("lyrics_size") {
-            TvSettingsActionRow(
-                title = "${stringResource(R.string.settings_section_lyrics)} · ${stringResource(R.string.extension_detail_size)}",
-                subtitle = stringResource(R.string.lyrics_appearance_title),
-                value = "${lyricsAppearance.percent}%",
-                onClick = {
-                    val presets = com.music.spotui.ui.components.LYRICS_SIZE_PRESETS
-                    val idx = presets.indexOf(lyricsAppearance.percent)
-                    val next = presets[(idx + 1) % presets.size]
-                    com.music.spotui.ui.components.LyricsAppearancePrefs.setPercent(context, next)
-                },
-            )
-        }
-        item("lyrics_sync") {
-            TvSettingsActionRow(
-                title = stringResource(R.string.lyrics_offset_title),
-                subtitle = stringResource(R.string.lyrics_offset_detail),
-                value = com.music.spotui.ui.components.formatLyricsOffsetMs(lyricsAppearance.offsetMs),
-                onClick = { tuneLyrics = true },
-            )
-        }
-        item("blackout") {
-            TvSettingsActionRow(
-                title = stringResource(R.string.tv_blackout_screen),
-                subtitle = stringResource(R.string.tv_blackout_summary),
-                value = "",
-                onClick = onBlackout,
-            )
-        }
-        item("sleep") {
-            TvSettingsActionRow(
-                title = stringResource(R.string.tv_sleep_timer),
-                subtitle = "",
-                value = tvSleepLabel(sleepEndsAt),
-                onClick = { cycleTvSleepTimer(sleepEndsAt) },
-            )
-        }
-        item("signout") {
-            TvSettingsActionRow(
-                title = stringResource(R.string.tv_settings_sign_out),
-                subtitle = "Revera ${BuildConfig.VERSION_NAME}",
-                value = "",
-                onClick = { SessionActions.logout(Graph.app) },
-            )
+        if (tuneLyrics) {
+            TvLyricsTuneDialog {
+                tuneLyrics = false
+                runCatching { syncFocus.requestFocus() }
+            }
         }
     }
 }
