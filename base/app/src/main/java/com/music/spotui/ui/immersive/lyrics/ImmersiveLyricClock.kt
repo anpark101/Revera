@@ -137,8 +137,8 @@ internal fun rememberLyricsPlayhead(trackKey: Any, playing: Boolean, fps: Int = 
                         val validAnchor = sample != null && sample.hasNanosAnchor && ageNanos in -SAME_CLOCK_NANOS..MAX_SAMPLE_AGE_NANOS
                         val reportedMs: Long
                         val sampledAtMs: Double
-                        if (validAnchor && sample != null) {
-                            reportedMs = adjustedLyricsPositionMs(sample.rawPositionMs, lag, userOffset)
+                        if (validAnchor) {
+                            reportedMs = adjustedLyricsPositionMs(sample!!.rawPositionMs, lag, userOffset)
                             sampledAtMs = nanosToMs(sample.sampledAtNanos)
                         } else {
                             val extrapolated = adjustedLyricsPositionMs(lyricsPosition(), lag, userOffset)

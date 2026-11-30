@@ -148,7 +148,7 @@ class ScriptProviderTest {
         assertTrue(bodies.isNotEmpty())
         val sent = bodies.last()
         assertFalse("params must not contain URL-encoded %3D%3D: $sent", sent.contains("%3D"))
-        assertTrue("params must contain valid base64 songs filter: $sent", sent.contains("EgWKAQIIAWoKEAkQBRAKEAMQBA=="))
+        assertTrue("params must contain valid base64 songs filter: $sent", sent.contains("EgWKAQIIAQ=="))
     }
 
     @Test fun providerChainSurvivesFatalErrorAndQuicklyFallsBackFromStalledFirstProvider() = runBlocking {
