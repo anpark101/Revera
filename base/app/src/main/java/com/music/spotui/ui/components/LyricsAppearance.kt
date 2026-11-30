@@ -97,6 +97,10 @@ object LyricsAppearancePrefs {
         return loaded
     }
 
+    internal fun syncCachedOffset(offsetMs: Int) {
+        cachedOffsetMs = clampLyricsOffsetMs(offsetMs)
+    }
+
     fun setOffsetMs(context: Context, offsetMs: Int) {
         val clamped = clampLyricsOffsetMs(offsetMs)
         cachedOffsetMs = clamped
@@ -122,7 +126,7 @@ fun rememberLyricsAppearance(): LyricsAppearance {
     val prefs = remember(context) { context.getSharedPreferences(PREFS_NAME, 0) }
     fun read(): LyricsAppearance {
         val offset = clampLyricsOffsetMs(prefs.getInt(KEY_OFFSET_MS, 0))
-        LyricsAppearancePrefs.setOffsetMs(context, offset)
+        LyricsAppearancePrefs.syncCachedOffset(offset)
         return LyricsAppearance(
             percent = clampLyricsPercent(prefs.getInt(KEY_PERCENT, 100)),
             argb = prefs.getInt(KEY_COLOR, 0),

@@ -37,7 +37,30 @@ jobs:
       # testDebugUnitTest, the JVM modules (extensions, catalog, api-spotify, host-cdp) run test.
       # The live tests in host-cdp skip themselves without a browser to drive.
       - name: Unit tests
-        run: ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :catalog:test :api-spotify:test :host-cdp:test
+        run: |
+          set -o pipefail
+          ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :catalog:test :api-spotify:test :host-cdp:test 2>&1 | tee /tmp/gradle-test.log
+
+      - name: Surface failure diagnostics
+        if: ${{ failure() }}
+        run: |
+          python3 - <<'PY'
+          import glob, pathlib, xml.etree.ElementTree as ET
+          log = pathlib.Path("/tmp/gradle-test.log")
+          if log.exists():
+              for line in log.read_text(errors="replace").splitlines():
+                  if line.startswith("e: ") or "FAILED" in line or "What went wrong" in line:
+                      print(f"::error title=Gradle::{line[:400]}")
+          for p in glob.glob("**/build/test-results/**/*.xml", recursive=True):
+              try:
+                  root = ET.parse(p).getroot()
+                  for tc in root.findall(".//testcase"):
+                      for f in list(tc.findall("failure")) + list(tc.findall("error")):
+                          msg = (f.attrib.get("message") or (f.text or "")).splitlines()[0][:350]
+                          print(f"::error title=TestFailure::{tc.attrib.get('classname')}.{tc.attrib.get('name')} -> {msg}")
+              except Exception:
+                  pass
+          PY
 
       - name: Test reports
         if: ${{ failure() }}
