@@ -17,6 +17,9 @@ val lineageFile = rootProject.file("keystore/${keystoreProperties.getProperty("l
 
 // -PautomixLab: a test app with its own data, installed alongside every regular/dev build.
 val automixLab = findProperty("automixLab") != null
+// Independently signed TV app, explicitly requested to install alongside the original Revera.
+val communityTv = findProperty("communityTv") != null
+check(!(automixLab && communityTv)) { "Choose communityTv or automixLab, not both." }
 
 
 /** The ABIs a release has an APK for, and how they are named in it (UpdateChecker reads the same names). */
@@ -28,8 +31,8 @@ val ABI_NAMES = mapOf("arm64-v8a" to "ARMv8", "armeabi-v7a" to "ARMv7")
  * so their update check, which installs only its own package, opens the release page for these
  * instead of trying an APK it cannot install over itself.
  */
-val APK_NAME = "Revera"
-val projectUrl = "https://revera.caruno.wtf/carunodev/Revera"
+val APK_NAME = if (communityTv) "Revera-TV-Community" else "Revera"
+val projectUrl = if (communityTv) "https://github.com/anpark101/Revera" else "https://revera.caruno.wtf/carunodev/Revera"
 
 android {
     testOptions {
@@ -49,8 +52,11 @@ android {
     // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta")
     defaultConfig {
-        applicationId = if (automixLab) "app.revera.automixlab" else "app.revera.dev"
-        manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else "Revera"
+        applicationId = when { communityTv -> "app.revera.community.tv"; automixLab -> "app.revera.automixlab"; else -> "app.revera.dev" }
+        manifestPlaceholders["appLabel"] = when { communityTv -> "Revera TV Community"; automixLab -> "Revera Mix Lab"; else -> "Revera" }
+        manifestPlaceholders["appIcon"] = if (communityTv) "@drawable/ic_community_launcher" else "@mipmap/ic_launcher"
+        manifestPlaceholders["appRoundIcon"] = if (communityTv) "@drawable/ic_community_launcher" else "@mipmap/ic_launcher_round"
+        manifestPlaceholders["appBanner"] = if (communityTv) "@drawable/tv_community_banner" else "@drawable/tv_banner"
         // The adb command line (com.music.spotui.cli): betas and debug builds only.
         manifestPlaceholders["cliEnabled"] = beta.toString()
         minSdk = 29
@@ -58,7 +64,7 @@ android {
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
         versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 100010
         versionName = version
-        buildConfigField("String", "UPDATE_BASE_URL", "\"${if (automixLab) "" else "https://dl.caruno.wtf:8443"}\"")
+        buildConfigField("String", "UPDATE_BASE_URL", "\"${if (automixLab || communityTv) "" else "https://dl.caruno.wtf:8443"}\"")
         buildConfigField("String", "PROJECT_URL", "\"$projectUrl\"")
         buildConfigField("String", "APK_NAME", "\"$APK_NAME\"")
         val badgeServerUrl = (findProperty("badgeServerUrl") as String?) ?: System.getenv("MYSPOTI_BADGE_SERVER_URL") ?: "https://gta.caruno.wtf:8788"
@@ -67,6 +73,7 @@ android {
         buildConfigField("String", "BADGE_PUBLIC_KEY", "\"$badgePublicKey\"")
         // -Pabis=arm64-v8a: one APK for one phone (the test builds). Without it, the ABI splits below.
         (findProperty("abis") as String?)?.let { ndk { abiFilters += it.split(",") } }
+        if (communityTv) ndk { abiFilters += RELEASE_ABIS }
         // On-device tests (codecs): ./gradlew connectedDebugAndroidTest
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -81,7 +88,7 @@ android {
     val hasReleaseKey = envStore != null || keystorePropertiesFile.exists()
     // A stable release (a version without "-beta", given by CI) is never signed with the debug key:
     // without the release key the build stops. Local builds (no version) and -PoverDev are not stable releases.
-    val stableRelease = !beta && findProperty("overDev") == null
+    val stableRelease = communityTv || (!beta && findProperty("overDev") == null)
     if (stableRelease && !hasReleaseKey && gradle.startParameter.taskNames.any { Regex("(assemble|bundle|package|install)Release").containsMatchIn(it) })
         throw GradleException("A stable release needs the release key: set MYSPOTI_KEYSTORE (CI) or add keystore/keystore.properties.")
     signingConfigs {
@@ -117,7 +124,7 @@ android {
     buildTypes {
         debug {
             // Installs next to the release apps (own data, own sign-in).
-            manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else "Revera dev"
+            manifestPlaceholders["appLabel"] = when { communityTv -> "Revera TV Community dev"; automixLab -> "Revera Mix Lab"; else -> "Revera dev" }
             manifestPlaceholders["cliEnabled"] = "true"
         }
         release {
@@ -126,7 +133,7 @@ android {
             signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
             // -PoverDev: the optimised build under the dev app's id, to measure the speed of a
             // beta on the test phone without replacing the signed beta installed there.
-            if (findProperty("overDev") != null && !automixLab) {
+            if (findProperty("overDev") != null && !automixLab && !communityTv) {
                 manifestPlaceholders["appLabel"] = "Revera dev"
             }
             // The Mix Lab stays drivable from the CLI in its optimised build, as in its debug one.
@@ -143,7 +150,7 @@ android {
     // universal one (both ABIs). x86 is left out: no phone or TV Myspoti targets runs it.
     splits {
         abi {
-            isEnable = findProperty("abis") == null
+            isEnable = !communityTv && findProperty("abis") == null
             reset()
             include(*RELEASE_ABIS.toTypedArray())
             isUniversalApk = true
@@ -268,7 +275,8 @@ tasks.register("collectApks") {
     mustRunAfter("assembleRelease")
     val version = (findProperty("appVersionName") as String?) ?: "1.0.10"
     val beta = version.contains("-beta")
-    val app = when { findProperty("overDev") != null -> "$APK_NAME-dev"; beta -> "$APK_NAME-Beta"; else -> APK_NAME }
+    val communityBuild = communityTv
+    val app = when { communityBuild -> APK_NAME; findProperty("overDev") != null -> "$APK_NAME-dev"; beta -> "$APK_NAME-Beta"; else -> APK_NAME }
     // Copies: the configuration cache cannot keep a reference to the script's own values.
     val abis = RELEASE_ABIS.toList()
     val abiNames = ABI_NAMES.toMap()
@@ -282,11 +290,15 @@ tasks.register("collectApks") {
             if (!f.exists()) throw GradleException("$name missing: run assembleRelease without -Pabis first")
             f.copyTo(dst.resolve(to), overwrite = true)
         }
-        abis.forEach { abi ->
-            copy("app-$abi-release.apk", "$app-$version-${abiNames.getValue(abi)}.apk")
+        if (communityBuild) {
+            copy("app-release.apk", "$app-$version.apk")
+        } else {
+            abis.forEach { abi ->
+                copy("app-$abi-release.apk", "$app-$version-${abiNames.getValue(abi)}.apk")
+            }
+            copy("app-universal-release.apk", "$app-$version-universal.apk")
+            copy("app-universal-release.apk", "$app-$version-TV.apk")
         }
-        copy("app-universal-release.apk", "$app-$version-universal.apk")
-        copy("app-universal-release.apk", "$app-$version-TV.apk")
         dst.listFiles()?.sorted()?.forEach { println("${it.name}  ${it.length() / 1024 / 1024} MB") }
     }
 }
@@ -294,7 +306,7 @@ tasks.register("collectApks") {
 // AGP has no SigningConfig option for APK Signature Scheme v3 proof-of-rotation.
 // Release APKs therefore receive the lineage in one final apksigner pass.
 val signReleaseApksWithLineage = tasks.register("signReleaseApksWithLineage") {
-    val hasProps = keystorePropertiesFile.exists() && lineageFile.isFile
+    val hasProps = !communityTv && keystorePropertiesFile.exists() && lineageFile.isFile
     val sdkDirProvider = androidComponents.sdkComponents.sdkDirectory
     val debugKs = debugKeystoreFile
     val lineage = lineageFile

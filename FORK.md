@@ -13,3 +13,7 @@ Modifications in this fork:
 - Login flow and diagnostic log improvements.
 
 Upstream license (GPL-3.0) and credits are kept unchanged.
+
+## Standalone TV Community edition (`anpark101/Revera`)
+
+At the user's explicit request, `-PcommunityTv` builds a separate **Revera TV Community** app (`app.revera.community.tv`) with an independent release signing key, distinct launcher art, and the TV fixes described in [its release notes](docs/releases/tv-community-1.0.11.md). It installs alongside, and does not update or replace, the original `app.revera.dev`. The original automatic-update endpoint is disabled for this independent package. GPL-3.0, Myspoti/Orpheon origin credit, Revera credit, and existing third-party/BitChord notices are preserved. Complete source accompanies the release.

@@ -1,5 +1,7 @@
 # Revera
 
+> **Standalone TV Community edition:** the user-authorized, independently signed TV build is available from [anpark101/Revera releases](https://github.com/anpark101/Revera/releases/tag/tv-community-1.0.11). It installs as **Revera TV Community** alongside the original app. See [community edition notes](docs/releases/tv-community-1.0.11.md). The upstream documentation below describes the original Revera fork.
+
 Revera is an independent community fork of Orpheon / Myspoti. Original credits and GPL-3.0 licensing are preserved.
 
 This is the **caruno-git fork** of [kota-zo/Orpheon](https://github.com/kota-zo/Orpheon), formerly Myspoti. Original authorship and GPL-3.0 notices are retained.

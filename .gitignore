@@ -28,3 +28,6 @@ tools/badge-server/logs/
 tools/badge-firebase/.firebase/
 tools/badge-firebase/functions/node_modules/
 tools/badge-firebase/functions/.env
+
+# Local community signing-backup recovery key (never commit private signing material)
+.signing/

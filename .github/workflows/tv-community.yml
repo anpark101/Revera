@@ -1,0 +1,153 @@
+name: TV Community release
+
+on:
+  push:
+    branches: [arena/26044d14-revera]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tv-community-1.0.11
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: tv-community-1.0.11
+  COMMUNITY_VERSION: 1.0.11
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.release.outputs.published }}
+    steps:
+      - name: Check whether this one release is already published
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FOUND="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq 'map(select(.tagName == "tv-community-1.0.11")) | length')"
+          if [ "$FOUND" -gt 0 ]; then
+            echo 'published=true' >> "$GITHUB_OUTPUT"
+            echo 'The single TV Community release already exists; it will not be replaced.'
+          else
+            echo 'published=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: base
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-37.0 build-tools;37.0.0"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+
+      - name: Test the independently packaged TV app
+        run: |
+          set +e
+          ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :api-spotify:test :host-cdp:test -PcommunityTv --no-daemon 2>&1 | tee "$RUNNER_TEMP/community-tests.log"
+          RESULT=${PIPESTATUS[0]}
+          set -e
+          if [ "$RESULT" -ne 0 ]; then
+            python3 ../tools/ci_diagnostics.py "$RUNNER_TEMP/community-tests.log"
+          fi
+          exit "$RESULT"
+
+      - name: Generate an independent release key and encrypt its recovery backup
+        run: |
+          umask 077
+          SIGNING="$RUNNER_TEMP/community-signing"
+          mkdir -p "$SIGNING" app/build/community-release
+          PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$PASSWORD"
+          export COMMUNITY_SIGNING_PASSWORD="$PASSWORD"
+          keytool -genkeypair -noprompt -keystore "$SIGNING/community.p12" -storetype PKCS12 \
+            -alias community-tv -keyalg RSA -keysize 4096 -validity 10000 \
+            -storepass:env COMMUNITY_SIGNING_PASSWORD -keypass:env COMMUNITY_SIGNING_PASSWORD \
+            -dname 'CN=Revera TV Community, OU=Independent community build, O=anpark101'
+          printf '%s' "$PASSWORD" > "$SIGNING/password.txt"
+          tar -C "$SIGNING" -cf "$RUNNER_TEMP/community-signing.tar" community.p12 password.txt
+          openssl cms -encrypt -binary -aes-256-gcm \
+            -in "$RUNNER_TEMP/community-signing.tar" -outform DER \
+            -out app/build/community-release/community-signing-backup.cms \
+            ../tools/signing/community-backup-public.pem
+          rm "$RUNNER_TEMP/community-signing.tar"
+          {
+            echo "MYSPOTI_KEYSTORE=$SIGNING/community.p12"
+            echo "MYSPOTI_KEYSTORE_PASSWORD=$PASSWORD"
+            echo 'MYSPOTI_KEY_ALIAS=community-tv'
+            echo "MYSPOTI_KEY_PASSWORD=$PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the single universal TV release APK
+        run: |
+          set +e
+          ./gradlew :app:assembleRelease :app:collectApks --no-daemon \
+            -PcommunityTv -PappVersionName="$COMMUNITY_VERSION" -PappVersionCode=100011 \
+            2>&1 | tee "$RUNNER_TEMP/community-release.log"
+          RESULT=${PIPESTATUS[0]}
+          set -e
+          if [ "$RESULT" -ne 0 ]; then
+            python3 ../tools/ci_diagnostics.py "$RUNNER_TEMP/community-release.log"
+          fi
+          exit "$RESULT"
+
+      - name: Verify identity, production flags and APK signature
+        run: |
+          APK="app/build/release-apks/Revera-TV-Community-$COMMUNITY_VERSION.apk"
+          TOOLS="$ANDROID_HOME/build-tools/37.0.0"
+          "$TOOLS/aapt" dump badging "$APK" > "$RUNNER_TEMP/community-badging.txt"
+          grep "package: name='app.revera.community.tv' versionCode='100011' versionName='$COMMUNITY_VERSION'" "$RUNNER_TEMP/community-badging.txt"
+          grep "application-label:'Revera TV Community'" "$RUNNER_TEMP/community-badging.txt"
+          if grep -Eq 'application-debuggable|testOnly' "$RUNNER_TEMP/community-badging.txt"; then
+            echo '::error::Community release must not be debuggable or test-only.'
+            exit 1
+          fi
+          "$TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee app/build/community-release/signature-report.txt
+          grep 'CN=Revera TV Community' app/build/community-release/signature-report.txt
+          cp "$APK" app/build/community-release/
+          cd app/build/community-release
+          sha256sum "Revera-TV-Community-$COMMUNITY_VERSION.apk" > SHA256SUMS.txt
+
+      - name: Publish one community release, without merging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Revera TV Community $COMMUNITY_VERSION" \
+            --notes-file ../docs/releases/tv-community-1.0.11.md \
+            app/build/community-release/*
+
+      - name: Test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tv-community-test-reports
+          path: |
+            base/**/build/reports/tests/
+            base/**/build/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Remove plaintext signing material
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/community-signing"
+          rm -f "$RUNNER_TEMP/community-signing.tar"
