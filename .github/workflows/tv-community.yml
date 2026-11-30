@@ -98,7 +98,7 @@ jobs:
       - name: Build the single universal TV release APK
         run: |
           set +e
-          ./gradlew :app:assembleRelease :app:collectApks --no-daemon \
+          ./gradlew :app:assembleRelease :app:collectApks --no-daemon --no-configuration-cache \
             -PcommunityTv -PappVersionName="$COMMUNITY_VERSION" -PappVersionCode=100011 \
             2>&1 | tee "$RUNNER_TEMP/community-release.log"
           RESULT=${PIPESTATUS[0]}

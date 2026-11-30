@@ -130,9 +130,9 @@ object UpdateChecker {
             .filter { it.apkUrl.isNotEmpty() }
             .reduceOrNull { best, next -> if (isNewer(next.version, best.version)) next else best }
 
-    internal fun directAsset(asset: String, tag: String, directBase: String): String {
+    internal fun directAsset(asset: String, tag: String, directBase: String, projectUrl: String = BuildConfig.PROJECT_URL): String {
         val url = asset.toHttpUrlOrNull() ?: return ""
-        val project = BuildConfig.PROJECT_URL.toHttpUrl()
+        val project = projectUrl.toHttpUrl()
         val path = url.pathSegments
         val expected = project.pathSegments + listOf("releases", "download", tag)
         if (url.scheme != project.scheme || url.host != project.host || url.port != project.port ||
