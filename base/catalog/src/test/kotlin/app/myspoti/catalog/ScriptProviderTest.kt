@@ -143,7 +143,7 @@ class ScriptProviderTest {
                 return Response(200, """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[]}}}}]}}}""")
             }
         }
-        val yt = ScriptProvider(ScriptSpec.YTMUSIC, web, "Test/1")
+        val yt = ScriptProvider(ScriptSpec.YOUTUBE_MUSIC, web, "Test/1")
         yt.searchTracks("hello")
         assertTrue(bodies.isNotEmpty())
         val sent = bodies.last()
