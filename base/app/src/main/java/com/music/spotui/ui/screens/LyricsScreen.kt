@@ -493,7 +493,7 @@ fun LyricsScreen(
     val state = rememberLyricsState(vm, title, artist)
     val lyrics = (state as? LyricsViewModel.State.Loaded)?.lyrics
     val coverUrl = com.music.spotui.di.Graph.currentSongState.coverUri.value
-    val meshPalette = com.music.spotui.ui.immersive.palette.rememberArtworkColors(coverUrl.ifBlank { null })
+    val meshPalette = com.music.spotui.ui.look.rememberArtworkColors(coverUrl.ifBlank { null })
     val bitChordPalette = remember { LyricsPalette(Color(0xFF101014), Color.White.copy(alpha = 0.72f), Color.White) }
     val playing = com.music.spotui.di.Graph.currentSongState.playingState.value
     val rawPosition = rememberFrameClock(playing, fps = 15).let { frame ->
@@ -894,7 +894,7 @@ fun InlineLyrics(
     val s = state as? LyricsViewModel.State.Loaded ?: return
     val l = s.lyrics
     val coverUrl = com.music.spotui.di.Graph.currentSongState.coverUri.value
-    val meshPalette = com.music.spotui.ui.immersive.palette.rememberArtworkColors(coverUrl.ifBlank { null })
+    val meshPalette = com.music.spotui.ui.look.rememberArtworkColors(coverUrl.ifBlank { null })
     val palette = remember { LyricsPalette(Color(0xFF141418), Color.White.copy(alpha = 0.55f), Color.White) }
     val playing = com.music.spotui.di.Graph.currentSongState.playingState.value
     val head = com.music.spotui.ui.immersive.lyrics.rememberLyricsPlayhead(

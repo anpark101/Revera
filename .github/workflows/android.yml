@@ -86,7 +86,21 @@ jobs:
 
       - name: Optimised Mobile & TV APKs
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        run: ./gradlew assembleRelease :app:collectApks
+        run: |
+          set -o pipefail
+          ./gradlew assembleRelease :app:collectApks 2>&1 | tee -a /tmp/gradle-test.log
+
+      - name: Surface release diagnostics
+        if: ${{ failure() }}
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          log = pathlib.Path("/tmp/gradle-test.log")
+          if log.exists():
+              for line in log.read_text(errors="replace").splitlines()[-80:]:
+                  if line.strip():
+                      print(f"::error title=Release::{line[:400]}")
+          PY
 
       - uses: actions/upload-artifact@v7
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}

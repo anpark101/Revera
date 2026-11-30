@@ -311,7 +311,7 @@ internal fun CurrentLyricLine(
         Spacer(modifier.height(lyricPreviewHeight()))
         return
     }
-    val context = LocalContext.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val frame = rememberFrameClock(playing && lyricsState is LyricsViewModel.State.Loaded, fps = 12)
     val currentPosition by androidx.compose.runtime.rememberUpdatedState(position)
     val adjustedNow = {

@@ -166,9 +166,9 @@ class ScriptProviderTest {
         val fast = CatalogTestProvider("deezer")
         val chain = ProviderChain(listOf(crashing, slow, fast))
         val started = System.currentTimeMillis()
-        val page = chain.searchTracks("song", offset = 0, limit = 10)
+        val page = chain.tracks("song", offset = 0, limit = 10)
         val elapsed = System.currentTimeMillis() - started
-        assertEquals("deezer:track:1", page.items.single().track.uri)
+        assertEquals("deezer:track:1", page.items.single().uri)
         assertTrue("Expected quick fallback (< 2500ms) even with stalled provider, took ${elapsed}ms", elapsed < 2_500L)
     }
 
