@@ -135,6 +135,43 @@ class ScriptProviderTest {
         assertTrue(p.byIsrc("AAAAA0000002").isEmpty())
     }
 
+    @Test fun ytMusicSearchSendsRawBase64ParamsNotUrlEncoded() = runBlocking {
+        val bodies = ArrayList<String>()
+        val web = object : ScriptHttp {
+            override fun request(method: String, url: String, headers: Map<String, String>, body: String?): Response {
+                if (body != null) bodies += body
+                return Response(200, """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[]}}}}]}}}""")
+            }
+        }
+        val yt = ScriptProvider(ScriptSpec.YTMUSIC, web, "Test/1")
+        yt.searchTracks("hello")
+        assertTrue(bodies.isNotEmpty())
+        val sent = bodies.last()
+        assertFalse("params must not contain URL-encoded %3D%3D: $sent", sent.contains("%3D"))
+        assertTrue("params must contain valid base64 songs filter: $sent", sent.contains("EgWKAQIIAWoKEAkQBRAKEAMQBA=="))
+    }
+
+    @Test fun providerChainSurvivesFatalErrorAndQuicklyFallsBackFromStalledFirstProvider() = runBlocking {
+        val crashing = object : CatalogTestProvider("broken") {
+            override suspend fun searchTracks(query: String, offset: Int, limit: Int): Page<Hit> {
+                throw AssertionError("rhino boom")
+            }
+        }
+        val slow = object : CatalogTestProvider("slow") {
+            override suspend fun searchTracks(query: String, offset: Int, limit: Int): Page<Hit> {
+                kotlinx.coroutines.delay(4_000)
+                return Page(emptyList(), offset, 0, null)
+            }
+        }
+        val fast = CatalogTestProvider("deezer")
+        val chain = ProviderChain(listOf(crashing, slow, fast))
+        val started = System.currentTimeMillis()
+        val page = chain.searchTracks("song", offset = 0, limit = 10)
+        val elapsed = System.currentTimeMillis() - started
+        assertEquals("deezer:track:1", page.items.single().track.uri)
+        assertTrue("Expected quick fallback (< 2500ms) even with stalled provider, took ${elapsed}ms", elapsed < 2_500L)
+    }
+
     private open class CatalogTestProvider(override val id: String) : MetadataProvider {
         private val t = app.myspoti.api.Track("$id:track:1", "Song", 1000, emptyList(), null)
         override suspend fun searchTracks(query: String, offset: Int, limit: Int) = Page(listOf(Hit(t)), offset, 1, null)

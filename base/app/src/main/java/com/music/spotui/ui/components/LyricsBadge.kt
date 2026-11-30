@@ -31,7 +31,12 @@ fun LyricsBadge(song: SongsModel, size: Dp = 14.dp, modifier: Modifier = Modifie
     val key = LyricsAvailability.key(song)
     val state = LyricsAvailability.states[key]
     if (state == null) {
-        LaunchedEffect(key) { LyricsAvailability.check(song) }
+        // Wait briefly before probing uncached lyrics so fresh search lists and fast flings do not
+        // burst dozens of competing HTTP/extension lookups while results and artwork are arriving.
+        LaunchedEffect(key) {
+            kotlinx.coroutines.delay(350)
+            LyricsAvailability.check(song)
+        }
         return
     }
     if (state == LyricsAvailability.State.SYNCED || state == LyricsAvailability.State.PLAIN) {

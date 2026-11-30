@@ -97,9 +97,12 @@ object CatalogRuntime {
         }
     }
 
-    /** Spotify can be asked: the page is up, no sign-in page open, and the token in hand (else the last sign-in) is an account's. */
+    /** Spotify can be asked right now: the page is up or a cached token is in hand, no sign-in page is open, and an account is signed in. */
     fun signedIn(): Boolean {
         if (!MyspotiRuntime.isStarted || MyspotiRuntime.loginRequired.value) return false
+        val readyNow = MyspotiRuntime.spotify.ready.value ||
+            runCatching { MyspotiRuntime.spotify.http.hasToken() }.getOrDefault(false)
+        if (!readyNow) return false
         return MyspotiRuntime.spotify.signedInHint()
             ?: Graph.app.getSharedPreferences("myspoti_prefs", Context.MODE_PRIVATE).getBoolean("LoggedIn", false)
     }

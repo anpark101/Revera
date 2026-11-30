@@ -4,6 +4,6 @@ internal inline fun <T> searchRequest(block: () -> T): Result<T> = try {
     Result.success(block())
 } catch (cancelled: kotlinx.coroutines.CancellationException) {
     throw cancelled
-} catch (error: Exception) {
+} catch (error: Throwable) {
     Result.failure(error)
 }

@@ -91,12 +91,20 @@ internal fun TvArtist(page: TvPage.Artist, onOpen: (TvPage) -> Unit, onPlayed: (
     var attempt by remember { mutableIntStateOf(0) }
     LaunchedEffect(page, attempt) {
         failed = false
-        Graph.api.getArtistOverview(page.name, page.id).collect { r ->
-            when (r) {
-                is Response.Success -> overview = r.data
-                is Response.Loading -> Unit
-                else -> if (overview == null) failed = true
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                Graph.api.getArtistOverview(page.name, page.id).collect { r ->
+                    when (r) {
+                        is Response.Success -> overview = r.data
+                        is Response.Loading -> Unit
+                        else -> if (overview == null) failed = true
+                    }
+                }
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            if (overview == null) failed = true
         }
     }
     val o = overview
@@ -166,8 +174,9 @@ internal fun TvArtistPage(o: ArtistOverviewModel, onOpen: (TvPage) -> Unit, onPl
             if (releases.isNotEmpty()) item("releases") {
                 TvShelf(stringResource(R.string.popular_releases_section_title)) {
                     itemsIndexed(releases, key = { i, a -> "$i:${a.spotifyId}" }) { _, a ->
+                        val albumUri = if (':' in a.spotifyId) a.spotifyId else "spotify:album:${a.spotifyId}"
                         TvAlbumCard(a.name, a.year, a.coverUri, 156.dp) {
-                            onOpen(TvPage.Songs(LibraryEntry(a.spotifyId, a.name, a.artists, a.coverUri, isPlaylist = false, uri = "spotify:album:${a.spotifyId}")))
+                            onOpen(TvPage.Songs(LibraryEntry(a.spotifyId, a.name, a.artists, a.coverUri, isPlaylist = false, uri = albumUri)))
                         }
                     }
                 }
@@ -201,12 +210,20 @@ internal fun TvShow(page: TvPage.Show, onPlayed: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     LaunchedEffect(page, attempt) {
         failed = false
-        Graph.api.getShowPage(page.id).collect { r ->
-            when (r) {
-                is Response.Success -> show = r.data
-                is Response.Loading -> Unit
-                else -> if (show == null) failed = true
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                Graph.api.getShowPage(page.id).collect { r ->
+                    when (r) {
+                        is Response.Success -> show = r.data
+                        is Response.Loading -> Unit
+                        else -> if (show == null) failed = true
+                    }
+                }
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            if (show == null) failed = true
         }
     }
     val s = show

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Pause
@@ -121,20 +122,33 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit, onBlacko
     val bridge = rememberImmersivePlayer(rememberNavController())
     val state = bridge.state
     var devices by remember { mutableStateOf(false) }
+    var tuneLyrics by remember { mutableStateOf(false) }
     if (devices) TvDevicesDialog { devices = false }
+    if (tuneLyrics) TvLyricsTuneDialog { tuneLyrics = false }
     val scope = rememberCoroutineScope()
     TvPlayerScreen(
         state, bridge.actions, rememberArtworkColors(state.coverUrl.ifBlank { null }),
         onArtist = {
             scope.launch {
                 val a = ArtistChooser.artistsOf(state.trackId, state.artist).firstOrNull { it.uri.isNotBlank() } ?: return@launch
-                onArtist(a.uri.substringAfterLast(':'), a.name)
+                val id = if (a.uri.startsWith("spotify:")) a.uri.substringAfterLast(':') else a.uri
+                onArtist(id, a.name)
             }
         },
         onDevices = { devices = true },
         onBlackout = onBlackout,
+        onLyricsTune = { tuneLyrics = true },
     ) { queue, modifier ->
-        if (queue) ImmersiveQueuePanel(modifier, PaddingValues(vertical = 8.dp)) else ImmersiveLyricsPanel(modifier, PaddingValues(vertical = 8.dp))
+        if (queue) {
+            ImmersiveQueuePanel(modifier, PaddingValues(vertical = 8.dp))
+        } else {
+            ImmersiveLyricsPanel(
+                modifier = modifier,
+                contentPadding = PaddingValues(vertical = 8.dp),
+                centerFocus = true,
+                tvInteractive = true,
+            )
+        }
     }
 }
 
@@ -147,6 +161,7 @@ internal fun TvPlayerScreen(
     onArtist: () -> Unit,
     onDevices: () -> Unit,
     onBlackout: () -> Unit = {},
+    onLyricsTune: (() -> Unit)? = null,
     panel: @Composable (queue: Boolean, Modifier) -> Unit,
 ) {
 
@@ -238,6 +253,12 @@ internal fun TvPlayerScreen(
                 Row(Modifier.align(Alignment.End).graphicsLayer { alpha = chromeAlpha }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvIconButton(Icons.Default.Lyrics, stringResource(R.string.immersive_player_lyrics), size = 44.dp,
                         tint = if (!queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = false }
+                    if (onLyricsTune != null) {
+                        val appearance = com.music.spotui.ui.components.rememberLyricsAppearance()
+                        val tuned = appearance.percent != 100 || appearance.offsetMs != 0
+                        TvIconButton(Icons.Default.FormatSize, stringResource(R.string.lyrics_appearance_title), size = 44.dp,
+                            tint = if (tuned) TvAccent else Color.White.copy(alpha = 0.6f), onClick = onLyricsTune)
+                    }
                     TvIconButton(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.immersive_player_queue), size = 44.dp,
                         tint = if (queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = true }
                     TvIconButton(Icons.Default.Devices, stringResource(R.string.listen_on), size = 44.dp,
@@ -359,3 +380,117 @@ private fun TvClock(modifier: Modifier) {
     }
     Text(text, modifier, style = TextStyle(fontSize = 17.sp, color = Color(0xCCFFFFFF), shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f)))
 }
+
+@Composable
+internal fun TvLyricsTuneDialog(onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val appearance = com.music.spotui.ui.components.rememberLyricsAppearance()
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { delay(80); firstFocus.requestFocus() } }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .width(560.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xF21A1A1E))
+                .padding(28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                stringResource(R.string.lyrics_appearance_title),
+                color = Color.White,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.extension_detail_size), color = Color(0xFFCCCCCC), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text("${appearance.percent}%", color = TvAccent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.music.spotui.ui.components.LYRICS_SIZE_PRESETS.forEachIndexed { idx, p ->
+                    val chosen = appearance.percent == p
+                    TvTuneChip(
+                        label = "${p}%",
+                        selected = chosen,
+                        modifier = if (idx == 2) Modifier.weight(1f).focusRequester(firstFocus) else Modifier.weight(1f),
+                        onClick = { com.music.spotui.ui.components.LyricsAppearancePrefs.setPercent(context, p) },
+                    )
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.lyrics_offset_title), color = Color(0xFFCCCCCC), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    com.music.spotui.ui.components.formatLyricsOffsetMs(appearance.offsetMs),
+                    color = if (appearance.offsetMs == 0) Color(0xFFAAAAAA) else TvAccent,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(stringResource(R.string.lyrics_offset_detail), color = TvSubtle, fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(-250 to "−250", -100 to "−100", -50 to "−50", 0 to stringResource(R.string.lyrics_offset_reset), 50 to "+50", 100 to "+100", 250 to "+250").forEach { (delta, label) ->
+                    TvTuneChip(
+                        label = label,
+                        selected = delta == 0 && appearance.offsetMs == 0,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val next = if (delta == 0) 0 else appearance.offsetMs + delta
+                            com.music.spotui.ui.components.LyricsAppearancePrefs.setOffsetMs(context, next)
+                        },
+                    )
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TvTuneChip(
+                    label = stringResource(android.R.string.ok),
+                    selected = true,
+                    modifier = Modifier.width(110.dp),
+                    onClick = onDismiss,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvTuneChip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val bg = when {
+        focused -> Color.White
+        selected -> TvAccent.copy(alpha = 0.28f)
+        else -> Color(0xFF2B2B30)
+    }
+    val fg = when {
+        focused -> Color.Black
+        selected -> TvAccent
+        else -> Color.White
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .padding(horizontal = 6.dp),
+    ) {
+        Text(label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+

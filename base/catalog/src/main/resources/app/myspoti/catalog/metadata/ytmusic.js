@@ -1545,13 +1545,18 @@ function sanitizeCollectionBeforeReturn(t) {
   };
 }
 
-// YouTube Music InnerTube search filter params (server-side filtering)
+// YouTube Music InnerTube search filter params (server-side filtering; raw base64 for JSON body)
 var YT_SEARCH_PARAMS = {
-  tracks: "EgWKAQIIAQ%3D%3D", // Songs only
-  videos: "EgWKAQIQAQ%3D%3D", // Videos only
-  albums: "EgWKAQIYAQ%3D%3D", // Albums only
-  artists: "EgWKAQIgAQ%3D%3D", // Artists only
-  playlists: "EgWKAQIoAQ%3D%3D", // Community playlists only
+  track: "EgWKAQIIAQ==",
+  tracks: "EgWKAQIIAQ==", // Songs only
+  video: "EgWKAQIQAQ==",
+  videos: "EgWKAQIQAQ==", // Videos only
+  album: "EgWKAQIYAQ==",
+  albums: "EgWKAQIYAQ==", // Albums only
+  artist: "EgWKAQIgAQ==",
+  artists: "EgWKAQIgAQ==", // Artists only
+  playlist: "EgWKAQIoAQ==",
+  playlists: "EgWKAQIoAQ==", // Community playlists only
 };
 
 function performSearchSync(query, searchParams) {

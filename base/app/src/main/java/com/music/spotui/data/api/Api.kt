@@ -154,12 +154,19 @@ class Api constructor(
     private suspend fun ready(): Boolean =
         withTimeoutOrNull(30_000) { api.ready.first { it } } != null
 
+    /** True immediately when Spotify already has a live bridge or cached HTTP token (never blocks on WebView boot). */
+    private fun hasSpotifyReadNow(): Boolean =
+        api.ready.value || runCatching { app.myspoti.host.android.MyspotiRuntime.spotify.http.hasToken() }.getOrDefault(false)
+
     /**
-     * For reads that go straight to Spotify over HTTP (search): ready as soon as a token is in hand,
-     * the one kept from the last launch included, without waiting for the page to load.
+     * For reads that go straight to Spotify over HTTP or through the accountless metadata catalog:
+     * returns immediately whenever a token or at least one catalog provider is available, instead of
+     * stalling up to 30 s on the hidden WebView at cold start.
      */
     private suspend fun readyToRead(): Boolean =
-        api.ready.value || runCatching { app.myspoti.host.android.MyspotiRuntime.spotify.http.hasToken() }.getOrDefault(false) || ready()
+        hasSpotifyReadNow() ||
+            runCatching { com.music.spotui.data.catalog.CatalogRuntime.chain().ids.isNotEmpty() }.getOrDefault(false) ||
+            ready()
 
     private suspend fun diskHome(): HomeFeedModel? =
         withContext(Dispatchers.IO) { ScreenCache.home.read() }?.also { HomeCache.home = it }
@@ -283,6 +290,7 @@ class Api constructor(
         subtitle = context.getString(R.string.assisted_curation_search_playlist) + (p.owner?.let { " • $it" } ?: ""),
         coverUri = cover(p.images),
         isPlaylist = true,
+        uri = p.uri.ifBlank { "spotify:playlist:${p.uri.substringAfterLast(':')}" },
     )
 
     private fun homeItem(c: MediaCard): HomeItem? {
@@ -442,37 +450,86 @@ class Api constructor(
     suspend fun searchTracks(query: String): Flow<Response<List<SongsModel>>> = flow {
         emit(Response.Loading())
         if (query.isBlank()) { emit(Response.Success(emptyList())); return@flow }
-        if (!ready()) { emit(Response.Error(notSignedIn())); return@flow }
-        runCatching { api.search.tracks(query, limit = 30).items.map(::songOf) }.fold(
+        if (!readyToRead()) { emit(Response.Error(notSignedIn())); return@flow }
+        searchRequest { api.search.tracks(query, limit = 30).items.map(::songOf) }.fold(
             onSuccess = { emit(Response.Success(it)) },
             onFailure = { Log.e("Api", "searchTracks failed", it); emit(Response.Error(it.message ?: "error")) },
         )
     }
 
-    /** Tracks, albums, artists and playlists in parallel, then podcasts and episodes. */
+    /**
+     * Progressive search: emits playable tracks as soon as the fastest catalog/Spotify responder answers,
+     * then fills in albums, artists and playlists, followed by podcasts and episodes when Spotify is up.
+     */
     suspend fun searchEverything(query: String): Flow<Response<SearchResults>> = flow {
         emit(Response.Loading())
         if (query.isBlank()) { emit(Response.Success(SearchResults())); return@flow }
         if (!readyToRead()) { emit(Response.Error(notSignedIn())); return@flow }
-        val music = searchRequest { api.search.all(query, limit = 20) }.getOrElse {
-            Log.e("Api", "searchEverything failed", it); emit(Response.Error(it.message ?: "error")); return@flow
+        val spotifyNow = hasSpotifyReadNow()
+        if (spotifyNow) {
+            // Spotify's GraphQL search returns all four music shelves in one HTTP round-trip via ApiProvider,
+            // while still streaming tracks immediately if secondary catalog providers finish first.
+            val tracksOnly = searchRequest { api.search.tracks(query, limit = 20) }
+            tracksOnly.getOrNull()?.items?.takeIf { it.isNotEmpty() }?.let { earlyTracks ->
+                emit(Response.Success(SearchResults(songs = earlyTracks.map(::songOf))))
+            }
+            val (albums, artists, playlists) = coroutineScope {
+                val al = async { searchRequest { api.search.albums(query, limit = 20).items }.getOrDefault(emptyList()) }
+                val ar = async { searchRequest { api.search.artists(query, limit = 20).items }.getOrDefault(emptyList()) }
+                val pl = async { searchRequest { api.search.playlists(query, limit = 20).items }.getOrDefault(emptyList()) }
+                Triple(al.await(), ar.await(), pl.await())
+            }
+            val songs = tracksOnly.getOrElse { err ->
+                if (albums.isEmpty() && artists.isEmpty() && playlists.isEmpty()) {
+                    Log.e("Api", "searchEverything failed", err)
+                    emit(Response.Error(err.message ?: "error"))
+                    return@flow
+                }
+                app.myspoti.api.Page(emptyList(), 0, 0, null)
+            }.items.map(::songOf)
+            val base = SearchResults(
+                songs = songs,
+                albums = albums.map(::albumOf),
+                artists = artists.map(::artistOf),
+                playlists = playlists.map(::playlistEntry),
+            )
+            emit(Response.Success(base))
+            val (shows, episodes) = coroutineScope {
+                val s = async { searchRequest { api.search.shows(query, limit = 12).items }.getOrDefault(emptyList()) }
+                val e = async { searchRequest { api.search.episodes(query, limit = 12).items }.getOrDefault(emptyList()) }
+                s.await() to e.await()
+            }
+            if (shows.isNotEmpty() || episodes.isNotEmpty()) emit(Response.Success(base.copy(
+                shows = shows.map { PodcastModel(it.uri.substringAfterLast(':'), it.title, it.subtitle.orEmpty(), cover(it.images)) },
+                episodes = episodes.map(::episodeSong),
+            )))
+        } else {
+            // Accountless or WebView still warming up: query the ready catalog chain directly without touching
+            // unready WebView endpoints (playlists/shows), emitting songs first so results appear in ~300 ms.
+            val chain = com.music.spotui.data.catalog.CatalogRuntime.chain()
+            val tracksRes = searchRequest { chain.tracks(query, 0, 20) }
+            tracksRes.getOrNull()?.items?.takeIf { it.isNotEmpty() }?.let { earlyTracks ->
+                emit(Response.Success(SearchResults(songs = earlyTracks.map(::songOf))))
+            }
+            val (albums, artists) = coroutineScope {
+                val al = async { searchRequest { chain.albums(query, 0, 20).items }.getOrDefault(emptyList()) }
+                val ar = async { searchRequest { chain.artists(query, 0, 20).items }.getOrDefault(emptyList()) }
+                al.await() to ar.await()
+            }
+            val songs = tracksRes.getOrElse { err ->
+                if (albums.isEmpty() && artists.isEmpty()) {
+                    Log.e("Api", "searchEverything (catalog) failed", err)
+                    emit(Response.Error(err.message ?: "error"))
+                    return@flow
+                }
+                app.myspoti.api.Page(emptyList(), 0, 0, null)
+            }.items.map(::songOf)
+            emit(Response.Success(SearchResults(
+                songs = songs,
+                albums = albums.map(::albumOf),
+                artists = artists.map(::artistOf),
+            )))
         }
-        val base = SearchResults(
-            songs = music.tracks.items.map(::songOf),
-            albums = music.albums.items.map(::albumOf),
-            artists = music.artists.items.map(::artistOf),
-            playlists = music.playlists.items.map(::playlistEntry),
-        )
-        emit(Response.Success(base))
-        val (shows, episodes) = coroutineScope {
-            val s = async { searchRequest { api.search.shows(query, limit = 12).items }.getOrDefault(emptyList()) }
-            val e = async { searchRequest { api.search.episodes(query, limit = 12).items }.getOrDefault(emptyList()) }
-            s.await() to e.await()
-        }
-        if (shows.isNotEmpty() || episodes.isNotEmpty()) emit(Response.Success(base.copy(
-            shows = shows.map { PodcastModel(it.uri.substringAfterLast(':'), it.title, it.subtitle.orEmpty(), cover(it.images)) },
-            episodes = episodes.map(::episodeSong),
-        )))
     }
 
     // ── Podcasts ──
@@ -699,11 +756,13 @@ class Api constructor(
     suspend fun getArtistOverview(artistName: String, knownArtistId: String = ""): Flow<Response<ArtistOverviewModel>> = flow {
         emit(Response.Loading())
         if (artistName.isBlank() && knownArtistId.isBlank()) { emit(Response.Success(ArtistOverviewModel(name = artistName))); return@flow }
-        if (!ready()) { emit(Response.Error(notSignedIn())); return@flow }
+        val catalogArtist = knownArtistId.contains(':')
+        if (!catalogArtist && !ready()) { emit(Response.Error(notSignedIn())); return@flow }
+        val spotifyUp = hasSpotifyReadNow()
         val uri = when {
-            // An artist of another provider: its Spotify page when Spotify has the same name, else its own.
-            knownArtistId.contains(':') ->
-                runCatching { com.music.spotui.data.catalog.CatalogRuntime.spotifyArtistFor(knownArtistId) }.getOrNull()?.let { "spotify:artist:$it" } ?: knownArtistId
+            // An artist of another provider: its Spotify page when Spotify is ready and has the same name, else its own.
+            catalogArtist ->
+                (if (spotifyUp) runCatching { com.music.spotui.data.catalog.CatalogRuntime.spotifyArtistFor(knownArtistId) }.getOrNull()?.let { "spotify:artist:$it" } else null) ?: knownArtistId
             knownArtistId.isNotBlank() -> "spotify:artist:$knownArtistId"
             else -> runCatching { findArtist(artistName) }.getOrNull()?.uri
         }
@@ -945,11 +1004,12 @@ class Api constructor(
 
     suspend fun getAlbumPage(asked: String, stored: Boolean = true): Flow<Response<ContextPageModel>> = flow {
         emit(Response.Loading())
-        // An album of another provider (a whole uri): its Spotify copy when Spotify has it, else its own page,
+        // An album of another provider (a whole uri): its Spotify copy when Spotify is ready and has it, else its own page,
         // read from that provider and not kept on storage.
         val other = asked.contains(':')
-        if (other && !ready()) { emit(Response.Error(notSignedIn())); return@flow }
-        val albumId = if (other) runCatching { com.music.spotui.data.catalog.CatalogRuntime.spotifyAlbumFor(asked) }.getOrNull() ?: asked else asked
+        val spotifyUp = hasSpotifyReadNow()
+        if (!other && !ready()) { emit(Response.Error(notSignedIn())); return@flow }
+        val albumId = if (other && spotifyUp) runCatching { com.music.spotui.data.catalog.CatalogRuntime.spotifyAlbumFor(asked) }.getOrNull() ?: asked else asked
         val onSpotify = !albumId.contains(':')
         val uri = if (onSpotify) "spotify:album:$albumId" else albumId
         val saved = if (stored && onSpotify) withContext(Dispatchers.IO) { ScreenCache.albumPage(albumId).read() } else null
@@ -957,7 +1017,7 @@ class Api constructor(
             SongPlayer.registerContext(saved.tracks.map { it.url }, uri)
             emit(Response.Success(saved))
         }
-        if (!ready()) { if (saved == null) emit(Response.Error(notSignedIn())); return@flow }
+        if (onSpotify && !ready()) { if (saved == null) emit(Response.Error(notSignedIn())); return@flow }
         val (album, tracks) = runCatching {
             coroutineScope {
                 val a = async { api.catalog.album(uri) }

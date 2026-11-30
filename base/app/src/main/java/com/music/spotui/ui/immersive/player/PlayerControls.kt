@@ -311,28 +311,36 @@ internal fun CurrentLyricLine(
         Spacer(modifier.height(lyricPreviewHeight()))
         return
     }
-    val frame = rememberFrameClock(playing && lyricsState is LyricsViewModel.State.Loaded, fps = 8)
+    val context = LocalContext.current
+    val frame = rememberFrameClock(playing && lyricsState is LyricsViewModel.State.Loaded, fps = 12)
     val currentPosition by androidx.compose.runtime.rememberUpdatedState(position)
+    val adjustedNow = {
+        com.music.spotui.ui.components.adjustedLyricsPositionMs(
+            rawPositionMs = currentPosition(),
+            outputLagMs = com.music.spotui.di.OutputLag.ms(),
+            userOffsetMs = com.music.spotui.ui.components.LyricsAppearancePrefs.offsetMs(context),
+        )
+    }
     val loadedLyrics = (lyricsState as? LyricsViewModel.State.Loaded)?.lyrics
     val wordMode = remember(loadedLyrics) { loadedLyrics?.lines?.any { !it.words.isNullOrEmpty() } == true }
-    val clock = remember { mutableLongStateOf(currentPosition().coerceAtLeast(0L)) }
+    val clock = remember { mutableLongStateOf(adjustedNow()) }
     LaunchedEffect(playing, wordMode, loadedLyrics) {
-        clock.longValue = currentPosition().coerceAtLeast(0L)
+        clock.longValue = adjustedNow()
         if (!playing || !wordMode) return@LaunchedEffect
         while (true) {
             withFrameMillis {
-                clock.longValue = currentPosition().coerceAtLeast(0L)
+                clock.longValue = adjustedNow()
             }
         }
     }
     val activeIndex by remember(lyricsState, frame) {
         derivedStateOf {
             frame.value
-            val pos = currentPosition().coerceAtLeast(0L)
+            val pos = adjustedNow()
             if (!playing || !wordMode) clock.longValue = pos
             val lyrics = loadedLyrics ?: return@derivedStateOf -1
             if (!lyrics.synced || lyrics.lines.isEmpty()) return@derivedStateOf -1
-            val idx = lyrics.lines.indexOfLast { it.timeMs <= pos + 180L }
+            val idx = lyrics.lines.indexOfLast { it.timeMs <= pos }
             if (idx < 0) return@derivedStateOf -1
             val text = lyrics.lines[idx].text.trim()
             if (text.isBlank() || text == "♪" || text == "•••" || text == "...") -1 else idx

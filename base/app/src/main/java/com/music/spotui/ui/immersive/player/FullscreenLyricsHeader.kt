@@ -15,9 +15,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +45,12 @@ import com.music.spotui.ui.viewmodel.LyricsViewModel
 @Composable
 internal fun LyricsFullscreenActions(onCollapse: () -> Unit) {
     val vm: LyricsViewModel = viewModel()
+    var showAppearance by remember { mutableStateOf(false) }
+    if (showAppearance) {
+        com.music.spotui.ui.components.LyricsAppearanceDialog { showAppearance = false }
+    }
+    CircleGlyph(Icons.Rounded.FormatSize, stringResource(R.string.lyrics_appearance_title), onClick = { showAppearance = true })
+    Spacer(Modifier.width(8.dp))
     CircleGlyph(Icons.Rounded.Share, stringResource(R.string.lyrics_share), onClick = { vm.startSelecting() })
     Spacer(Modifier.width(8.dp))
     CircleGlyph(Icons.Rounded.CloseFullscreen, stringResource(R.string.immersive_lyrics_collapse), onClick = onCollapse)

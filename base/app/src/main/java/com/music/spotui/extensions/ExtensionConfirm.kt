@@ -1,6 +1,7 @@
 package com.music.spotui.extensions
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,11 +12,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
+import com.music.spotui.ui.screens.tvScrollableBox
 import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
@@ -66,12 +69,18 @@ fun ExtensionConfirmHost() {
     val waiting by ExtensionConfirm.waiting.collectAsState()
     val q = waiting.firstOrNull() ?: return
     ProtectedSurfaceEffect(app.myspoti.extensions.ProtectedSurface.CONFIRM)
+    val tv = com.music.spotui.ui.tv.Tv.isTv(LocalContext.current)
+    val scroll = rememberScrollState()
     AlertDialog(
         onDismissRequest = { ExtensionConfirm.answer(q, false) },
         containerColor = tone(0xFF282828),
         title = { Text(stringResource(R.string.extension_confirm_title), color = AppText) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(
+                Modifier
+                    .then(if (tv) Modifier.heightIn(max = 220.dp).tvScrollableBox(scroll) else Modifier)
+                    .verticalScroll(scroll),
+            ) {
                 val first = q.text.lineSequence().first()
                 Text(first, color = AppText)
                 val rest = q.text.substringAfter('\n', "")
@@ -114,12 +123,18 @@ private fun WelcomeNotice() {
     val shown by Extensions.welcome.collectAsState()
     val (id, w) = shown ?: return
     val name = Extensions.registry.value.find(id)?.name ?: id
+    val tv = com.music.spotui.ui.tv.Tv.isTv(LocalContext.current)
+    val scroll = rememberScrollState()
     AlertDialog(
         onDismissRequest = { Extensions.welcome.value = null },
         containerColor = tone(0xFF282828),
         title = { Text(stringResource(R.string.ext_welcome_title, name), color = AppText) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(
+                Modifier
+                    .then(if (tv) Modifier.heightIn(max = 220.dp).tvScrollableBox(scroll) else Modifier)
+                    .verticalScroll(scroll),
+            ) {
                 if (w.message.isNotBlank()) Text(w.message, color = AppText)
                 if (w.steps.isNotEmpty()) Text(stringResource(R.string.ext_welcome_steps), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
                 w.steps.forEachIndexed { i, step -> Text("${i + 1}. $step", color = AppText, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp)) }

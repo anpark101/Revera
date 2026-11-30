@@ -61,7 +61,11 @@ class ProviderChain(
             val r = call()
             synchronized(h) { h.failures = 0; h.restUntil = 0 }
             return r
-        } catch (e: IOException) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: NotFound) {
+            throw e
+        } catch (e: Throwable) {
             synchronized(h) {
                 h.failures++
                 if (h.failures >= failuresToRest) h.restUntil = now() + restMs
@@ -70,37 +74,62 @@ class ProviderChain(
         }
     }
 
+    private fun hasContent(value: Any?): Boolean = when (value) {
+        null -> false
+        is Page<*> -> value.items.isNotEmpty()
+        is Collection<*> -> value.isNotEmpty()
+        else -> true
+    }
+
     /**
      * The available providers' answers, in order; what failed is left out, unless nothing answered.
-     * All are asked at once. For a search ([quick]) the first of the order to answer leads: the
-     * others get [graceMs] more, then what they would have added is left out of this answer. Waiting for every one
-     * showed a search only when the slowest provider had answered (up to its time limit, 8 s)
-     * while the account's own answer was there in half a second (reported: search slow to load).
+     * All are asked at once. For a search ([quick]) the first of the order gets a short lead window so
+     * the preferred provider stays first when responsive, while a stalled primary never holds back
+     * faster providers that have already answered.
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private suspend fun <T> fromAll(quick: Boolean = false, call: suspend (MetadataProvider) -> T): List<T> = coroutineScope {
         val asked = available()
         val failures = arrayOfNulls<Throwable>(asked.size)
+        val ready = kotlinx.coroutines.channels.Channel<Int>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         val answers = asked.mapIndexed { i, p ->
             async {
                 try {
                     withTimeoutOrNull(timeoutMs) { guarded(p) { call(p) } }
                         ?: run { failures[i] = ProviderDown(p.id, "timed out"); null }
-                } catch (e: IOException) {
-                    failures[i] = e
-                    null
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (_: NotFound) {
                     null
+                } catch (e: Throwable) {
+                    failures[i] = e
+                    null
+                } finally {
+                    ready.trySend(i)
                 }
             }
         }
-        // A search ([quick]) shows on the first answer of the order; a look-up of one song across
-        // the providers (an ISRC, a match) waits for every one, as its answer may be the slow one's.
-        if (quick) {
-            var lead = 0
-            while (lead < answers.size && answers[lead].await() == null) lead++
-            if (lead < answers.size) withTimeoutOrNull(graceMs) { answers.awaitAll() }
-        } else answers.awaitAll()
+        if (quick && answers.isNotEmpty()) {
+            val primaryLeadMs = minOf(timeoutMs, 1_200L)
+            val primary = withTimeoutOrNull(primaryLeadMs) { answers[0].await() }
+            if (hasContent(primary)) {
+                withTimeoutOrNull(minOf(graceMs, 180L)) { answers.awaitAll() }
+            } else {
+                // Either primary was slow or had no items: wait only until any provider produces items
+                // (or all finish), then give the rest a brief merge grace window.
+                withTimeoutOrNull(timeoutMs) {
+                    while (answers.any { !it.isCompleted } && answers.none { it.isCompleted && hasContent(it.getCompleted()) }) {
+                        ready.receiveCatching()
+                    }
+                }
+                if (answers.any { !it.isCompleted }) {
+                    withTimeoutOrNull(minOf(graceMs, 180L)) { answers.awaitAll() }
+                }
+            }
+        } else {
+            answers.awaitAll()
+        }
+        ready.close()
         val got = answers.mapNotNull { a -> if (a.isCompleted) a.getCompleted() else { a.cancel(); null } }
         if (got.isEmpty()) failures.firstOrNull { it != null }?.takeIf { failures.count { f -> f != null } == asked.size }?.let { throw it }
         got
@@ -170,7 +199,7 @@ class ProviderChain(
             Counterpart.Absent
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Counterpart.Unknown("$id: ${e.message ?: e.javaClass.simpleName}")
         }
     }

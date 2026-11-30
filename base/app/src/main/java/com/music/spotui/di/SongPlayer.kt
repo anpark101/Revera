@@ -139,6 +139,9 @@ object SongPlayer {
     @Volatile private var durationMs = 0L
     @Volatile private var positionMs = 0L
     @Volatile private var positionAt = 0L
+    @Volatile private var positionAtNanos = 0L
+    @Volatile private var positionConfirmed = false
+    @Volatile private var lyricDiscontinuityCounter = 0L
     /** The page says it plays, but nothing is heard (see [onSoundStalled]): the clock waits. */
     @Volatile private var soundStalled = false
     @Volatile var currentTrackId: String = ""
@@ -788,13 +791,19 @@ object SongPlayer {
         // A seek on its way: the page's old position does not take the clock back (see [seekTo]).
         if (seekHeld(uri) && seekLanded(s)) seekUntil = 0L
         val seeking = seekHeld(uri)
-        // Keep the running clock when the player only nudges it (< 1 s).
-        if (!seeking && !(wasPlaying && playing && !wasBuffering && !isBuffering && kotlin.math.abs(reported - predicted) < 1000)) {
-            positionMs = reported
-            positionAt = SystemClock.elapsedRealtime()
-        }
         val leftId = trackIdOf(_nowPlaying.value.uri)
         val trackChanged = uri != _nowPlaying.value.uri
+        // Re-anchor on first real confirmation, track/state transitions, or any drift >= 140 ms
+        // (avoids locking in startup buffering delay or mid-song drift while ignoring tiny jitter).
+        val driftMs = kotlin.math.abs(reported - predicted)
+        val steadyPlayback = wasPlaying && playing && !wasBuffering && !isBuffering && positionConfirmed && !trackChanged
+        if (!seeking && (!steadyPlayback || driftMs >= 140L)) {
+            if (trackChanged || driftMs >= 450L) lyricDiscontinuityCounter++
+            positionMs = reported
+            positionAt = SystemClock.elapsedRealtime()
+            positionAtNanos = System.nanoTime()
+            positionConfirmed = !isBuffering && !(playing && s.isPaused)
+        }
         // Repeat once on a Spotify song: the page's repeat-track loops for good. The page seen
         // starting the song again is its one replay: repeat goes off there, and that replay ends
         // into the next song. Another song under repeat-track (a skip, a pick) cancels it.
@@ -1346,6 +1355,9 @@ object SongPlayer {
         playing = true
         positionMs = 0
         positionAt = SystemClock.elapsedRealtime()
+        positionAtNanos = System.nanoTime()
+        positionConfirmed = false
+        lyricDiscontinuityCounter++
     }
 
     /**
@@ -1495,7 +1507,8 @@ object SongPlayer {
         if (LocalPlayer.active.value) LocalPlayer.pause()
         else if (playing) { intendPaused(); transport(pullBack = false) { api.player.pause() } }
         playing = false; bufferingState.value = true
-        positionMs = 0; positionAt = SystemClock.elapsedRealtime()
+        positionMs = 0; positionAt = SystemClock.elapsedRealtime(); positionAtNanos = System.nanoTime()
+        positionConfirmed = false; lyricDiscontinuityCounter++
         routingState.value = trackId; routingUntil = SystemClock.elapsedRealtime() + ROUTE_HOLD_MS
         routingContext = contextName
         routingContextUri = contextUri
@@ -2909,11 +2922,14 @@ object SongPlayer {
 
     fun seekTo(ms: Long) {
         invalidateHandoff()
+        lyricDiscontinuityCounter++
         if (LocalPlayer.active.value) { LocalPlayer.seekTo(ms); return }
         cancelBurst()
         val now = SystemClock.elapsedRealtime()
         positionMs = ms
         positionAt = now
+        positionAtNanos = System.nanoTime()
+        positionConfirmed = false
         seekUri = _nowPlaying.value.uri
         seekTarget = ms
         seekAt = now
@@ -3851,7 +3867,40 @@ object SongPlayer {
      * stands still too, for seconds with an extension's stream; the lyrics hold meanwhile.
      */
     fun positionMoving(): Boolean =
-        if (LocalPlayer.active.value && !routing) LocalPlayer.isPlaying() else playing && !isBuffering
+        if (LocalPlayer.active.value && !routing) LocalPlayer.isPlaying() && !LocalPlayer.isBuffering() else playing && !isBuffering
+
+    data class LyricSample(
+        val rawPositionMs: Long,
+        val sampledAtNanos: Long,
+        val hasNanosAnchor: Boolean,
+        val playing: Boolean,
+        val rate: Float,
+        val discontinuity: Long,
+    )
+
+    fun lyricSample(): LyricSample {
+        if (LocalPlayer.active.value && !routing) {
+            return LyricSample(
+                rawPositionMs = LocalPlayer.position(),
+                sampledAtNanos = 0L,
+                hasNanosAnchor = false,
+                playing = LocalPlayer.isPlaying() && !LocalPlayer.isBuffering(),
+                rate = 1f,
+                discontinuity = lyricDiscontinuityCounter,
+            )
+        }
+        val moving = playing && !isBuffering
+        val rate = if (isEpisode) _speed.value.coerceIn(0.5, 3.5).toFloat() else 1f
+        val anchorNanos = positionAtNanos
+        return LyricSample(
+            rawPositionMs = if (anchorNanos != 0L) positionMs else getCurrentPosition(),
+            sampledAtNanos = anchorNanos,
+            hasNanosAnchor = anchorNanos != 0L,
+            playing = moving,
+            rate = rate,
+            discontinuity = lyricDiscontinuityCounter,
+        )
+    }
 
     /**
      * A tap on a synced lyric line, for the diagnostic: where it jumps, which player plays (and
@@ -3930,7 +3979,7 @@ object SongPlayer {
             val trackId = streamedTrackId(t)
             // A download keeps its Spotify id too (likes, menu): only a file of the device has none.
             currentTrackId = trackId.ifBlank { localSpotifyUri(t)?.let(::trackIdOf).orEmpty() }
-            playing = isPlaying; positionMs = pos; positionAt = SystemClock.elapsedRealtime(); durationMs = dur
+            playing = isPlaying; positionMs = pos; positionAt = SystemClock.elapsedRealtime(); positionAtNanos = System.nanoTime(); positionConfirmed = true; durationMs = dur
             // Played on here (another device's resume through the Connect mirror): Spotify no longer waits for a play.
             if (isPlaying) spotifyDue = null
             bufferingState.value = false

@@ -20,7 +20,8 @@ fun LookAlertDialog(
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
 ) {
-    if (isImmersive()) ImmersiveAlertDialog(onDismissRequest, confirmButton, dismissButton, icon, title, text)
+    val tv = com.music.spotui.ui.tv.Tv.isTv(androidx.compose.ui.platform.LocalContext.current)
+    if (isImmersive() && !tv) ImmersiveAlertDialog(onDismissRequest, confirmButton, dismissButton, icon, title, text)
     else AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = confirmButton,

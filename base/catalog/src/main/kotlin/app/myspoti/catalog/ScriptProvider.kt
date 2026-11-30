@@ -86,7 +86,9 @@ class ScriptProvider(
 
     /** Not `withContext`: a caller that stops waiting must not wait for a script in the middle of a request. */
     private suspend fun ask(function: String, what: String, vararg args: JsonElement): JsonElement {
-        return scope.async {
+        val callerJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val job = scope.async {
+            if (callerJob?.isActive == false) throw kotlinx.coroutines.CancellationException()
             val out = try {
                 (if (setAside == null) primary else bundled!!).let { r -> r.run(function, args).also { networkFailed = r.engine.networkFailed } }
             } catch (e: ScriptFailed) {
@@ -95,7 +97,13 @@ class ScriptProvider(
                 other.run(function, args).also { networkFailed = other.engine.networkFailed }
             }
             out ?: if (networkFailed) throw ProviderDown(id, "$what: no answer") else throw NotFound(id, what)
-        }.await()
+        }
+        return try {
+            job.await()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            job.cancel()
+            throw e
+        }
     }
 
     private suspend fun search(query: String, filter: String, limit: Int): List<JsonObject> {

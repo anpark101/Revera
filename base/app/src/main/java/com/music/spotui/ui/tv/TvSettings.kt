@@ -59,6 +59,9 @@ internal fun TvSettings(onBlackout: () -> Unit) {
     val first = remember { FocusRequester() }
     val energy by EnergySettings.state.collectAsState()
     val sleepEndsAt by SongPlayer.sleepEndsAt
+    val lyricsAppearance = com.music.spotui.ui.components.rememberLyricsAppearance()
+    var tuneLyrics by remember { mutableStateOf(false) }
+    if (tuneLyrics) TvLyricsTuneDialog { tuneLyrics = false }
     LaunchedEffect(Unit) { runCatching { delay(80); first.requestFocus() } }
 
     LazyColumn(
@@ -89,6 +92,27 @@ internal fun TvSettings(onBlackout: () -> Unit) {
                 subtitle = stringResource(R.string.energy_saver_summary),
                 checked = energy.manualSaver,
                 onToggle = { EnergySettings.setSaver(!energy.manualSaver) },
+            )
+        }
+        item("lyrics_size") {
+            TvSettingsActionRow(
+                title = "${stringResource(R.string.settings_section_lyrics)} · ${stringResource(R.string.extension_detail_size)}",
+                subtitle = stringResource(R.string.lyrics_appearance_title),
+                value = "${lyricsAppearance.percent}%",
+                onClick = {
+                    val presets = com.music.spotui.ui.components.LYRICS_SIZE_PRESETS
+                    val idx = presets.indexOf(lyricsAppearance.percent)
+                    val next = presets[(idx + 1) % presets.size]
+                    com.music.spotui.ui.components.LyricsAppearancePrefs.setPercent(context, next)
+                },
+            )
+        }
+        item("lyrics_sync") {
+            TvSettingsActionRow(
+                title = stringResource(R.string.lyrics_offset_title),
+                subtitle = stringResource(R.string.lyrics_offset_detail),
+                value = com.music.spotui.ui.components.formatLyricsOffsetMs(lyricsAppearance.offsetMs),
+                onClick = { tuneLyrics = true },
             )
         }
         item("blackout") {

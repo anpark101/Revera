@@ -563,8 +563,12 @@ fun ImmersivePlayer(
 
     var panel by rememberSaveable { mutableIntStateOf(Panel.NONE) }
     var lyricsFullscreen by rememberSaveable { mutableStateOf(false) }
+    var showLyricsAppearance by remember { mutableStateOf(false) }
     val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
     val lyricsMotionMs = if (reduceMotion) 0 else PANEL_TRAVEL_MS
+    if (showLyricsAppearance) {
+        com.music.spotui.ui.components.LyricsAppearanceDialog { showLyricsAppearance = false }
+    }
     // Move the same list between layouts: expanding keeps manual scroll, translation, selection
     // and the playhead alive, including when the window switches to the landscape layout.
     val lyricsContent = remember {
@@ -572,6 +576,7 @@ fun ImmersivePlayer(
             ImmersiveLyricsPanel(
                 Modifier.fillMaxSize(), insets,
                 onExpand = if (lyricsFullscreen) null else ({ lyricsFullscreen = true }),
+                onAppearance = if (lyricsFullscreen) null else ({ showLyricsAppearance = true }),
             )
         }
     }
@@ -1244,7 +1249,11 @@ private fun RowScope.PlayerCredits(
     }
     Spacer(Modifier.width(10.dp))
     val actionsWidth by animateDpAsState(
-        if (onMore != null || onCollapseLyrics != null) 76.dp else 34.dp,
+        when {
+            onCollapseLyrics != null -> 118.dp
+            onMore != null -> 76.dp
+            else -> 34.dp
+        },
         tween(if (com.music.spotui.ui.look.rememberReduceMotion()) 0 else PANEL_TRAVEL_MS),
         label = "lyricsHeaderActionsWidth",
     )

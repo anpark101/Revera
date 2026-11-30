@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="lyrics_appearance_title">Lyrics size &amp; sync</string>
+    <string name="lyrics_offset_title">Lyrics sync offset</string>
+    <string name="lyrics_offset_detail">Adjust timing earlier (+) or later (−) to match speakers, soundbars or Bluetooth earbuds</string>
+    <string name="lyrics_offset_reset">Reset</string>
+    <string name="lyrics_offset_earlier">Earlier</string>
+    <string name="lyrics_offset_later">Later</string>
+</resources>

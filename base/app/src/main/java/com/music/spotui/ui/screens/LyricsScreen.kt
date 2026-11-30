@@ -55,6 +55,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInFull
@@ -169,31 +170,33 @@ private fun contrast(a: Color, b: Color): Float {
 /** What the sung (and karaoke) words need against the background to read at a glance. */
 private const val MIN_CONTRAST = 3.2f
 
-/** Playback position, re-read on every frame while playing (smooth word highlight). */
+/** Playback position, re-read on every frame while playing (adjusted for Bluetooth lag + user sync offset). */
 @Composable
 private fun rememberPosition(running: Boolean): () -> Long {
+    val context = LocalContext.current
     val frame = rememberFrameClock(running, fps = 30)
-    return remember(frame) {
-        // What is heard: Bluetooth plays it a little later than the player is.
-        { frame.value; (SongPlayer.getCurrentPosition() - com.music.spotui.di.OutputLag.ms()).coerceAtLeast(0L) }
+    return remember(frame, context) {
+        {
+            frame.value
+            com.music.spotui.ui.components.adjustedLyricsPositionMs(
+                rawPositionMs = SongPlayer.getCurrentPosition(),
+                outputLagMs = com.music.spotui.di.OutputLag.ms(),
+                userOffsetMs = com.music.spotui.ui.components.LyricsAppearancePrefs.offsetMs(context),
+            )
+        }
     }
 }
 
-/**
- * How early a line turns current and a word lights, the same for both: words lit only when sung,
- * after their line had turned current early, looked late next to line-timed lyrics (reported).
- */
-private const val LINE_LEAD_MS = 150L
+private const val LINE_LEAD_MS = 0L
 
 private fun activeIndexFor(lyrics: Lyrics, positionMs: Long): Int {
     if (!lyrics.synced) return -1
-    // Binary search: last line starting at or before the position.
     var lo = 0
     var hi = lyrics.lines.size - 1
     var found = -1
     while (lo <= hi) {
         val mid = (lo + hi) ushr 1
-        if (lyrics.lines[mid].timeMs <= positionMs + LINE_LEAD_MS) { found = mid; lo = mid + 1 } else hi = mid - 1
+        if (lyrics.lines[mid].timeMs <= positionMs) { found = mid; lo = mid + 1 } else hi = mid - 1
     }
     return found
 }
@@ -376,46 +379,23 @@ private fun LyricLineText(
     Column(lineModifier) {
         val words = line.words
         if (state == 0 && words != null && swept.isWordSynced) {
-            // Karaoke: each word goes straight from the upcoming colour to white as it is sung (drawn
-            // on each frame, the line is not recomposed). Words in another colour were hard to tell apart.
-            val shown = remember(line) { words.joinToString("") { it.text }.trimEnd() }
-            val starts = remember(line) { var c = 0; words.map { w -> c.also { c += w.text.length } } }
-            var fill by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-            Box {
-                Text(
-                    text = shown,
-                    // The words to come keep the colour of the lines to come; sung, they turn white.
-                    color = shownPalette.text,
-                    fontSize = fontSize,
-                    lineHeight = fontSize * 1.25f,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = align,
-                    onTextLayout = { layout = it },
-                    modifier = Modifier.fillMaxWidth().then(underline),
-                )
-                Text(
-                    text = shown,
+            val clockState = remember { mutableLongStateOf(position()) }
+            clockState.longValue = position()
+            Box(Modifier.fillMaxWidth().then(underline)) {
+                com.music.spotui.ui.look.SweptLyricLine(
+                    line = swept,
+                    clock = clockState,
+                    style = androidx.compose.ui.text.TextStyle(
+                        fontSize = fontSize,
+                        lineHeight = fontSize * 1.25f,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = align,
+                    ),
+                    dimAlpha = 0.42f,
                     color = shownPalette.highlight,
-                    fontSize = fontSize,
-                    lineHeight = fontSize * 1.25f,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = align,
-                    onTextLayout = { fill = it },
-                    modifier = Modifier.fillMaxWidth().drawWithContent {
-                        val l = fill ?: return@drawWithContent
-                        val off = sungChars(words, starts, position() + LINE_LEAD_MS).coerceAtMost(shown.length.toFloat())
-                        if (off <= 0f) return@drawWithContent
-                        if (off >= shown.length) { drawContent(); return@drawWithContent }
-                        val whole = off.toInt()
-                        val row = l.getLineForOffset(whole)
-                        val x0 = l.getHorizontalPosition(whole, true)
-                        val x1 = if (l.getLineForOffset(whole + 1) == row) l.getHorizontalPosition(whole + 1, true) else l.getLineRight(row)
-                        val x = x0 + (x1 - x0) * (off - whole)
-                        val path = androidx.compose.ui.graphics.Path()
-                        for (r in 0 until row) path.addRect(androidx.compose.ui.geometry.Rect(0f, l.getLineTop(r), size.width, l.getLineBottom(r)))
-                        path.addRect(androidx.compose.ui.geometry.Rect(0f, l.getLineTop(row), x, l.getLineBottom(row)))
-                        clipPath(path) { this@drawWithContent.drawContent() }
-                    },
+                    alignEnd = align == TextAlign.End,
+                    laneLocked = duet && (line.voice == 1 || line.voice == 2),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         } else {
@@ -498,7 +478,7 @@ private fun Modifier.revealIn(reveal: (() -> Float)?, start: Float, riseDp: Floa
         translationY = (1f - a) * riseDp.dp.toPx()
     }
 
-/** Full-screen lyrics (Spotify's "Lyrics" view). [reveal] drives the staggered entrance, null = all shown. */
+/** Full-screen lyrics powered by BitChord's mesh backdrop and synced lyric panel. */
 @Composable
 fun LyricsScreen(
     title: String,
@@ -512,208 +492,156 @@ fun LyricsScreen(
     val vm: LyricsViewModel = viewModel()
     val state = rememberLyricsState(vm, title, artist)
     val lyrics = (state as? LyricsViewModel.State.Loaded)?.lyrics
-    val palette = paletteFor(lyrics, accentColor)
-    val bg by animateColorAsState(palette.background, tween(300), label = "lyricsBg")
+    val coverUrl = com.music.spotui.di.Graph.currentSongState.coverUri.value
+    val meshPalette = com.music.spotui.ui.immersive.palette.rememberArtworkColors(coverUrl.ifBlank { null })
+    val bitChordPalette = remember { LyricsPalette(Color(0xFF101014), Color.White.copy(alpha = 0.72f), Color.White) }
     val playing = com.music.spotui.di.Graph.currentSongState.playingState.value
-    val position = rememberPosition(playing)
+    val rawPosition = rememberFrameClock(playing, fps = 15).let { frame ->
+        remember(frame) { { frame.value; SongPlayer.getCurrentPosition().coerceAtLeast(0L) } }
+    }
     KeepScreenOnForLyrics(playing && lyrics != null)
     val targetLanguage = getLyricTranslateLang(context).ifBlank { Locale.getDefault().language.ifBlank { "en" } }
     var menu by remember { mutableStateOf(false) }
     var sourcesOpen by remember { mutableStateOf(false) }
-    // Lines picked to share: a long press on a line, or "Share lyrics" in the menu, starts it.
+    var appearanceOpen by remember { mutableStateOf(false) }
     val selecting by vm.selecting.collectAsState()
-    val picked by vm.picked.collectAsState()
     androidx.activity.compose.BackHandler(enabled = selecting) { vm.stopSelecting() }
     DisposableEffect(Unit) { onDispose { vm.stopSelecting() } }
-    // What the song means, from Genius: asked once the lyrics are there; the button shows only when it says something.
-    // Looked up when the song started (App.kt): here at once, and still here on coming back.
     val lang = com.music.spotui.ui.components.readerLanguage()
     val trackId = SongPlayer.nowPlaying.value.uri.substringAfterLast(':')
     val meaning = com.music.spotui.data.api.GeniusMeaning.currentFor(trackId)
     var meaningOpen by remember { mutableStateOf(false) }
-    var noteOpen by remember { mutableStateOf<Int?>(null) }
-    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val hintPrefs = remember { context.getSharedPreferences("lyrics", android.content.Context.MODE_PRIVATE) }
-    var hintSeen by remember { mutableStateOf(hintPrefs.getBoolean("genius_hold_hint_seen", false)) }
     LaunchedEffect(trackId, title, artist) {
-        // Opened before the look-up began (or it failed): asked now.
         if (meaning == null) com.music.spotui.data.api.GeniusMeaning.prefetch(trackId, title, artist, lang)
     }
 
-    Column(
+    if (appearanceOpen) {
+        com.music.spotui.ui.components.LyricsAppearanceDialog { appearanceOpen = false }
+    }
+    if (sourcesOpen) {
+        com.music.spotui.ui.components.LyricsSourceSheet(onDismiss = { sourcesOpen = false }, vm = vm)
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            // The background comes in over the first instants so the card's own lines
-            // dissolve under it instead of vanishing on the first frame.
-            .drawBehind { drawRect(bg, alpha = if (reveal == null) 1f else (reveal() / 0.08f).coerceIn(0f, 1f)) }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .graphicsLayer { alpha = if (reveal == null) 1f else (reveal() / 0.12f).coerceIn(0f, 1f) }
+            .background(Color(0xFF0B0B0E))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
     ) {
-        // ── Header: close, title / artist, more ──
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp).revealIn(reveal, 0.3f, 8f),
+        com.music.spotui.ui.look.MeshGradientBackground(
+            palette = meshPalette,
+            modifier = Modifier.fillMaxSize(),
+            trackKey = "$trackId|$title",
+        )
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.24f)))
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(48.dp).clickable(
-                    interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose,
-                ),
+            // ── Header: close, title / artist, Aa size & sync, Genius, more ──
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .padding(horizontal = 6.dp)
+                    .revealIn(reveal, 0.25f, 8f),
             ) {
-                Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.lyrics_fullscreen_close_button_readout_value), tint = palette.highlight, modifier = Modifier.size(32.dp))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-                Text(title, color = palette.highlight, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(artist, color = palette.highlight.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            meaning?.takeIf { !it.about.isNullOrBlank() }?.let { m ->
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(48.dp).clickable(
-                        interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    ) { meaningOpen = true },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose),
                 ) {
-                    Icon(Icons.Outlined.Lightbulb, contentDescription = stringResource(R.string.lyrics_meaning_title), tint = palette.highlight)
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.lyrics_fullscreen_close_button_readout_value),
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp),
+                    )
                 }
-                if (meaningOpen) com.music.spotui.ui.components.AboutSheet(m, palette.background) { meaningOpen = false }
-            }
-            Box {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(artist, color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(48.dp).clickable(
-                        interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    ) { menu = true },
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { appearanceOpen = true },
                 ) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.content_description_context_menu), tint = palette.highlight)
+                    Icon(
+                        Icons.Default.FormatSize,
+                        contentDescription = stringResource(R.string.lyrics_appearance_title),
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
-                LyricsMenu(
-                    expanded = menu,
-                    onDismiss = { menu = false },
-                    canTranslate = state is LyricsViewModel.State.Loaded,
-                    translating = (state as? LyricsViewModel.State.Loaded)?.showTranslation == true,
-                    onTranslate = { vm.toggleTranslation(targetLanguage) },
-                    onReload = { SongPlayer.currentLyricsTrack()?.let { vm.load(it, force = true) } },
-                    canShare = state is LyricsViewModel.State.Loaded,
-                    onShare = { vm.startSelecting() },
-                    canRomanize = lyrics?.hasRomanization == true,
-                    romanizing = LyricsRomanizationPref.on,
-                    onRomanize = { LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on) },
-                    canPickSource = state !is LyricsViewModel.State.Loading,
-                    onPickSource = { sourcesOpen = true },
-                )
-            }
-        }
-
-        if (sourcesOpen) com.music.spotui.ui.components.LyricsSourceSheet(onDismiss = { sourcesOpen = false }, vm = vm)
-
-        when (state) {
-            is LyricsViewModel.State.Loading ->
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    com.music.spotui.ui.components.SkeletonLyrics(palette.highlight)
-                }
-            is LyricsViewModel.State.NotFound ->
-                Box(Modifier.weight(1f).fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text(stringResource(R.string.lyrics_fullscreen_no_lyrics_error_version_two), color = palette.highlight, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                }
-            is LyricsViewModel.State.Loaded -> {
-                val l = state.lyrics
-                // Lines Genius explains: lightly underlined, held to read the explanation.
-                val notes = remember(l, meaning) { meaning?.let { m -> com.music.spotui.ui.components.notesByLine(m, l.lines.map { it.text }) }.orEmpty() }
-                val m = meaning
-                noteOpen?.let { n -> if (m != null) com.music.spotui.ui.components.NoteSheet(m, n, palette.background) { noteOpen = null } }
-                // Translation is requested by onTranslate; do not upload lyrics on screen entry.
-                val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
-                // Other lyrics for the same song (Spotify's lines, then the word-timed ones; or the
-                // setting changed): the new ones fade in over the old, already on the line being
-                // sung, instead of the list jumping.
-                androidx.compose.animation.Crossfade(
-                    targetState = l, animationSpec = tween(450), label = "lyricsSwap",
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                ) { l ->
-                val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
-                val notes = remember(l, meaning) { meaning?.let { m -> com.music.spotui.ui.components.notesByLine(m, l.lines.map { it.text }) }.orEmpty() }
-                val listState = rememberLazyListState()
-                val duet = l.hasDuet
-                val romanizing = LyricsRomanizationPref.on && l.hasRomanization
-                // Lines near the current one rise in one after the other, the first just
-                // above it; the rest of the screen's lines have no visible entrance.
-                val staggerBase = remember(l) { (active - 4).coerceAtLeast(0) }
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val offsetPx = with(LocalDensity.current) { (maxHeight * 0.28f).roundToPx() }
-                    AutoFollow(listState, active, offsetPx, enabled = l.synced && !selecting)
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(24.dp, 8.dp, 24.dp, 48.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                meaning?.takeIf { !it.about.isNullOrBlank() }?.let { m ->
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { meaningOpen = true },
                     ) {
-                        if (notes.isNotEmpty() && !hintSeen) item(key = "genius-hint") {
-                            Text(
-                                stringResource(R.string.lyrics_meaning_hint),
-                                color = palette.highlight.copy(alpha = 0.8f), fontSize = 13.sp,
-                                modifier = Modifier.padding(bottom = 8.dp).revealIn(reveal, 0.35f, 22f),
-                            )
-                        }
-                        if (!l.synced) item {
-                            Text(
-                                stringResource(R.string.lyrics_fullscreen_unsynced),
-                                color = palette.highlight.copy(alpha = 0.8f),
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(bottom = 8.dp).revealIn(reveal, 0.35f, 22f),
-                            )
-                        }
-                        itemsIndexed(l.lines, key = { i, _ -> i }) { i, line ->
-                            LyricLineText(
-                                line = line,
-                                state = lineState(l, i, active),
-                                palette = palette,
-                                fontSize = 24.sp * com.music.spotui.ui.components.rememberLyricsAppearance().scale,
-                                position = position,
-                                translation = if (state.showTranslation) state.translations?.getOrNull(i) else null,
-                                romanization = if (romanizing) line.romanization?.trim()?.takeIf { it.isNotEmpty() && !it.equals(line.text.trim(), ignoreCase = true) } else null,
-                                duet = duet,
-                                // Picking lines: a tap selects instead of seeking.
-                                onTap = if (selecting) ({ _ ->
-                                    if (!vm.pick(i)) android.widget.Toast.makeText(context, context.getString(R.string.lyrics_select_max, LyricsViewModel.MAX_SHARED_LINES), android.widget.Toast.LENGTH_SHORT).show()
-                                }) else if (l.synced) ({ jumpTo(it) }) else null,
-                                annotated = i in notes,
-                                // A line Genius explains opens its note; any other starts picking lines to share.
-                                onHold = if (selecting) null else notes[i]?.let { n -> {
-                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                    noteOpen = n
-                                    if (!hintSeen) { hintSeen = true; hintPrefs.edit().putBoolean("genius_hold_hint_seen", true).apply() }
-                                } } ?: {
-                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                    vm.startSelecting(i)
-                                },
-                                selected = picked?.let { i in it } == true,
-                                modifier = Modifier.revealIn(reveal, 0.35f + 0.045f * (i - staggerBase).coerceIn(0, 8), 22f),
-                            )
-                        }
-                        l.provider?.let { p ->
-                            item {
-                                Text(
-                                    stringResource(R.string.lyrics_credential_note, p),
-                                    color = palette.highlight.copy(alpha = 0.8f),
-                                    fontSize = 12.sp,
-                                    // With the lines, in and out: alone it stayed up through the close, then vanished.
-                                    modifier = Modifier.padding(top = 24.dp).revealIn(reveal, 0.71f, 22f),
-                                )
-                            }
-                        }
+                        Icon(Icons.Outlined.Lightbulb, contentDescription = stringResource(R.string.lyrics_meaning_title), tint = Color.White)
                     }
+                    if (meaningOpen) com.music.spotui.ui.components.AboutSheet(m, Color(0xFF18181C)) { meaningOpen = false }
                 }
+                Box {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { menu = true },
+                    ) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.content_description_context_menu), tint = Color.White)
+                    }
+                    LyricsMenu(
+                        expanded = menu,
+                        onDismiss = { menu = false },
+                        onAppearance = { appearanceOpen = true },
+                        canTranslate = state is LyricsViewModel.State.Loaded,
+                        translating = (state as? LyricsViewModel.State.Loaded)?.showTranslation == true,
+                        onTranslate = { vm.toggleTranslation(targetLanguage) },
+                        onReload = { SongPlayer.currentLyricsTrack()?.let { vm.load(it, force = true) } },
+                        canShare = state is LyricsViewModel.State.Loaded,
+                        onShare = { vm.startSelecting() },
+                        canRomanize = lyrics?.hasRomanization == true,
+                        romanizing = LyricsRomanizationPref.on,
+                        onRomanize = { LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on) },
+                        canPickSource = state !is LyricsViewModel.State.Loading,
+                        onPickSource = { sourcesOpen = true },
+                    )
                 }
+            }
+
+            // ── BitChord Synced Lyrics Panel ──
+            com.music.spotui.ui.immersive.lyrics.ImmersiveLyricsPanel(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .revealIn(reveal, 0.30f, 18f),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+            )
+
+            // ── Bottom Transport & Chips (hidden while picking lines, where ImmersiveLyricsPanel shows ShareBar) ──
+            if (state is LyricsViewModel.State.Loaded && !selecting) {
+                val l = state.lyrics
+                val adjPos = rememberPosition(playing)
+                val active by remember(l) { derivedStateOf { activeIndexFor(l, adjPos()) } }
                 val sameLanguage = LyricsViewModel.sameLanguage(state.sourceLanguage, targetLanguage)
-                if (selecting) LyricsSelectionBar(
-                    palette = palette,
-                    canShare = picked != null,
-                    onCancel = { vm.stopSelecting() },
-                    onShare = { picked?.let { shareLyricLines(context, l, it, title, artist); vm.stopSelecting() } },
-                ) else LyricsControls(
-                    palette = palette,
-                    position = position,
+                LyricsControls(
+                    palette = bitChordPalette,
+                    position = rawPosition,
                     showTranslate = state.translationChecked && !sameLanguage,
                     translationActive = state.showTranslation,
                     translating = state.translating && state.translationRequested,
@@ -722,7 +650,7 @@ fun LyricsScreen(
                     romanizationActive = LyricsRomanizationPref.on,
                     onRomanize = { LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on) },
                     onShare = { shareLyrics(context, title, artist, l.lines.getOrNull(active)?.text) },
-                    modifier = Modifier.revealIn(reveal, 0.5f, 16f, span = 0.5f),
+                    modifier = Modifier.revealIn(reveal, 0.45f, 14f, span = 0.5f),
                 )
             }
         }
@@ -733,6 +661,7 @@ fun LyricsScreen(
 private fun LyricsMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
+    onAppearance: () -> Unit,
     canTranslate: Boolean,
     translating: Boolean,
     onTranslate: () -> Unit,
@@ -749,6 +678,10 @@ private fun LyricsMenu(
     var extra by remember { mutableStateOf(isLyricsExtraSources(context)) }
     var words by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsWordSync(context)) }
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.lyrics_appearance_title)) },
+            onClick = { onDismiss(); onAppearance() },
+        )
         // Word by word (karaoke) or line by line: the app then picks the source by itself.
         DropdownMenuItem(
             text = {
@@ -960,68 +893,90 @@ fun InlineLyrics(
     val state = vm.state.collectAsState().value
     val s = state as? LyricsViewModel.State.Loaded ?: return
     val l = s.lyrics
-    val palette = paletteFor(l, accentColor)
-    val position = rememberPosition(com.music.spotui.di.Graph.currentSongState.playingState.value)
+    val coverUrl = com.music.spotui.di.Graph.currentSongState.coverUri.value
+    val meshPalette = com.music.spotui.ui.immersive.palette.rememberArtworkColors(coverUrl.ifBlank { null })
+    val palette = remember { LyricsPalette(Color(0xFF141418), Color.White.copy(alpha = 0.55f), Color.White) }
+    val playing = com.music.spotui.di.Graph.currentSongState.playingState.value
+    val head = com.music.spotui.ui.immersive.lyrics.rememberLyricsPlayhead(
+        trackKey = "inline|$title|$artist",
+        playing = playing && l.synced,
+        fps = if (l.lines.any { !it.words.isNullOrEmpty() }) 60 else 24,
+    )
+    val position = { head.clock.longValue }
     val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
     val listState = rememberLazyListState()
+    var appearanceOpen by remember { mutableStateOf(false) }
+    if (appearanceOpen) {
+        com.music.spotui.ui.components.LyricsAppearanceDialog { appearanceOpen = false }
+    }
     LaunchedEffect(active, l) {
         if (l.synced && active >= 0) listState.animateScrollToItem((active - 1).coerceAtLeast(0))
     }
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(16.dp, 8.dp, 16.dp, 40.dp)
-            // The card's live bounds are read when the lyrics open / close (see LyricsOverlay).
             .onGloballyPositioned { LyricsCardAnchor.coords = it }
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.background)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onExpand() }
-            .padding(16.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF101014))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onExpand() },
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                stringResource(if (l.uncapped) R.string.lyrics_card_title else R.string.lyrics_card_title_preview),
-                color = palette.highlight,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            CardIconButton(palette, stringResource(R.string.lyrics_share), { Icon(painterResource(R.drawable.ic_share), null, tint = palette.highlight, modifier = Modifier.size(16.dp)) }) {
-                shareLyrics(context, title, artist, l.lines.getOrNull(active)?.text)
-            }
-            Spacer(Modifier.width(8.dp))
-            CardIconButton(palette, stringResource(R.string.lyrics_fullscreen), { Icon(Icons.Default.OpenInFull, null, tint = palette.highlight, modifier = Modifier.size(16.dp)) }, onExpand)
-        }
-        Spacer(Modifier.height(12.dp))
-        LazyColumn(
-            state = listState,
-            userScrollEnabled = false,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth().height(CARD_LINES_HEIGHT),
-        ) {
-            itemsIndexed(l.lines, key = { i, _ -> i }) { i, line ->
-                LyricLineText(
-                    line = line,
-                    state = lineState(l, i, active),
-                    palette = palette,
-                    fontSize = 22.sp * com.music.spotui.ui.components.rememberLyricsAppearance().scale,
-                    position = position,
-                    translation = null,
-                    onTap = null,
-                    duet = l.hasDuet,
+        com.music.spotui.ui.look.MeshGradientBackground(
+            palette = meshPalette,
+            modifier = Modifier.matchParentSize(),
+            trackKey = "inline|$title",
+        )
+        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.28f)))
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    stringResource(if (l.uncapped) R.string.lyrics_card_title else R.string.lyrics_card_title_preview),
+                    color = palette.highlight,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
                 )
+                CardIconButton(palette, stringResource(R.string.lyrics_appearance_title), { Icon(Icons.Default.FormatSize, null, tint = palette.highlight, modifier = Modifier.size(16.dp)) }) {
+                    appearanceOpen = true
+                }
+                Spacer(Modifier.width(8.dp))
+                CardIconButton(palette, stringResource(R.string.lyrics_share), { Icon(painterResource(R.drawable.ic_share), null, tint = palette.highlight, modifier = Modifier.size(16.dp)) }) {
+                    shareLyrics(context, title, artist, l.lines.getOrNull(active)?.text)
+                }
+                Spacer(Modifier.width(8.dp))
+                CardIconButton(palette, stringResource(R.string.lyrics_fullscreen), { Icon(Icons.Default.OpenInFull, null, tint = palette.highlight, modifier = Modifier.size(16.dp)) }, onExpand)
             }
-        }
-        if (!l.uncapped) {
-            Spacer(Modifier.height(16.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(palette.highlight)
-                    .clickable { onExpand() }
-                    .padding(16.dp, 8.dp),
+            Spacer(Modifier.height(12.dp))
+            LazyColumn(
+                state = listState,
+                userScrollEnabled = false,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().height(CARD_LINES_HEIGHT),
             ) {
-                Text(stringResource(R.string.lyrics_card_show_lyrics_button), color = palette.background, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                itemsIndexed(l.lines, key = { i, _ -> i }) { i, line ->
+                    LyricLineText(
+                        line = line,
+                        state = lineState(l, i, active),
+                        palette = palette,
+                        fontSize = 22.sp * com.music.spotui.ui.components.rememberLyricsAppearance().scale,
+                        position = position,
+                        translation = null,
+                        onTap = null,
+                        duet = l.hasDuet,
+                    )
+                }
+            }
+            if (!l.uncapped) {
+                Spacer(Modifier.height(16.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.highlight)
+                        .clickable { onExpand() }
+                        .padding(16.dp, 8.dp),
+                ) {
+                    Text(stringResource(R.string.lyrics_card_show_lyrics_button), color = palette.background, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

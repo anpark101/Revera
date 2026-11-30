@@ -14,8 +14,14 @@ class SearchRequestTest {
             fail("Cancellation was swallowed")
         } catch (actual: CancellationException) { assertSame(cancelled, actual) }
     }
+
     @Test fun networkFailureIsReported() {
         val offline = IOException("offline")
         assertSame(offline, searchRequest<Unit> { throw offline }.exceptionOrNull())
+    }
+
+    @Test fun fatalErrorIsCapturedInsteadOfCrashingUi() {
+        val linkage = LinkageError("missing symbol")
+        assertSame(linkage, searchRequest<Unit> { throw linkage }.exceptionOrNull())
     }
 }

@@ -52,7 +52,14 @@ class MetadataApi(
         override suspend fun tracks(query: String, offset: Int, limit: Int): Page<Track> = chain().tracks(query, offset, limit)
         override suspend fun artists(query: String, offset: Int, limit: Int): Page<Artist> = chain().artists(query, offset, limit)
         override suspend fun albums(query: String, offset: Int, limit: Int): Page<Album> = chain().albums(query, offset, limit)
-        override suspend fun playlists(query: String, offset: Int, limit: Int): Page<Playlist> = base.search.playlists(query, offset, limit)
+        override suspend fun playlists(query: String, offset: Int, limit: Int): Page<Playlist> {
+            if (offset == 0) {
+                val c = chain()
+                val own = signedIn()?.takeIf { c.providerOf(it.id) === it }
+                if (own != null) return own.searchAll(query, limit).playlists
+            }
+            return base.search.playlists(query, offset, limit)
+        }
         override suspend fun shows(query: String, offset: Int, limit: Int): Page<MediaCard> = base.search.shows(query, offset, limit)
         override suspend fun episodes(query: String, offset: Int, limit: Int): Page<Episode> = base.search.episodes(query, offset, limit)
     }

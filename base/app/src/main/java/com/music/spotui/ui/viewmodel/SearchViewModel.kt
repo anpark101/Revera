@@ -77,6 +77,11 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     fun search(query: String) {
         this.query = query
         searchJob?.cancel()
+        if (query.isBlank()) {
+            _results.value = Response.Success(SearchResults())
+            _songs.value = Response.Success(emptyList())
+            return
+        }
         // Typed again lately (back to a shorter text, a retyped word): the results of then, at once.
         RecentSearches.get(query)?.let { cached ->
             _results.value = Response.Success(cached)
@@ -84,7 +89,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             return
         }
         searchJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(300) // the debounce: a result per pause in typing, not per letter
+            delay(200) // responsive debounce: coalesces fast keystrokes without adding sluggishness
             var last: SearchResults? = null
             repository.searchEverything(query).collect { result ->
                 // While the next results load, the last ones stay on screen.
