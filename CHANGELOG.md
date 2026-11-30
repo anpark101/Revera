@@ -10,6 +10,14 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 - **Native Spotify playback**: fixes playback stopping on the last song of a list. The end-of-list event now carries the song so autoplay survives a device change, a Connect transfer no longer holds up the next command's acknowledgement (rapid Next taps no longer wait seconds per song), a device that takes playback without being picked here is undone so the music comes back to the phone, and a dropped dealer connection re-registers and resumes the song from where it stopped even when the app was marked paused.
 
+## 1.0.11
+
+- **Android TV — extensions**: the install/permission prompt now scrolls with the remote and keeps the "I accept the risk" tick and the Install button always visible, so an extension can be agreed to and installed on TV.
+- **Android TV — search**: a search that fails now shows an error instead of crashing the app, and malformed results are guarded.
+- **Lyrics — sync**: the playhead tracks the song more tightly (shorter correction and tolerance), so synced lyrics stay in step instead of lagging behind.
+- **Lyrics — size**: bigger lyrics are now reachable on Android TV (the Aa button steps 70 → 85 → 100 → 120 → 140 → 160 → 200 %) and the phone's size control goes up to 200 %.
+- **Search — speed**: the phone search debounce is shorter (300 → 200 ms) and the secondary podcast fetches are lighter, so song results appear sooner.
+
 ## 1.0.10
 
 - **Spotify playback**: Pause now controls the Web Player when it is playing instead of sending the command to an idle native engine.

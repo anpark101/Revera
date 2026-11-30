@@ -333,7 +333,7 @@ private fun smoothstep(fraction: Double): Double {
  * properly, readings land within a few tens of milliseconds; this is several
  * times that, and well inside anything a listener would call out of sync.
  */
-private const val OUTLIER_MS = 250.0
+private const val OUTLIER_MS = 150.0
 
 /**
  * Extra allowance per millisecond between readings, for a rate not known
@@ -370,7 +370,7 @@ private const val MAX_RATE = 4.0
  * correction never reads as anything; and at half speed at the slowest, the
  * words never read as stopped.
  */
-private const val CORRECTION_MS = 600.0
+private const val CORRECTION_MS = 300.0
 private const val MAX_SLEW = 0.25
 private const val MAX_SLOW = 0.5
 

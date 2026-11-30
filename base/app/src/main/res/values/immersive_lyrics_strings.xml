@@ -3,6 +3,7 @@
     <string name="immersive_lyrics_collapse">Exit full screen lyrics</string>
     <string name="immersive_lyrics_instrumental">Instrumental</string>
     <string name="immersive_lyrics_none">No lyrics for this track</string>
+    <string name="lyrics_text_size">Lyrics size</string>
     <string name="immersive_queue_title">Queue</string>
     <string name="immersive_queue_now_playing">Now playing</string>
     <string name="immersive_queue_empty">Nothing is queued</string>

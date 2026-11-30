@@ -38,7 +38,7 @@ data class LyricsAppearance(val percent: Int, val argb: Int) {
 fun rememberLyricsAppearance(): LyricsAppearance {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("settings_prefs", 0) }
-    fun read() = LyricsAppearance(prefs.getInt("lyrics_text_percent", 100).coerceIn(70, 140), prefs.getInt("lyrics_text_color", 0))
+    fun read() = LyricsAppearance(prefs.getInt("lyrics_text_percent", 100).coerceIn(70, 200), prefs.getInt("lyrics_text_color", 0))
     var appearance by remember(prefs) { mutableStateOf(read()) }
     DisposableEffect(prefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -59,7 +59,7 @@ fun LyricsAppearanceControls() {
     Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.extension_detail_size), color = MaterialTheme.colorScheme.onSurface)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (percent in listOf(70, 85, 100, 120, 140)) {
+            for (percent in listOf(70, 85, 100, 120, 140, 160, 200)) {
                 Text("$percent%", color = if (appearance.percent == percent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.clip(CircleShape).clickable { prefs.edit().putInt("lyrics_text_percent", percent).apply() }
                         .semantics { selected = appearance.percent == percent }.padding(vertical = 12.dp, horizontal = 4.dp))

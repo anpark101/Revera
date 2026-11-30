@@ -84,7 +84,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             return
         }
         searchJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(300) // the debounce: a result per pause in typing, not per letter
+            delay(200) // the debounce: a result per pause in typing, not per letter
             var last: SearchResults? = null
             repository.searchEverything(query).collect { result ->
                 // While the next results load, the last ones stay on screen.

@@ -457,16 +457,17 @@ class Api constructor(
         val music = searchRequest { api.search.all(query, limit = 20) }.getOrElse {
             Log.e("Api", "searchEverything failed", it); emit(Response.Error(it.message ?: "error")); return@flow
         }
+        // Null-guarded: a result missing a section must not throw and crash the search.
         val base = SearchResults(
-            songs = music.tracks.items.map(::songOf),
-            albums = music.albums.items.map(::albumOf),
-            artists = music.artists.items.map(::artistOf),
-            playlists = music.playlists.items.map(::playlistEntry),
+            songs = music.tracks?.items?.map(::songOf).orEmpty(),
+            albums = music.albums?.items?.map(::albumOf).orEmpty(),
+            artists = music.artists?.items?.map(::artistOf).orEmpty(),
+            playlists = music.playlists?.items?.map(::playlistEntry).orEmpty(),
         )
         emit(Response.Success(base))
         val (shows, episodes) = coroutineScope {
-            val s = async { searchRequest { api.search.shows(query, limit = 12).items }.getOrDefault(emptyList()) }
-            val e = async { searchRequest { api.search.episodes(query, limit = 12).items }.getOrDefault(emptyList()) }
+            val s = async { searchRequest { api.search.shows(query, limit = 8).items }.getOrDefault(emptyList()) }
+            val e = async { searchRequest { api.search.episodes(query, limit = 8).items }.getOrDefault(emptyList()) }
             s.await() to e.await()
         }
         if (shows.isNotEmpty() || episodes.isNotEmpty()) emit(Response.Success(base.copy(

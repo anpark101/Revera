@@ -59,11 +59,13 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,6 +97,7 @@ import app.myspoti.engine.R
 import com.music.spotui.ui.components.ArtistChooser
 import com.music.spotui.ui.immersive.lyrics.ImmersiveLyricsPanel
 import com.music.spotui.ui.immersive.lyrics.ImmersiveQueuePanel
+import com.music.spotui.ui.components.rememberLyricsAppearance
 import com.music.spotui.ui.immersive.player.ImmersivePlayerActions
 import com.music.spotui.ui.immersive.player.ImmersivePlayerState
 import com.music.spotui.ui.immersive.player.ImmersiveRepeat
@@ -167,6 +170,8 @@ internal fun TvPlayerScreen(
     )
     val chromeAlpha = 1f - idle
     var queue by remember { mutableStateOf(false) }
+    // The lyrics size (70–200 %), shared with the phone's Lyrics settings; cycled by the Aa button.
+    val lyricsAppearance = rememberLyricsAppearance()
 
     Box(
         Modifier.fillMaxSize().background(TvBg).onPreviewKeyEvent { e ->
@@ -240,6 +245,14 @@ internal fun TvPlayerScreen(
                         tint = if (!queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = false }
                     TvIconButton(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.immersive_player_queue), size = 44.dp,
                         tint = if (queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = true }
+                    // Tap to step the lyrics through 70 → 85 → 100 → 120 → 140 → 160 → 200 % and back.
+                    TvIconButton(Icons.Outlined.FormatSize, stringResource(R.string.lyrics_text_size) + " (${lyricsAppearance.percent}%)", size = 44.dp,
+                        tint = if (lyricsAppearance.percent > 100) TvAccent else Color.White.copy(alpha = 0.6f)) {
+                        val sizes = listOf(70, 85, 100, 120, 140, 160, 200)
+                        val cur = lyricsAppearance.percent
+                        val next = sizes[(sizes.indexOf(cur).coerceAtLeast(0) + 1) % sizes.size]
+                        LocalContext.current.getSharedPreferences("settings_prefs", 0).edit().putInt("lyrics_text_percent", next).apply()
+                    }
                     TvIconButton(Icons.Default.Devices, stringResource(R.string.listen_on), size = 44.dp,
                         tint = if (state.deviceName != null) TvAccent else Color.White.copy(alpha = 0.6f), onClick = onDevices)
                     TvIconButton(Icons.Default.Bedtime, stringResource(R.string.tv_sleep_timer), size = 44.dp,

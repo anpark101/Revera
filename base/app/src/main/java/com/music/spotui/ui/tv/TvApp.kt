@@ -339,10 +339,12 @@ private fun TvSearch(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
     LaunchedEffect(asked) {
         if (asked.isBlank()) return@LaunchedEffect
         failed = false
-        when (val r = Graph.api.searchEverything(asked).first { it !is Response.Loading }) {
-            is Response.Success -> found = r.data
-            else -> failed = true
-        }
+        // A malformed result or an unexpected throw must not crash the app on TV: show the error
+        // state instead so the user can try again.
+        runCatching {
+            Graph.api.searchEverything(asked).first { it !is Response.Loading }
+        }.onSuccess { r -> if (r is Response.Success) found = r.data else failed = true }
+            .onFailure { if (it !is kotlinx.coroutines.CancellationException) failed = true }
     }
     LaunchedEffect(Unit) { runCatching { delay(80); field.requestFocus() } }
     Column(Modifier.fillMaxSize().padding(top = 16.dp)) {

@@ -27,7 +27,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Surface
+import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -198,6 +203,14 @@ internal fun InstallPrompt() {
     val askRisk = plan !is InstallPlan.NotNewer && (!silentUpdate || m.id !in registry.noticeAccepted)
     val dismiss = { pending.value = null }
 
+    // On Android TV the Material dialog's scrollable text cannot be reached with the remote, so the
+    // install prompt uses a layout whose body scrolls and whose agreement tick + buttons are always
+    // visible at the bottom (see [TvInstallPrompt]).
+    if (com.music.spotui.ui.tv.Tv.isTv(ctx)) {
+        TvInstallPrompt(p, m, plan, clashes, keepNew, newKeys, silentUpdate, askRisk, risk, { risk = it }, dismiss, ctx)
+        return
+    }
+
     com.music.spotui.ui.components.LookAlertDialog(
         onDismissRequest = dismiss,
         containerColor = tone(0xFF282828),
@@ -249,6 +262,106 @@ internal fun InstallPrompt() {
         },
         dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.extensions_cancel), color = AppText) } },
     )
+}
+
+/**
+ * The install prompt on Android TV: the Material [LookAlertDialog]'s scrollable text cannot be
+ * scrolled to the agreement with the remote, so the body scrolls in a [LazyColumn] (D-pad friendly)
+ * while the "I accept the risk" tick and the install/cancel buttons sit in a fixed footer that the
+ * D-pad always reaches. Same content and the same all-or-nothing grant as the phone prompt.
+ */
+@Composable
+private fun TvInstallPrompt(
+    p: PendingInstall,
+    m: Manifest,
+    plan: InstallPlan,
+    clashes: List<Clash>,
+    keepNew: MutableMap<Clash, Boolean>,
+    newKeys: Set<String>,
+    silentUpdate: Boolean,
+    askRisk: Boolean,
+    risk: Boolean,
+    onRisk: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    context: Context,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = tone(0xFF282828),
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(0.92f).heightIn(max = 600.dp),
+        ) {
+            Column(Modifier.fillMaxSize().padding(24.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ExtIcon(m.id, m.name, null, p.pkg.icon, 48.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        stringResource(if (plan is InstallPlan.Fresh) R.string.extensions_prompt_title_install else R.string.extensions_prompt_title_update, m.name),
+                        color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    item {
+                        Text(stringResource(R.string.extensions_prompt_by, authorLine(m.author, p.origin?.repo), m.version, m.id), color = AppMuted, fontSize = 12.sp)
+                        Text(
+                            stringResource(R.string.extensions_prompt_source, if (p.source == "file") stringResource(R.string.extensions_prompt_source_file) else p.source),
+                            color = AppMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (m.description.isNotBlank()) Text(m.description, color = AppText, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    if (plan is InstallPlan.Update && m.changelog.isNotBlank()) {
+                        item {
+                            PromptHeader(R.string.extension_changelog)
+                            Text(m.changelog, color = AppText, fontSize = 13.sp)
+                        }
+                    }
+                    item {
+                        Text(stringResource(R.string.extensions_prompt_sha, p.pkg.sha256.take(16) + "…"), color = AppMuted, fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    when {
+                        plan is InstallPlan.NotNewer -> item {
+                            Text(stringResource(R.string.extensions_prompt_not_newer, plan.installed.version), color = Warning, modifier = Modifier.padding(top = 10.dp))
+                        }
+                        silentUpdate -> item {
+                            Text(stringResource(R.string.extensions_prompt_update_same_rights, (plan as InstallPlan.Update).from.version, m.version), color = AppText, modifier = Modifier.padding(top = 10.dp))
+                        }
+                        else -> {
+                            item { PromptHeader(R.string.actions_title) }
+                            val asks = m.asksShown().filter { plan !is InstallPlan.Update || it.key in newKeys || it.key in plan.refused }.sortedByDescending { it.critical }
+                            items(asks.size) { i -> ActionRow(asks[i]) }
+                            if (asks.any { it.critical }) item {
+                                Text(stringResource(R.string.actions_critical_warning), color = Warning, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                            }
+                        }
+                    }
+                    if (plan !is InstallPlan.NotNewer) item { ClashChoices(m.name, clashes, keepNew) }
+                }
+                if (askRisk) { Spacer(Modifier.height(8.dp)); RiskBox(risk, onRisk) }
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.extensions_cancel), color = AppText) }
+                    if (plan !is InstallPlan.NotNewer) {
+                        TextButton(
+                            enabled = !askRisk || risk,
+                            onClick = {
+                                onDismiss()
+                                val choice = keepNew.toMap()
+                                // Not the prompt's scope: closing the prompt cancelled it, and the cancelled
+                                // (yet finished) install showed as an error.
+                                installScope.launch {
+                                    runCatching { Extensions.install(p.zip, p.pkg, Grants.keys(m), p.source, clashes, { choice[it] != false }, noticeAccepted = true, origin = p.origin) }.onFailure { toastError(context, it) }
+                                }
+                            },
+                        ) { Text(stringResource(if (plan is InstallPlan.Fresh) R.string.extensions_install else R.string.extensions_update), color = AppAccent) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
