@@ -69,6 +69,12 @@ internal object TvType {
     val bodyMedium = base.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.W400)
     val bodySmall = base.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.W400, color = TvSubtle)
     val caption = base.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.W500, color = Color.White.copy(alpha = 0.60f))
+    val LargeTitle = base.copy(fontSize = 29.sp, lineHeight = 35.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.4).sp)
+    val Title = titleLarge
+    val Headline = titleMedium
+    val Body = bodyMedium
+    val Callout = base.copy(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.W400)
+    val Caption = base.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.W500, letterSpacing = 0.2.sp)
     /** JetStream's shadow under a title laid over a picture. */
     val overImage = Shadow(Color.Black.copy(alpha = 0.5f), Offset(2f, 4f), 2f)
 }
@@ -83,6 +89,7 @@ internal object TvGlass {
     val OnPlatter = Color(0xFF0C0C0E)
     val TextPrimary = Color.White
     val TextSecondary = Color.White.copy(alpha = 0.60f)
+    val Secondary = TextSecondary
     val TextTertiary = Color.White.copy(alpha = 0.38f)
 }
 
