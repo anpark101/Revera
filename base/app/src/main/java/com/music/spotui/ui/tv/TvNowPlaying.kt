@@ -799,7 +799,8 @@ private fun TvQualityLine(state: ImmersivePlayerState, modifier: Modifier = Modi
         codec.contains("flac", ignoreCase = true) ||
         codec.contains("alac", ignoreCase = true) ||
         mime.contains("flac", ignoreCase = true)
-    val sourceLabel = runCatching { playingSourceLabel() }.getOrDefault("")
+    val hasRuntime = remember { runCatching { com.music.spotui.di.Graph.app }.isSuccess }
+    val sourceLabel = if (hasRuntime) playingSourceLabel() else ""
     val badgeText = when {
         isLossless -> stringResource(R.string.player_badge_lossless)
         sourceLabel.isNotBlank() -> sourceLabel
@@ -1199,7 +1200,7 @@ private fun TvUpNextCard(
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
     ) {
         TvCover(
-            url = item.song.imageUrl,
+            url = item.song.coverUri,
             modifier = Modifier
                 .size(99.dp)
                 .tvFocusLook(focused, shape, 10.dp, focusedScale = 1.05f),
@@ -1215,7 +1216,7 @@ private fun TvUpNextCard(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = item.song.artist,
+            text = item.song.singer,
             style = TvType.Caption,
             color = TvGlass.Secondary,
             maxLines = 1,
