@@ -68,7 +68,6 @@ internal object TvType {
     val bodyLarge = base.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.W400)
     val bodyMedium = base.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.W400)
     val bodySmall = base.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.W400, color = TvSubtle)
-    val caption = base.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.W500, color = Color.White.copy(alpha = 0.60f))
     val LargeTitle = base.copy(fontSize = 29.sp, lineHeight = 35.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.4).sp)
     val Title = titleLarge
     val Headline = titleMedium
