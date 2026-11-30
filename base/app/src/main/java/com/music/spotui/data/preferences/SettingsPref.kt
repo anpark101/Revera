@@ -74,6 +74,23 @@ object LyricsBlurPref {
     }
 }
 
+/**
+ * Living-room 10-foot TV lyrics optimization: wider lyric stage, sharper contrast hierarchy
+ * without per-row GPU blur passes, crisp active-line legibility shadow, and smooth unified scroll.
+ */
+object TvLyricsOptimizedPref {
+    private const val KEY = "tv_lyrics_optimized"
+    var on by androidx.compose.runtime.mutableStateOf(
+        runCatching { prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true) }.getOrDefault(true),
+    )
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
 object LyricsTranslateButtonPref {
     private const val KEY = "lyrics_translate_button_visible"
     var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))

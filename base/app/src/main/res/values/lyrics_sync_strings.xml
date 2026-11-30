@@ -6,4 +6,7 @@
     <string name="lyrics_offset_reset">Reset</string>
     <string name="lyrics_offset_earlier">Earlier</string>
     <string name="lyrics_offset_later">Later</string>
+    <string name="tv_lyrics_optimize_title">Optimize lyrics for TV</string>
+    <string name="tv_lyrics_optimize_summary">Wider lyric stage, sharper 10-foot contrast, and smoother scrolling without heavy blur</string>
+    <string name="tv_lyrics_done">Done</string>
 </resources>

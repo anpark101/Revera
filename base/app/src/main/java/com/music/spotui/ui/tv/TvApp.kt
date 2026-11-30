@@ -203,10 +203,16 @@ internal fun TvFrame(tab: TvTab, onSelect: (TvTab) -> Unit, page: @Composable ()
         TvTab.NowPlaying to stringResource(R.string.immersive_shell_now_playing),
         TvTab.Settings to stringResource(R.string.tv_tab_settings),
     )
-    Box(Modifier.fillMaxSize().background(TvBg)) {
-        // The player runs under the bar to the top of the screen; the other pages start below it.
-        Box(Modifier.fillMaxSize().padding(top = if (tab == TvTab.NowPlaying) 0.dp else TvBarHeight)) { page() }
-        TvTopBar(tab, labels, onSelect, Modifier.align(Alignment.TopCenter))
+    androidx.compose.material3.ProvideTextStyle(
+        value = androidx.compose.material3.LocalTextStyle.current.copy(
+            fontFamily = com.music.spotui.ui.theme.BitChordDisplayFont,
+        ),
+    ) {
+        Box(Modifier.fillMaxSize().background(TvBg)) {
+            // The player runs under the bar to the top of the screen; the other pages start below it.
+            Box(Modifier.fillMaxSize().padding(top = if (tab == TvTab.NowPlaying) 0.dp else TvBarHeight)) { page() }
+            TvTopBar(tab, labels, onSelect, Modifier.align(Alignment.TopCenter))
+        }
     }
 }
 

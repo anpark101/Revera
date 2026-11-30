@@ -90,6 +90,10 @@ object LyricsAppearancePrefs {
         prefs(context).edit().putInt(KEY_PERCENT, clampLyricsPercent(percent)).apply()
     }
 
+    fun setColor(context: Context, argb: Int) {
+        prefs(context).edit().putInt(KEY_COLOR, argb).apply()
+    }
+
     fun offsetMs(context: Context): Int {
         cachedOffsetMs?.let { return it }
         val loaded = clampLyricsOffsetMs(prefs(context).getInt(KEY_OFFSET_MS, 0))

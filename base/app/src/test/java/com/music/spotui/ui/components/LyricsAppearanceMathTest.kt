@@ -1,5 +1,7 @@
 package com.music.spotui.ui.components
 
+import com.music.spotui.ui.immersive.lyrics.computeInitialLyricsScrollOffset
+import com.music.spotui.ui.immersive.lyrics.computeLyricsScrollDelta
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,5 +36,41 @@ class LyricsAppearanceMathTest {
         assertEquals("-250 ms", formatLyricsOffsetMs(-250))
         assertEquals(-2000, clampLyricsOffsetMs(-5000))
         assertEquals(2000, clampLyricsOffsetMs(5000))
+    }
+
+    @Test fun tvCenterFocusKeepsActiveLyricCenteredAtAllTextSizes() {
+        // 1000px viewport with 460px top contentPadding -> LazyColumn coordinates [-460, 540]
+        val viewportStart = -460
+        val viewportEnd = 540
+
+        for (itemSize in listOf(56, 92, 160, 260, 380)) {
+            val initScrollOffset = computeInitialLyricsScrollOffset(
+                centerFocus = true,
+                viewportStartOffset = viewportStart,
+                viewportEndOffset = viewportEnd,
+                estimatedItemSize = itemSize,
+            )
+            val placedItemOffset = -initScrollOffset
+            // Screen Y is (itemOffset - viewportStartOffset)
+            val screenCenterY = (placedItemOffset - viewportStart) + itemSize / 2f
+            assertEquals(500f, screenCenterY, 1f)
+
+            // If item currently sits lower at +220 (e.g. before scrolling), delta moves its center to 500px
+            val currentOffset = 220
+            val delta = computeLyricsScrollDelta(
+                centerFocus = true,
+                viewportStartOffset = viewportStart,
+                viewportEndOffset = viewportEnd,
+                itemOffset = currentOffset,
+                itemSize = itemSize,
+            )
+            val newOffset = currentOffset - delta
+            val settledScreenCenterY = (newOffset - viewportStart) + itemSize / 2f
+            assertEquals(500f, settledScreenCenterY, 1f)
+        }
+
+        // Non-centered mode aligns top of item to content start (0)
+        assertEquals(135f, computeLyricsScrollDelta(false, -40, 800, 135, 90), 0.01f)
+        assertEquals(0, computeInitialLyricsScrollOffset(false, -40, 800, 90))
     }
 }

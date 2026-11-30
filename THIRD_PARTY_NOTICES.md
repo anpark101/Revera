@@ -54,7 +54,10 @@ adapted from BitChord's `app/src/main/java/com/music/bitchord/playback/Equalizer
 `b690dc1`): its state-variable filter sections, their coefficients and the gliding of a change. It
 stays under the GPL-3.0-or-later and says so in its header.
 
-No BitChord fonts, icons, images or brand are included.
+BitChord's TV Now Playing UI (`tv/.../ui/tv/player/TvNowPlayingScreen.kt`, `TvNowPlayingParts.kt`,
+`tv/.../ui/tv/theme/TvTheme.kt`) and SF Pro Display font scale (`app/.../ui/theme/Theme.kt`,
+`app/src/main/res/font/sf_pro_display_*.otf`) are also adapted in `ui/tv/TvNowPlaying.kt`,
+`ui/tv/TvTheme.kt`, and `ui/theme/Type.kt`.
 
 Code that BitChord itself carries from other projects, kept with its own header:
 - `shell/FloatingTabBar.kt`: compose-floating-tab-bar by Elyes Mansour

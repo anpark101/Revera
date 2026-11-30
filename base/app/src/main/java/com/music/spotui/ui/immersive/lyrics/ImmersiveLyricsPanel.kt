@@ -31,6 +31,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -55,7 +56,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableLongState
@@ -65,12 +65,14 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,6 +83,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -171,6 +174,7 @@ fun ImmersiveLyricsPanel(
     onExpand: (() -> Unit)? = null,
     centerFocus: Boolean = false,
     tvInteractive: Boolean = false,
+    tvOptimized: Boolean = false,
     onAppearance: (() -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -247,6 +251,7 @@ fun ImmersiveLyricsPanel(
                             romanizing = LyricsRomanizationPref.on && shown.hasRomanization,
                             centerFocus = centerFocus,
                             tvInteractive = tvInteractive,
+                            tvOptimized = tvOptimized,
                         )
                     }
                     // Expand the panel, then romanization when present and the Classic screen's translation,
@@ -312,21 +317,34 @@ private fun LyricsToggle(
     modifier: Modifier = Modifier,
     loading: Boolean = false,
 ) {
+    var focused by remember { mutableStateOf(false) }
+    val lit = on || focused
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(36.dp)
+            .graphicsLayer {
+                val s = if (focused) 1.12f else 1f
+                scaleX = s
+                scaleY = s
+            }
             .clip(CircleShape)
-            .background(if (on) Color.White else Color.White.copy(alpha = 0.14f))
+            .background(if (lit) Color.White else Color.White.copy(alpha = 0.14f))
+            .border(
+                width = if (focused) 2.dp else 0.dp,
+                color = if (focused) Color.White else Color.Transparent,
+                shape = CircleShape,
+            )
+            .onFocusChanged { focused = it.isFocused }
             .immersiveClickable(onClick = onClick, enabled = !loading, pressedScale = 0.9f),
     ) {
         if (loading) {
-            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+            CircularProgressIndicator(color = if (lit) Color.Black else Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
         } else {
             Icon(
                 icon,
                 contentDescription = description,
-                tint = if (on) Color.Black else Color.White,
+                tint = if (lit) Color.Black else Color.White,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -469,6 +487,45 @@ private fun scrollLead(rows: List<PanelLine>, positionMs: Long): Long {
 }
 
 private val LINE_FALLOFF_ALPHA_PHONE = floatArrayOf(1f, 0.74f, 0.60f, 0.48f, 0.40f, 0.34f)
+private val LINE_FALLOFF_ALPHA_TV = floatArrayOf(1f, 0.44f, 0.26f, 0.16f, 0.12f)
+private const val INACTIVE_SCALE_TV = 0.92f
+
+/**
+ * Computes the pixel scroll delta for [animateScrollBy] so an item at [itemOffset] with [itemSize]
+ * (in `LazyListLayoutInfo` coordinates, where 0 is after `beforeContentPadding` and the visible
+ * viewport spans `[viewportStartOffset, viewportEndOffset]`) sits at the exact vertical center of
+ * the visible viewport when [centerFocus] is true, regardless of text scale (`70%..200%`).
+ */
+internal fun computeLyricsScrollDelta(
+    centerFocus: Boolean,
+    viewportStartOffset: Int,
+    viewportEndOffset: Int,
+    itemOffset: Int,
+    itemSize: Int,
+): Float {
+    if (!centerFocus) return itemOffset.toFloat()
+    val visibleHeight = (viewportEndOffset - viewportStartOffset).coerceAtLeast(1)
+    val viewportCenter = (viewportStartOffset + viewportEndOffset) / 2f
+    val centeredTop = viewportCenter - itemSize / 2f
+    val minTop = viewportStartOffset + visibleHeight * 0.08f
+    val targetTop = if (itemSize > visibleHeight * 0.78f) maxOf(centeredTop, minTop) else centeredTop
+    return itemOffset - targetTop
+}
+
+/**
+ * Computes the `scrollOffset` for `scrollToItem` / `animateScrollToItem` (`itemOffset == -scrollOffset`)
+ * before the target item is measured in `visibleItemsInfo`.
+ */
+internal fun computeInitialLyricsScrollOffset(
+    centerFocus: Boolean,
+    viewportStartOffset: Int,
+    viewportEndOffset: Int,
+    estimatedItemSize: Int,
+): Int {
+    if (!centerFocus) return 0
+    val viewportCenter = (viewportStartOffset + viewportEndOffset) / 2
+    return estimatedItemSize / 2 - viewportCenter
+}
 
 /** The row being sung at [positionMs], or -1 before the first one. */
 private fun activeRow(rows: List<PanelLine>, positionMs: Long): Int =
@@ -506,6 +563,7 @@ private fun LyricsList(
     romanizing: Boolean = false,
     centerFocus: Boolean = false,
     tvInteractive: Boolean = false,
+    tvOptimized: Boolean = false,
 ) {
     // Lines picked to share (see ImmersiveLyricsPanel): taps select, the follow waits.
     val selecting by vm.selecting.collectAsState()
@@ -580,14 +638,19 @@ private fun LyricsList(
     }
     val keepScroll = remember(listState) { keepScrollInList(listState) }
     var browsing by remember { mutableStateOf(false) }
+    var tvBrowseTick by remember { mutableIntStateOf(0) }
+    val appearance = com.music.spotui.ui.components.rememberLyricsAppearance()
 
     val reduceMotion = rememberReduceMotion()
-    val blurOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion
+    val blurOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion && !tvOptimized
 
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
             // Suspends the panel's own following, and nothing more.
-            if (interaction is DragInteraction.Start) browsing = true
+            if (interaction is DragInteraction.Start) {
+                tvBrowseTick = 0
+                browsing = true
+            }
         }
     }
 
@@ -596,16 +659,17 @@ private fun LyricsList(
         derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.index == currentLine } }
     }
     // Paused, there is no song to follow back to, so a hand scroll should sit wherever it was
-    // left rather than snapping back on these timers.
-    LaunchedEffect(browsing, activeOnScreen, listState.isScrollInProgress, playing) {
-        if (playing && browsing && activeOnScreen && !listState.isScrollInProgress) {
+    // left rather than snapping back on these timers. On TV, every D-pad step restarts a 6s
+    // browse window before auto-follow resumes, while pressing Select to seek resumes immediately.
+    LaunchedEffect(browsing, activeOnScreen, listState.isScrollInProgress, playing, tvBrowseTick) {
+        if (playing && browsing && tvBrowseTick == 0 && activeOnScreen && !listState.isScrollInProgress) {
             delay(600)
             browsing = false
         }
     }
-    LaunchedEffect(browsing, listState.isScrollInProgress, playing) {
+    LaunchedEffect(browsing, listState.isScrollInProgress, playing, tvBrowseTick) {
         if (playing && browsing && !listState.isScrollInProgress) {
-            delay(5_000)
+            delay(if (tvBrowseTick > 0) 6_000L else 5_000L)
             browsing = false
         }
     }
@@ -625,27 +689,55 @@ private fun LyricsList(
         ) { value, _ -> since.floatValue = value }
     }
     var placed by remember { mutableStateOf(isSynced && focusLine >= 0) }
-    // A newer line replaces an unfinished automatic scroll. Only a user's browsing gesture
-    // should suspend following, not our own animation.
-    LaunchedEffect(focusLine, browsing, selecting, centerFocus) {
+    var lastLayoutKey by remember { mutableStateOf(appearance.percent to tvOptimized) }
+    // A newer line — or a live change to text size / TV layout — replaces any unfinished automatic scroll
+    // and keeps the sung line centered in the true visible viewport (`viewportStartOffset..viewportEndOffset`).
+    LaunchedEffect(focusLine, browsing, selecting, centerFocus, appearance.percent, tvOptimized) {
         if (isSynced && !browsing && !selecting && focusLine >= 0 && focusLine in rows.indices) {
-            val vh = snapshotFlow { listState.layoutInfo.viewportSize.height }.first { it > 0 }
-            val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
-            val centerOffsetFor = { itemSize: Int ->
-                if (centerFocus) -((vh - itemSize) / 2).coerceAtLeast(0) else 0
+            val layoutKey = appearance.percent to tvOptimized
+            val layoutChanged = layoutKey != lastLayoutKey
+            if (layoutChanged) {
+                lastLayoutKey = layoutKey
+                withFrameNanos { }
             }
+            val vh = snapshotFlow { listState.layoutInfo.viewportSize.height }.first { it > 0 }
+            val info = listState.layoutInfo
+            val visible = info.visibleItemsInfo.firstOrNull { it.index == focusLine }
+            val estItemSize = (vh * 0.14f * appearance.scale).toInt().coerceAtLeast(1)
             when {
                 !placed -> {
-                    val estOffset = if (centerFocus) -(vh * 0.34f).toInt() else 0
-                    listState.scrollToItem(focusLine, scrollOffset = estOffset)
+                    val initOffset = computeInitialLyricsScrollOffset(
+                        centerFocus = centerFocus,
+                        viewportStartOffset = info.viewportStartOffset,
+                        viewportEndOffset = info.viewportEndOffset,
+                        estimatedItemSize = visible?.size ?: estItemSize,
+                    )
+                    listState.scrollToItem(focusLine, scrollOffset = initOffset)
+                    val afterInfo = listState.layoutInfo
+                    val measured = afterInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
+                    if (measured != null) {
+                        val correction = computeLyricsScrollDelta(
+                            centerFocus = centerFocus,
+                            viewportStartOffset = afterInfo.viewportStartOffset,
+                            viewportEndOffset = afterInfo.viewportEndOffset,
+                            itemOffset = measured.offset,
+                            itemSize = measured.size,
+                        )
+                        if (abs(correction) > 1f) listState.scrollBy(correction)
+                    }
                     placed = true
                 }
                 visible != null -> {
-                    val targetInViewport = if (centerFocus) ((vh - visible.size) / 2).coerceAtLeast(0) else 0
-                    val delta = (visible.offset - targetInViewport).toFloat()
+                    val delta = computeLyricsScrollDelta(
+                        centerFocus = centerFocus,
+                        viewportStartOffset = info.viewportStartOffset,
+                        viewportEndOffset = info.viewportEndOffset,
+                        itemOffset = visible.offset,
+                        itemSize = visible.size,
+                    )
                     if (abs(delta) > 1f) {
-                        val span = scrollLead(rows, clock.longValue).toInt()
-                        run = ScrollRun(run.id + 1, delta, span)
+                        val span = if (layoutChanged) 220 else scrollLead(rows, clock.longValue).toInt()
+                        if (!tvOptimized) run = ScrollRun(run.id + 1, delta, span)
                         listState.animateScrollBy(
                             value = delta,
                             animationSpec = tween(durationMillis = span, easing = LYRIC_EASING),
@@ -653,8 +745,30 @@ private fun LyricsList(
                     }
                 }
                 else -> {
-                    val estOffset = centerOffsetFor((vh * 0.14f).toInt())
-                    listState.animateScrollToItem(focusLine, scrollOffset = estOffset)
+                    val initOffset = computeInitialLyricsScrollOffset(
+                        centerFocus = centerFocus,
+                        viewportStartOffset = info.viewportStartOffset,
+                        viewportEndOffset = info.viewportEndOffset,
+                        estimatedItemSize = estItemSize,
+                    )
+                    listState.animateScrollToItem(focusLine, scrollOffset = initOffset)
+                    val afterInfo = listState.layoutInfo
+                    val measured = afterInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
+                    if (measured != null) {
+                        val correction = computeLyricsScrollDelta(
+                            centerFocus = centerFocus,
+                            viewportStartOffset = afterInfo.viewportStartOffset,
+                            viewportEndOffset = afterInfo.viewportEndOffset,
+                            itemOffset = measured.offset,
+                            itemSize = measured.size,
+                        )
+                        if (abs(correction) > 1f) {
+                            listState.animateScrollBy(
+                                value = correction,
+                                animationSpec = tween(durationMillis = 180, easing = LYRIC_EASING),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -663,6 +777,7 @@ private fun LyricsList(
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
     val viewportDp = with(density) { viewportHeight.toDp() }
+    val sideGutter = if (tvOptimized) 10.dp else Immersive.Gutter
     LazyColumn(
         state = listState,
         modifier = modifier
@@ -671,16 +786,16 @@ private fun LyricsList(
         // Each row carries GLOW_ROOM of its own inset for the halo, so the list hands that
         // much back — otherwise the lines would sit a glow's width further apart and further in.
         contentPadding = PaddingValues(
-            start = (Immersive.Gutter + contentPadding.calculateStartPadding(layoutDirection) - GLOW_ROOM)
+            start = (sideGutter + contentPadding.calculateStartPadding(layoutDirection) - GLOW_ROOM)
                 .coerceAtLeast(0.dp),
             top = contentPadding.calculateTopPadding() +
-                (if (centerFocus && isSynced && viewportDp > 0.dp) (viewportDp * 0.34f).coerceAtLeast(40.dp) else 40.dp) - GLOW_ROOM,
-            end = (Immersive.Gutter + contentPadding.calculateEndPadding(layoutDirection) - GLOW_ROOM)
+                (if (centerFocus && isSynced && viewportDp > 0.dp) (viewportDp * 0.46f).coerceAtLeast(40.dp) else 40.dp) - GLOW_ROOM,
+            end = (sideGutter + contentPadding.calculateEndPadding(layoutDirection) - GLOW_ROOM)
                 .coerceAtLeast(0.dp),
             bottom = contentPadding.calculateBottomPadding() +
-                if (isSynced) viewportDp * (if (centerFocus) 0.44f else LAST_LINE_ROOM) else 40.dp,
+                if (isSynced) viewportDp * (if (centerFocus) 0.48f else LAST_LINE_ROOM) else 40.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(0.dp),
+        verticalArrangement = Arrangement.spacedBy(if (tvOptimized) 6.dp else 0.dp),
     ) {
         itemsIndexed(rows) { index, row ->
             PanelRow(
@@ -691,7 +806,11 @@ private fun LyricsList(
                 isActiveRow = isSynced && index in activeRows,
                 centerFocus = centerFocus,
                 tvInteractive = tvInteractive,
-                onTvBrowsing = { browsing = true },
+                tvOptimized = tvOptimized,
+                onTvBrowsing = {
+                    tvBrowseTick++
+                    browsing = true
+                },
                 focusLine = focusLine,
                 run = run,
                 since = since,
@@ -730,6 +849,7 @@ private fun LyricsList(
                     )
                     SongPlayer.logLyricJump(seekTarget)
                     head.announceJump()
+                    tvBrowseTick = 0
                     browsing = false
                     SongPlayer.seekTo(seekTarget)
                     SongPlayer.play()
@@ -751,6 +871,7 @@ private fun PanelRow(
     isActiveRow: Boolean,
     centerFocus: Boolean,
     tvInteractive: Boolean,
+    tvOptimized: Boolean,
     onTvBrowsing: () -> Unit,
     focusLine: Int,
     run: ScrollRun,
@@ -785,7 +906,11 @@ private fun PanelRow(
     val offset = if (activeRow < 0) 0 else index - activeRow
     val isActive = isActiveRow || (synced && index == activeRow)
     var tvFocused by remember { mutableStateOf(false) }
-    val falloff = if (centerFocus) LINE_FALLOFF_ALPHA else LINE_FALLOFF_ALPHA_PHONE
+    val falloff = when {
+        tvOptimized -> LINE_FALLOFF_ALPHA_TV
+        centerFocus -> LINE_FALLOFF_ALPHA
+        else -> LINE_FALLOFF_ALPHA_PHONE
+    }
     val step = abs(offset).coerceAtMost(falloff.lastIndex)
     // Blur follows the line switch (focusLine), not the first word's start: the new line
     // clears and the old one blurs back in the same short tween. Reduce motion drops blur.
@@ -820,7 +945,12 @@ private fun PanelRow(
 
     val appearance = com.music.spotui.ui.components.rememberLyricsAppearance()
     val baseStyle = if (synced) Immersive.Lyric else Immersive.Lyric.copy(fontSize = 26.sp, lineHeight = 33.sp)
-    val style = baseStyle.copy(fontSize = baseStyle.fontSize * appearance.scale, lineHeight = baseStyle.lineHeight * appearance.scale)
+    val tvActiveShadow = if (tvOptimized && isActive) Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f, 2f), blurRadius = 8f) else null
+    val style = baseStyle.copy(
+        fontSize = baseStyle.fontSize * appearance.scale,
+        lineHeight = baseStyle.lineHeight * (if (tvOptimized) 1.06f else 1f) * appearance.scale,
+        shadow = tvActiveShadow,
+    )
     val lane = endLane(row, duet)
     val lineStyle = remember(style, row.text, lane) { voiceStyle(style, row.text, lane) }
     // The stack sits fractionally back and the playing line comes forward to meet you. Rows
@@ -828,18 +958,19 @@ private fun PanelRow(
     // from arrive together.
     val sung = offset < 0
     val behind = if (run.delta >= 0f) index - focusLine else focusLine - index
-    val staggerDelay = behind.coerceIn(0, STAGGER_STEPS) * STAGGER_FRACTION * run.durationMs
+    val staggerDelay = if (tvOptimized) 0f else behind.coerceIn(0, STAGGER_STEPS) * STAGGER_FRACTION * run.durationMs
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     // Where the finger went down and how wide the row was: a tap plays from the word it hit.
     var pressAt by remember { mutableStateOf(Offset.Zero) }
     var pressWidth by remember { mutableStateOf(0) }
     val density = LocalDensity.current
+    val inactiveScale = if (tvOptimized) INACTIVE_SCALE_TV else INACTIVE_SCALE
     val scale = animateFloatAsState(
         targetValue = when {
             pressed -> PRESSED_SCALE
-            isActive || !synced -> 1f
-            else -> INACTIVE_SCALE
+            isActive || tvFocused || !synced -> 1f
+            else -> inactiveScale
         },
         animationSpec = tween(
             durationMillis = if (pressed) 120 else LYRIC_SETTLE_MS,
@@ -893,8 +1024,10 @@ private fun PanelRow(
                         shape = RoundedCornerShape(10.dp),
                     )
                     .onFocusChanged {
-                        tvFocused = it.isFocused
-                        if (it.isFocused) onTvBrowsing()
+                        if (tvFocused != it.isFocused) {
+                            tvFocused = it.isFocused
+                            if (it.isFocused) onTvBrowsing()
+                        }
                     }
                     .onPreviewKeyEvent { e ->
                         if (e.type == KeyEventType.KeyDown &&
@@ -904,7 +1037,6 @@ private fun PanelRow(
                             true
                         } else false
                     }
-                    .focusable()
             } else Modifier,
         )
         .then(if (onNote != null) Modifier.drawWithCache {
@@ -1187,8 +1319,9 @@ private fun PanelVoice(
     // The line being sung is white; every other one takes a quieter white. Faded across the
     // handover rather than cut, so a line warms as it is reached and cools as it is left.
     // Lyrics with no timing have no line being sung, and stay white throughout.
+    val baseTone = com.music.spotui.ui.components.rememberLyricsAppearance().color(Color.White)
     val color by animateColorAsState(
-        targetValue = com.music.spotui.ui.components.rememberLyricsAppearance().color(if (isActive || !synced) Color.White else Immersive.TextSecondary.copy(alpha = 0.85f)),
+        targetValue = if (isActive || !synced) baseTone else baseTone.copy(alpha = 0.62f),
         label = "lyricLineColor",
     )
     if (row.isWordSynced && synced) {

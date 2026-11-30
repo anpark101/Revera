@@ -155,8 +155,8 @@ fun App() {
         }
       }
         if (immersive) ImmersiveShell(navController)
-        // Over the pages and the bottom bar: pulling it down shows them, already in place.
-        else com.music.spotui.ui.navigation.PlayerOverlay(navController)
+        // Use BitChord's Immersive Now Playing overlay even in Classic look so Now Playing always matches BitChord.
+        else com.music.spotui.ui.immersive.player.ImmersivePlayerOverlay(navController)
         // "Not interested" and its Undo, over the pages and the players.
         com.music.spotui.ui.components.HiddenSongUndo()
         // A sponsor read skipped in a podcast (SponsorBlock), and its Undo.

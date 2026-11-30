@@ -106,7 +106,7 @@ fun SpotuiTheme(
             androidx.compose.material3.ProvideTextStyle(
                 value = androidx.compose.material3.LocalTextStyle.current.copy(
                     fontFamily = Montserrat,
-                    letterSpacing = (-0.2).sp,
+                    letterSpacing = 0.sp,
                 ),
                 content = content,
             )

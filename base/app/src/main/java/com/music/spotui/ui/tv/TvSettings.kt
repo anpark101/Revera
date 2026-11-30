@@ -48,6 +48,7 @@ import app.myspoti.engine.BuildConfig
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.AutoplayPref
 import com.music.spotui.data.preferences.ConnectMirrorPref
+import com.music.spotui.data.preferences.TvLyricsOptimizedPref
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SessionActions
 import com.music.spotui.di.SongPlayer
@@ -92,6 +93,14 @@ internal fun TvSettings(onBlackout: () -> Unit) {
                 subtitle = stringResource(R.string.energy_saver_summary),
                 checked = energy.manualSaver,
                 onToggle = { EnergySettings.setSaver(!energy.manualSaver) },
+            )
+        }
+        item("lyrics_tv_opt") {
+            TvSettingsToggleRow(
+                title = stringResource(R.string.tv_lyrics_optimize_title),
+                subtitle = stringResource(R.string.tv_lyrics_optimize_summary),
+                checked = TvLyricsOptimizedPref.on,
+                onToggle = { TvLyricsOptimizedPref.set(context, !TvLyricsOptimizedPref.on) },
             )
         }
         item("lyrics_size") {

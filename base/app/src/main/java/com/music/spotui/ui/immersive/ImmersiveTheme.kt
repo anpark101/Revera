@@ -62,18 +62,18 @@ object Immersive {
     val Card: Shape = RoundedCornerShape(14.dp)
     val Button: Shape = RoundedCornerShape(14.dp)
 
-    // Type (Inter, or the phone's system font when chosen in the settings: AppFontPref).
+    // Type (BitChord's SF Pro Display, or the phone's system font when chosen in the settings: AppFontPref).
     private class Type(val sans: androidx.compose.ui.text.font.FontFamily, display: androidx.compose.ui.text.font.FontFamily) {
         private val base = TextStyle(fontFamily = sans, color = Text)
         private val shown = TextStyle(fontFamily = display, color = Text)
-        val largeTitle = shown.copy(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
-        val title = shown.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
-        val headline = shown.copy(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
-        val body = base.copy(fontSize = 16.sp, lineHeight = 21.sp)
-        val bodyStrong = body.copy(fontWeight = FontWeight.SemiBold)
-        val subhead = base.copy(fontSize = 14.sp, lineHeight = 19.sp, color = TextSecondary)
-        val caption = base.copy(fontSize = 12.sp, lineHeight = 16.sp, color = TextSecondary)
-        val lyric = shown.copy(fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold)
+        val largeTitle = shown.copy(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.5).sp)
+        val title = shown.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.25).sp)
+        val headline = shown.copy(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.2).sp)
+        val body = base.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.W400, letterSpacing = 0.2.sp)
+        val bodyStrong = base.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.W600, letterSpacing = 0.05.sp)
+        val subhead = base.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.W400, letterSpacing = 0.25.sp, color = TextSecondary)
+        val caption = base.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.W600, letterSpacing = 0.25.sp, color = TextSecondary)
+        val lyric = shown.copy(fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.4).sp)
     }
     // The styles of the font in use, made again only when the font changes. Reading the font reads
     // its setting: a screen drawn with these styles redraws when it changes.

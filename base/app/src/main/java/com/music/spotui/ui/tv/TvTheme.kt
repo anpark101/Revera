@@ -56,20 +56,34 @@ internal object TvSpace {
     val thumbnail = 266.dp
 }
 
-/** Text styles after Jetcaster TV's typography (sizes and line heights), in the system font. */
+/** Text styles in BitChord's 10-foot SF Pro Display ramp. */
 internal object TvType {
-    private val base = TextStyle(color = TvTitle)
-    val displayMedium = base.copy(fontSize = 42.sp, lineHeight = 52.sp, fontWeight = FontWeight.Bold)
-    val headlineLarge = base.copy(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
-    val headlineSmall = base.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
-    val titleLarge = base.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
-    val titleMedium = base.copy(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
-    val titleSmall = base.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
-    val bodyLarge = base.copy(fontSize = 16.sp, lineHeight = 24.sp)
-    val bodyMedium = base.copy(fontSize = 14.sp, lineHeight = 20.sp)
-    val bodySmall = base.copy(fontSize = 12.sp, lineHeight = 16.sp, color = TvSubtle)
+    private val base = TextStyle(fontFamily = com.music.spotui.ui.theme.BitChordDisplayFont, color = TvTitle)
+    val displayMedium = base.copy(fontSize = 40.sp, lineHeight = 48.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.7).sp)
+    val headlineLarge = base.copy(fontSize = 31.sp, lineHeight = 38.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.5).sp)
+    val headlineSmall = base.copy(fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.3).sp)
+    val titleLarge = base.copy(fontSize = 22.sp, lineHeight = 27.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.3).sp)
+    val titleMedium = base.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.W600)
+    val titleSmall = base.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.W500)
+    val bodyLarge = base.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.W400)
+    val bodyMedium = base.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.W400)
+    val bodySmall = base.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.W400, color = TvSubtle)
+    val caption = base.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.W500, color = Color.White.copy(alpha = 0.60f))
     /** JetStream's shadow under a title laid over a picture. */
     val overImage = Shadow(Color.Black.copy(alpha = 0.5f), Offset(2f, 4f), 2f)
+}
+
+/** BitChord's tvOS glass materials on a dark canvas (adapted from kushagrasinghx/BitChord TvTheme.kt, GPL-3.0-or-later). */
+internal object TvGlass {
+    val Fill = Color.White.copy(alpha = 0.12f)
+    val FillStrong = Color.White.copy(alpha = 0.18f)
+    val FillSelected = Color.White.copy(alpha = 0.28f)
+    val Hairline = Color.White.copy(alpha = 0.12f)
+    val Platter = Color.White
+    val OnPlatter = Color(0xFF0C0C0E)
+    val TextPrimary = Color.White
+    val TextSecondary = Color.White.copy(alpha = 0.60f)
+    val TextTertiary = Color.White.copy(alpha = 0.38f)
 }
 
 /** The focus look of JetStream: a 3 dp border in the light surface colour. */
