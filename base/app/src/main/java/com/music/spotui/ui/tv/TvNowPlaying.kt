@@ -892,7 +892,7 @@ private fun TvTransportPlatter(
     ) {
         Icon(
             painter = painter,
-            contentDescription = label,
+            contentDescription = null,
             tint = tint,
             modifier = Modifier.size(iconSize),
         )

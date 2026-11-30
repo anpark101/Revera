@@ -25,6 +25,7 @@ import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.myspoti.engine.R
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.ArtistOverviewModel
@@ -167,15 +168,15 @@ class TvScreenshotTest {
     @Test fun player() = shoot("player") { playerContent() }
 
     @Test fun playerLyricsSettingsRemote() {
-        val app = RuntimeEnvironment.getApplication()
-        com.music.spotui.ui.components.LyricsAppearancePrefs.setPercent(app, 100)
-        com.music.spotui.ui.components.LyricsAppearancePrefs.setOffsetMs(app, 0)
+        val ctx = RuntimeEnvironment.getApplication()
+        com.music.spotui.ui.components.LyricsAppearancePrefs.setPercent(ctx, 100)
+        com.music.spotui.ui.components.LyricsAppearancePrefs.setOffsetMs(ctx, 0)
         try {
             rule.mainClock.autoAdvance = false
             rule.setContent { RemoteMode { playerContent() } }
             rule.mainClock.advanceTimeBy(1_000)
 
-            val tuneLabel = app.getString(app.myspoti.engine.R.string.lyrics_appearance_title)
+            val tuneLabel = ctx.getString(R.string.lyrics_appearance_title)
             rule.onNode(hasContentDescription(tuneLabel) and hasClickAction()).requestFocus()
             rule.mainClock.advanceTimeBy(200)
             rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
@@ -185,22 +186,22 @@ class TvScreenshotTest {
             rule.mainClock.advanceTimeBy(200)
             rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
             rule.mainClock.advanceTimeBy(200)
-            assertEquals(170, com.music.spotui.ui.components.LyricsAppearancePrefs.percent(app))
+            assertEquals(170, com.music.spotui.ui.components.LyricsAppearancePrefs.percent(ctx))
 
             focus("+100")
             rule.mainClock.advanceTimeBy(200)
             rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
             rule.mainClock.advanceTimeBy(200)
-            assertEquals(100, com.music.spotui.ui.components.LyricsAppearancePrefs.offsetMs(app))
+            assertEquals(100, com.music.spotui.ui.components.LyricsAppearancePrefs.offsetMs(ctx))
 
-            val doneLabel = app.getString(app.myspoti.engine.R.string.tv_lyrics_done)
+            val doneLabel = ctx.getString(R.string.tv_lyrics_done)
             focus(doneLabel)
             rule.mainClock.advanceTimeBy(200)
             rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
             rule.mainClock.advanceTimeBy(300)
         } finally {
-            com.music.spotui.ui.components.LyricsAppearancePrefs.setPercent(app, 100)
-            com.music.spotui.ui.components.LyricsAppearancePrefs.setOffsetMs(app, 0)
+            com.music.spotui.ui.components.LyricsAppearancePrefs.setPercent(ctx, 100)
+            com.music.spotui.ui.components.LyricsAppearancePrefs.setOffsetMs(ctx, 0)
         }
     }
 
