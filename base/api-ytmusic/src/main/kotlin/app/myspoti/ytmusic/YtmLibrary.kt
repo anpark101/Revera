@@ -20,6 +20,8 @@ import app.myspoti.api.Track
 import app.myspoti.api.Uri
 import app.myspoti.api.account.AccountLibrary
 import app.myspoti.ytmusic.YtmParse.Item
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonObject
 
 /** The account's library on YouTube Music, read on the user's session ([api]): Liked music, its playlists, its history. */
@@ -83,9 +85,9 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
 
     private suspend fun found(query: String, params: String? = null) = YtmParse.search(api.search(query, params))
 
-    override suspend fun all(query: String, limit: Int): SearchResults = kotlinx.coroutines.coroutineScope {
-        val generalDeferred = kotlinx.coroutines.async { runCatching { found(query) }.getOrDefault(emptyList()) }
-        val songsDeferred = kotlinx.coroutines.async { runCatching { found(query, SONGS_PARAMS) }.getOrDefault(emptyList()) }
+    override suspend fun all(query: String, limit: Int): SearchResults = coroutineScope {
+        val generalDeferred = async { runCatching { found(query) }.getOrDefault(emptyList()) }
+        val songsDeferred = async { runCatching { found(query, SONGS_PARAMS) }.getOrDefault(emptyList()) }
         val items = generalDeferred.await()
         val filteredSongs = songsDeferred.await().filterIsInstance<Item.Song>().map { it.track }
         val mergedSongs = (items.filterIsInstance<Item.Song>().map { it.track } + filteredSongs).distinctBy { it.uri }
