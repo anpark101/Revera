@@ -197,7 +197,7 @@ fun TvApp() {
         val contentFocus = remember { FocusRequester() }
         var tabHasFocus by remember { mutableStateOf(false) }
 
-        val nowPlaying by SongPlayer.nowPlaying
+        val currentCover by Graph.currentSongState.coverUri
         val labels = rememberTvTabLabels()
 
         fun selectTab(tab: TvTab) {
@@ -266,7 +266,7 @@ fun TvApp() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .tvCanvas(artworkUrl = nowPlaying.coverUri),
+                    .tvCanvas(artworkUrl = currentCover),
             ) {
                 Box(
                     modifier = Modifier
@@ -433,12 +433,12 @@ internal fun TvFrame(tab: TvTab, onSelect: (TvTab) -> Unit, page: @Composable ()
     BitChordTvTheme {
         val chrome = remember { TvChrome() }
         val labels = rememberTvTabLabels()
-        val nowPlaying by SongPlayer.nowPlaying
+        val currentCover by Graph.currentSongState.coverUri
         CompositionLocalProvider(LocalTvChrome provides chrome) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .tvCanvas(artworkUrl = nowPlaying.coverUri),
+                    .tvCanvas(artworkUrl = currentCover),
             ) {
                 Box(Modifier.fillMaxSize()) { page() }
                 if (tab != TvTab.NowPlaying) {
@@ -1008,8 +1008,8 @@ private fun TvLibrarySongsPane(
     onLongPressSong: ((SongsModel) -> Unit)?,
 ) {
     val nowPlaying by SongPlayer.nowPlaying
-    val currentUrl = nowPlaying.trackUri
-    val isPlaying = nowPlaying.isPlaying
+    val currentUrl = nowPlaying.uri
+    val isPlaying by Graph.currentSongState.playingState
 
     ProvideTvComfortScrolling(top = 19.dp, bottom = 58.dp) {
         LazyColumn(
@@ -1113,7 +1113,7 @@ private fun TvDownloadedPane(
 // Search Screen (BitChord TvSearchScreen.kt — Centered Pill Field + Segmented)
 // ─────────────────────────────────────────────────────────────────────────────
 
-private enum class TvSearchFilter(val label: String) {
+internal enum class TvSearchFilter(val label: String) {
     All("All"),
     Songs("Songs"),
     Albums("Albums"),
@@ -1268,8 +1268,8 @@ internal fun TvSearchResults(
     val state = rememberLazyListState()
     TvChromeScrollEffect(state)
     val nowPlaying by SongPlayer.nowPlaying
-    val currentUrl = nowPlaying.trackUri
-    val isPlaying = nowPlaying.isPlaying
+    val currentUrl = nowPlaying.uri
+    val isPlaying by Graph.currentSongState.playingState
 
     val artists = remember(f.artists) { f.artists.filter { it.id.isNotBlank() } }
     val albums = remember(f.albums) { f.albums.filter { it.spotifyId.isNotBlank() } }

@@ -199,7 +199,10 @@ class CatalogWiringTest {
         val artistOnlyAll = object : Search by own {
             override suspend fun all(query: String, limit: Int): app.myspoti.api.SearchResults =
                 app.myspoti.api.SearchResults(
+                    tracks = Page(emptyList(), 0, 0, null),
                     artists = Page(listOf(Artist("spotify:artist:1", "Band", emptyList())), 0, 1, null),
+                    albums = Page(emptyList(), 0, 0, null),
+                    playlists = Page(emptyList(), 0, 0, null),
                 )
         }
         val p = ApiProvider("spotify", artistOnlyAll, own)

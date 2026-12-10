@@ -202,8 +202,8 @@ internal fun TvSongsPage(
         label = "releaseTint",
     )
     val nowPlaying by SongPlayer.nowPlaying
-    val currentUrl = nowPlaying.trackUri
-    val isPlaying = nowPlaying.isPlaying
+    val currentUrl = nowPlaying.uri
+    val isPlaying by Graph.currentSongState.playingState
 
     val owner = p.ownerName.ifBlank { entry.subtitle }
     val countLabel = if (p.tracks.isNotEmpty()) {
@@ -625,8 +625,8 @@ internal fun TvArtistPage(
     TvChromeScrollEffect(state)
     val heroHeight = (LocalConfiguration.current.screenHeightDp * 0.66f).dp.coerceAtLeast(310.dp)
     val nowPlaying by SongPlayer.nowPlaying
-    val currentUrl = nowPlaying.trackUri
-    val isPlaying = nowPlaying.isPlaying
+    val currentUrl = nowPlaying.uri
+    val isPlaying by Graph.currentSongState.playingState
 
     val releases = remember(o.popularReleases) { o.popularReleases.filter { it.spotifyId.isNotBlank() } }
     val latestRelease = remember(releases) { releases.firstOrNull() }
