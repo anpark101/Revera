@@ -467,10 +467,14 @@ class Api constructor(
         if (!readyToRead()) { emit(Response.Error(notSignedIn())); return@flow }
         val spotifyNow = hasSpotifyReadNow()
         if (spotifyNow) {
-            // Spotify's GraphQL search returns all four music shelves in one HTTP round-trip via ApiProvider,
-            // while still streaming tracks immediately if secondary catalog providers finish first.
-            val tracksOnly = searchRequest { api.search.tracks(query, limit = 20) }
-            tracksOnly.getOrNull()?.items?.takeIf { it.isNotEmpty() }?.let { earlyTracks ->
+            val primaryTracks = searchRequest { api.search.tracks(query, limit = 20) }
+            val tracksRes = if (primaryTracks.getOrNull()?.items?.isNotEmpty() == true) {
+                primaryTracks
+            } else {
+                val fallback = searchRequest { com.music.spotui.data.catalog.CatalogRuntime.chain().tracks(query, 0, 20) }
+                if (fallback.getOrNull()?.items?.isNotEmpty() == true) fallback else primaryTracks
+            }
+            tracksRes.getOrNull()?.items?.takeIf { it.isNotEmpty() }?.let { earlyTracks ->
                 emit(Response.Success(SearchResults(songs = earlyTracks.map(::songOf))))
             }
             val (albums, artists, playlists) = coroutineScope {
@@ -479,7 +483,7 @@ class Api constructor(
                 val pl = async { searchRequest { api.search.playlists(query, limit = 20).items }.getOrDefault(emptyList()) }
                 Triple(al.await(), ar.await(), pl.await())
             }
-            val songs = tracksOnly.getOrElse { err ->
+            val songs = tracksRes.getOrElse { err ->
                 if (albums.isEmpty() && artists.isEmpty() && playlists.isEmpty()) {
                     Log.e("Api", "searchEverything failed", err)
                     emit(Response.Error(err.message ?: "error"))

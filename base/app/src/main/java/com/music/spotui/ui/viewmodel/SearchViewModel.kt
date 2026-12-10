@@ -120,7 +120,8 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             map[key(query)]?.takeIf { System.currentTimeMillis() - it.first < FRESH_MS }?.second
 
         @Synchronized fun put(query: String, results: SearchResults) {
-            if (results != SearchResults()) map[key(query)] = System.currentTimeMillis() to results
+            // Never cache a songless result so a degraded/partial response never hides song hits on re-type.
+            if (results.songs.isNotEmpty()) map[key(query)] = System.currentTimeMillis() to results
         }
 
         private fun key(query: String) = query.trim().lowercase()

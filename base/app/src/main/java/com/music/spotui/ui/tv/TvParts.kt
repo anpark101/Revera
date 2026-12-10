@@ -1,20 +1,13 @@
 /*
- * Adapted from Apple Music TV (https://github.com/JObersi10/apple-music-tv), GPL-3.0,
- * android/app/src/main/java/com/applemusicktv/ui/components/TopNavBar.kt, AlbumCard.kt,
- * SpotlightCards.kt (GradientCard) and Skeleton.kt at 7e5c594.
- * Modified for Myspoti, 2026-11.
- *
- * Changes: built on Compose foundation instead of androidx.tv (no new library on weak TVs): the
- * focus scale, white halo and hairline border of tv-material's Card are drawn by hand. Myspoti's
- * accent, Material icons (no SF Symbols), Glide for the covers, no motion artwork, no beat-reactive
- * bars, no settings tab.
+ * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
+ * tv/src/main/java/com/music/bitchord/ui/tv/components/TvKit.kt, TvComponents.kt,
+ * TvMiniEqualizer.kt, and TvApp.kt (TvTopBar, TvAppMark).
+ * Modified for Revera, 2026-11.
  */
-// Parts adapted from Android's Jetcaster sample (https://github.com/android/compose-samples), Copyright 2024 The Android Open Source Project, Apache License 2.0.
-// Parts adapted from Android's JetStream sample (https://github.com/android/tv-samples), Copyright 2023 Google LLC, Apache License 2.0.
 package com.music.spotui.ui.tv
 
-import android.os.Build
-import androidx.compose.animation.Crossfade
+import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -23,391 +16,1548 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import app.myspoti.engine.R
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.ui.look.rememberArtworkColors
 import kotlinx.coroutines.delay
+import kotlin.math.floor
 
-internal val TvBg = Color(0xFF000000)
-internal val TvAccent = Color(0xFFFF2D78)
-internal val TvTitle = Color(0xFFF2F2F5)
-internal val TvSubtle = Color(0xFF8A8A8E)
+/** The destinations in BitChord's tvOS top bar, plus Extensions for Revera. */
+internal enum class TvTab { Home, Explore, Library, Extensions, NowPlaying, Search, Settings }
 
-/** The tabs of the floating bar, in their order. */
-internal enum class TvTab { Home, Library, Search, Extensions, NowPlaying, Settings }
+// ─────────────────────────────────────────────────────────────────────────────
+// BitChord tvOS Focus & Platter Primitives (TvKit.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
+internal val LiftSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 420f)
+internal val LiftDpSpring = spring<Dp>(dampingRatio = 1f, stiffness = 420f)
+
+@Composable
+internal fun Modifier.tvTrackFocus(interactionSource: MutableInteractionSource): Modifier {
+    val focused by interactionSource.collectIsFocusedAsState()
+    val chrome = LocalTvChrome.current
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(focused) { if (focused) chrome.lastFocused = requester }
+    return this.focusRequester(requester)
+}
+
+@Composable
+internal fun Modifier.tvLiftVisual(
+    interactionSource: MutableInteractionSource,
+    shape: Shape,
+    focusedScale: Float = 1.08f,
+    elevation: Dp = 14.dp,
+): Modifier {
+    val focused by interactionSource.collectIsFocusedAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale = animateFloatAsState(
+        targetValue = when {
+            pressed -> 1f + (focusedScale - 1f) * 0.35f
+            focused -> focusedScale
+            else -> 1f
+        },
+        animationSpec = LiftSpring,
+        label = "tvLiftScale",
+    )
+    val shadow = animateDpAsState(
+        targetValue = if (focused && !pressed) elevation else 0.dp,
+        animationSpec = LiftDpSpring,
+        label = "tvLiftShadow",
+    )
+    return this
+        .zIndex(if (focused) 1f else 0f)
+        .graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+            shadowElevation = shadow.value.toPx()
+            this.shape = shape
+            clip = true
+            ambientShadowColor = Color.Black
+            spotShadowColor = Color.Black
+        }
+}
 
 /**
- * How a focused card looks, as tv-material's Card and JetStream's MovieCard draw it: a soft scale, a
- * white glow around it and JetStream's 3 dp light border. [focused] is read by the caller, so the
- * focus can sit on a larger element (a card and its title) while only the picture moves.
+ * tvOS focus: the focused element lifts towards the viewer — grows and casts a soft shadow —
+ * and is never outlined.
  */
 @Composable
-internal fun Modifier.tvFocusLook(focused: Boolean, shape: RoundedCornerShape, corner: Dp, focusedScale: Float = 1.06f): Modifier {
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "cardFocus")
-    return this
-        .graphicsLayer { val s = 1f + (focusedScale - 1f) * f; scaleX = s; scaleY = s }
-        .drawBehind {
-            if (f <= 0f) return@drawBehind
-            // A glow of 20 dp: four widening rounded rects, fading out.
-            val glow = 20.dp.toPx()
-            for (i in 1..4) {
-                val g = glow * i / 4f
-                drawRoundRect(
-                    Color.White.copy(alpha = 0.06f * f * (5 - i) / 4f),
-                    topLeft = Offset(-g, -g), size = Size(size.width + 2 * g, size.height + 2 * g),
-                    cornerRadius = CornerRadius(corner.toPx() + g),
-                )
-            }
-        }
-        .border(TvFocusBorder, TvOnSurface.copy(alpha = f), shape)
-}
+internal fun Modifier.tvLift(
+    interactionSource: MutableInteractionSource,
+    shape: Shape,
+    focusedScale: Float = 1.08f,
+    elevation: Dp = 14.dp,
+): Modifier = this
+    .tvTrackFocus(interactionSource)
+    .tvLiftVisual(interactionSource, shape, focusedScale, elevation)
 
-/** A focusable card: [tvFocusLook] on the element that takes the focus. [onFocus] hears the focus too. */
-@Composable
-internal fun Modifier.tvCard(
-    shape: RoundedCornerShape,
-    corner: Dp,
-    focusedScale: Float = 1.06f,
-    onFocus: (Boolean) -> Unit = {},
+/** Click (and optional long-press) with no ripple; single focus node on TV. */
+@OptIn(ExperimentalFoundationApi::class)
+internal fun Modifier.tvClick(
+    interactionSource: MutableInteractionSource,
+    enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
+): Modifier = combinedClickable(
+    interactionSource = interactionSource,
+    indication = null,
+    enabled = enabled,
+    onLongClick = onLongClick,
+    onClick = onClick,
+)
+
+/** Fills the layer behind the content with [resting], or the white platter while focused. */
+@Composable
+internal fun Modifier.tvPlatter(
+    interactionSource: MutableInteractionSource,
+    resting: Color,
+    focused: Color = TvGlass.Platter,
 ): Modifier {
-    var focused by remember { mutableStateOf(false) }
-    return this
-        .tvFocusLook(focused, shape, corner, focusedScale)
-        .clip(shape)
-        .onFocusChanged { focused = it.isFocused || it.hasFocus; onFocus(focused) }
-        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val color = animateColorAsState(
+        targetValue = if (isFocused) focused else resting,
+        animationSpec = tween(140),
+        label = "tvPlatter",
+    )
+    return drawBehind { drawRect(color.value) }
 }
 
-/** A focusable round or pill control with a light fill when focused. */
+/** Puts focus here once when first entering composition. */
+@Composable
+internal fun Modifier.tvInitialFocus(enabled: Boolean = true): Modifier {
+    if (!enabled) return this
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(requester) { delay(50); runCatching { requester.requestFocus() } }
+    return focusRequester(requester)
+}
+
+/** Borderless tvOS focus lift kept for TvNowPlaying Up Next cards. */
+@Composable
+internal fun Modifier.tvFocusLook(
+    focused: Boolean,
+    shape: RoundedCornerShape,
+    @Suppress("UNUSED_PARAMETER") corner: Dp,
+    focusedScale: Float = 1.07f,
+): Modifier {
+    val scale = animateFloatAsState(if (focused) focusedScale else 1f, LiftSpring, label = "cardFocus")
+    val shadow = animateDpAsState(if (focused) 14.dp else 0.dp, LiftDpSpring, label = "cardShadow")
+    return this
+        .zIndex(if (focused) 1f else 0f)
+        .graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+            shadowElevation = shadow.value.toPx()
+            this.shape = shape
+            clip = true
+            ambientShadowColor = Color.Black
+            spotShadowColor = Color.Black
+        }
+}
+
 @Composable
 internal fun Modifier.tvPill(
     shape: RoundedCornerShape = RoundedCornerShape(50),
     base: Color = Color.Transparent,
-    focusedFill: Color = Color(0x33FFFFFF),
-    focusedScale: Float = 1.1f,
+    focusedFill: Color = TvGlass.Platter,
+    focusedScale: Float = 1.08f,
     onClick: () -> Unit,
 ): Modifier {
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) focusedScale else 1f, tween(150), label = "pillScale")
-    val fill by animateColorAsState(if (focused) focusedFill else base, tween(150), label = "pillFill")
+    val interaction = remember { MutableInteractionSource() }
     return this
-        .graphicsLayer { scaleX = scale; scaleY = scale }
-        .clip(shape)
-        .background(fill)
-        .onFocusChanged { focused = it.isFocused }
-        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+        .tvLift(interaction, shape, focusedScale = focusedScale, elevation = 10.dp)
+        .tvPlatter(interaction, resting = base, focused = focusedFill)
+        .tvClick(interaction, onClick = onClick)
 }
 
-private data class TabBounds(val left: Dp, val width: Dp, val height: Dp)
+// ─────────────────────────────────────────────────────────────────────────────
+// Chrome: Floating Tab Bar Scroll Coordination (TvKit.kt)
+// ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * The floating pill of tabs at the top. As JetStream's DashboardTopBar, one pill slides under the
- * tabs: bright under the focused tab while the remote is on the bar, dim under the open tab
- * otherwise (DashboardTopBarItemIndicator).
- */
+@Stable
+internal class TvChrome {
+    var contentScrolled by mutableStateOf(false)
+    var scrollToTopRequests by mutableIntStateOf(0)
+    var epoch by mutableIntStateOf(0)
+    var lastFocused: FocusRequester? = null
+}
+
+internal val LocalTvChrome = staticCompositionLocalOf { TvChrome() }
+
 @Composable
-internal fun TvTopBar(selected: TvTab, labels: Map<TvTab, String>, onSelect: (TvTab) -> Unit, modifier: Modifier = Modifier) {
-    var barFocused by remember { mutableStateOf(false) }
-    var focusedTab by remember { mutableStateOf<TvTab?>(null) }
-    val bounds = remember { mutableStateMapOf<TvTab, TabBounds>() }
+internal fun TvChromeScrollEffect(state: LazyListState) {
+    val chrome = LocalTvChrome.current
+    val scrolled by remember(state) {
+        derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 32 }
+    }
+    LaunchedEffect(scrolled, chrome.epoch) { chrome.contentScrolled = scrolled }
+    val seen = remember { chrome.scrollToTopRequests }
+    val requests = chrome.scrollToTopRequests
+    LaunchedEffect(requests) { if (requests != seen) state.animateScrollToItem(0) }
+}
+
+@Composable
+internal fun TvChromeScrollEffect(state: LazyGridState) {
+    val chrome = LocalTvChrome.current
+    val scrolled by remember(state) {
+        derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 32 }
+    }
+    LaunchedEffect(scrolled, chrome.epoch) { chrome.contentScrolled = scrolled }
+    val seen = remember { chrome.scrollToTopRequests }
+    val requests = chrome.scrollToTopRequests
+    LaunchedEffect(requests) { if (requests != seen) state.animateScrollToItem(0) }
+}
+
+@Composable
+internal fun TvChromePinned() {
+    val chrome = LocalTvChrome.current
+    LaunchedEffect(chrome.epoch) { chrome.contentScrolled = false }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BitChord Scrolling Primitives (TvRow, TvFeedScrollSpec, TvComfortScrollSpec)
+// ─────────────────────────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalFoundationApi::class)
+private object TvRowNoScrollSpec : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private class TvFeedScrollSpec(private val anchor: Float) : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+        offset - anchor
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private class TvComfortScrollSpec(private val top: Float, private val bottom: Float) : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val end = containerSize - bottom
+        return when {
+            offset < top -> offset - top
+            offset + size > end -> (offset + size - end).coerceAtMost(offset - top)
+            else -> 0f
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun ProvideTvComfortScrolling(top: Dp, bottom: Dp, content: @Composable () -> Unit) {
     val density = LocalDensity.current
-    // On Now Playing the bar fades away until the remote reaches it.
-    val alpha by animateFloatAsState(if (selected == TvTab.NowPlaying && !barFocused) 0f else 1f, tween(500), label = "barAlpha")
+    val spec = remember(density, top, bottom) {
+        with(density) { TvComfortScrollSpec(top.toPx(), bottom.toPx()) }
+    }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides spec, content = content)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun ProvideTvFeedScrolling(anchor: Dp, content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    val spec = remember(density, anchor) { TvFeedScrollSpec(with(density) { anchor.toPx() }) }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides spec, content = content)
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
+@Composable
+internal fun <T> TvRow(
+    items: List<T>,
+    key: (T) -> Any,
+    modifier: Modifier = Modifier,
+    leading: Dp = TvDimensions.SafeMarginHorizontal,
+    trailing: Dp = TvDimensions.SafeMarginHorizontal,
+    spacing: Dp = TvDimensions.CardSpacing,
+    top: Dp = 11.dp,
+    bottom: Dp = 14.dp,
+    contentType: (T) -> Any? = { null },
+    itemContent: @Composable (index: Int, item: T) -> Unit,
+) {
+    val state = rememberLazyListState()
+    var first by remember { mutableIntStateOf(state.firstVisibleItemIndex) }
+    var focused by remember { mutableIntStateOf(-1) }
+    val entry = remember { FocusRequester() }
+    val density = LocalDensity.current
+
+    LaunchedEffect(focused) {
+        if (focused < 0) return@LaunchedEffect
+        val info = state.layoutInfo
+        val itemSize = info.visibleItemsInfo.firstOrNull()?.size ?: return@LaunchedEffect
+        val lead = with(density) { leading.toPx() }
+        val trail = with(density) { trailing.toPx() }
+        val gap = with(density) { spacing.toPx() }
+        val slots = ((info.viewportSize.width - lead - trail + gap) / (itemSize + gap)).toInt().coerceAtLeast(1)
+        val next = when {
+            focused < first -> focused
+            focused > first + slots - 1 -> focused - slots + 1
+            else -> first
+        }
+        if (next != first || state.firstVisibleItemIndex != next || state.firstVisibleItemScrollOffset != 0) {
+            first = next
+            state.animateScrollToItem(next)
+        }
+    }
+
+    CompositionLocalProvider(LocalBringIntoViewSpec provides TvRowNoScrollSpec) {
+        LazyRow(
+            state = state,
+            contentPadding = PaddingValues(start = leading, end = trailing, top = top, bottom = bottom),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+            modifier = modifier
+                .fillMaxWidth()
+                .focusProperties { enter = { entry } }
+                .focusGroup(),
+        ) {
+            itemsIndexed(
+                items = items,
+                key = { index, item -> "${key(item)}#$index" },
+                contentType = { _, item -> contentType(item) },
+            ) { index, item ->
+                Box(
+                    modifier = Modifier
+                        .then(if (index == first) Modifier.focusRequester(entry) else Modifier)
+                        .onFocusChanged { if (it.hasFocus) focused = index },
+                ) {
+                    itemContent(index, item)
+                }
+            }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Animated 3-Bar Equalizer (TvMiniEqualizer.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+internal fun TvMiniEqualizer(
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+    barColor: Color = Color.White,
+    maxHeight: Dp = 10.dp,
+    barWidth: Dp = 2.dp,
+    barSpacing: Dp = 2.dp,
+) {
+    val transition = rememberInfiniteTransition(label = "miniEqTransition")
+    val bar1 by transition.animateFloat(
+        initialValue = 0.35f, targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse), label = "bar1",
+    )
+    val bar2 by transition.animateFloat(
+        initialValue = 0.85f, targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(tween(350, easing = LinearEasing), RepeatMode.Reverse), label = "bar2",
+    )
+    val bar3 by transition.animateFloat(
+        initialValue = 0.40f, targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(480, easing = LinearEasing), RepeatMode.Reverse), label = "bar3",
+    )
+    val heights = if (isPlaying) listOf(bar1, bar2, bar3) else listOf(0.40f, 0.70f, 0.40f)
+    Row(
+        modifier = modifier.height(maxHeight),
+        horizontalArrangement = Arrangement.spacedBy(barSpacing),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        heights.forEach { fraction ->
+            Box(
+                modifier = Modifier
+                    .width(barWidth)
+                    .height(maxHeight * fraction)
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(barColor),
+            )
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Artwork, Dominant Color, Cards & Lockups (TvComponents.kt & TvKit.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+internal fun rememberDominantCardColor(
+    artworkUrl: String?,
+    seed: String = "",
+    defaultColor: Color = Color(0xFF2C2D31),
+): Color {
+    val palette = rememberArtworkColors(artworkUrl?.takeIf { it.isNotBlank() })
+    return remember(artworkUrl, seed, palette) {
+        val raw = when {
+            !artworkUrl.isNullOrBlank() -> palette.colors.firstOrNull() ?: defaultColor
+            seed.isNotBlank() -> tvSeedColors(seed).first
+            else -> return@remember defaultColor
+        }
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(raw.toArgb(), hsv)
+        hsv[1] = (hsv[1] * 1.3f).coerceIn(0.30f, 0.80f)
+        hsv[2] = 0.38f
+        Color(android.graphics.Color.HSVToColor(hsv))
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+internal fun TvArtwork(
+    url: String?,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(10.dp),
+    glyph: ImageVector = Icons.Rounded.MusicNote,
+    seed: String = "",
+) {
+    val blank = url.isNullOrBlank()
     Box(
-        modifier.fillMaxWidth().onFocusChanged { barFocused = it.hasFocus }.graphicsLayer { this.alpha = alpha }.padding(vertical = 14.dp),
+        modifier = modifier
+            .clip(shape)
+            .background(if (blank && seed.isNotEmpty()) tvSeedBrush(seed) else SolidColor(TvGlass.Placeholder)),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier.clip(RoundedCornerShape(50)).background(Color(0xE61C1C1E))
-                .background(Brush.verticalGradient(0f to Color(0x14FFFFFF), 0.5f to Color.Transparent))
-                .padding(horizontal = 6.dp, vertical = 5.dp),
+        Icon(
+            imageVector = glyph,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = if (blank && seed.isNotEmpty()) 0.34f else 0.22f),
+            modifier = Modifier.fillMaxSize(0.34f),
+        )
+        if (!blank) {
+            GlideImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+/** Compatibility alias used by TvNowPlaying & TvShow. */
+@Composable
+internal fun TvCover(
+    url: String,
+    modifier: Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(10.dp),
+    seed: String = "",
+) {
+    TvArtwork(url = url, modifier = modifier, shape = shape, seed = seed)
+}
+
+/**
+ * BitChord's Apple Music "Top Picks" card: artwork over a dominant-colour footer,
+ * centred title & subtitle, and an optional caption above the card.
+ */
+@Composable
+internal fun TvCard(
+    title: String,
+    subtitle: String?,
+    artworkUrl: String?,
+    modifier: Modifier = Modifier,
+    cardWidth: Dp = 163.dp,
+    categoryLabel: String? = null,
+    aspectRatio: Float = 1.0f,
+    isCircle: Boolean = false,
+    isPlaying: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    if (isCircle) {
+        TvLockup(
+            title = title,
+            subtitle = subtitle,
+            artworkUrl = artworkUrl,
+            onClick = onClick,
+            onLongClick = onLongClick,
+            width = cardWidth,
+            circle = true,
+            modifier = modifier,
+        )
+        return
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val footer = animateColorAsState(
+        targetValue = rememberDominantCardColor(artworkUrl, seed = title),
+        animationSpec = tween(300),
+        label = "cardFooter",
+    )
+
+    Column(modifier = modifier.width(cardWidth)) {
+        if (!categoryLabel.isNullOrBlank()) {
+            Text(
+                text = categoryLabel,
+                style = TvType.Caption,
+                color = if (focused) TvGlass.TextPrimary else TvGlass.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvLift(interaction, RoundedCornerShape(11.dp), focusedScale = 1.07f, elevation = 18.dp)
+                .tvClick(interaction, onLongClick = onLongClick, onClick = onClick)
+                .drawBehind { drawRect(footer.value) },
         ) {
-            val target = (if (barFocused) focusedTab else null) ?: selected
-            bounds[target]?.let { b ->
-                val left by animateDpAsState(b.left, label = "tabLeft")
-                val width by animateDpAsState(b.width, label = "tabWidth")
-                val pill by animateColorAsState(if (barFocused) TvOnSurface else Color(0x40FFFFFF), label = "tabPill")
-                Box(Modifier.offset(x = left).width(width).height(b.height).background(pill, RoundedCornerShape(50)))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                TvTab.entries.forEach { tab ->
-                    val onPill = tab == target
-                    val fg by animateColorAsState(
-                        when {
-                            onPill && barFocused -> TvInverseOnSurface
-                            onPill || tab == selected -> Color.White
-                            else -> Color(0xFF9A9A9A)
-                        }, tween(180), label = "tabFg")
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(aspectRatio),
+            ) {
+                TvArtwork(url = artworkUrl, shape = RectangleShape, seed = title, modifier = Modifier.fillMaxSize())
+                if (isPlaying) {
                     Box(
-                        Modifier
-                            .onGloballyPositioned { c ->
-                                with(density) { bounds[tab] = TabBounds(c.positionInParent().x.toDp(), c.size.width.toDp(), c.size.height.toDp()) }
-                            }
-                            .onFocusChanged { if (it.isFocused) focusedTab = tab else if (focusedTab == tab) focusedTab = null }
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(tab) }
-                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .size(21.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(labels[tab].orEmpty(), fontSize = 15.sp, color = fg,
-                            fontWeight = if (tab == selected || onPill) FontWeight.SemiBold else FontWeight.Medium)
+                        TvMiniEqualizer(isPlaying = true, barColor = Color.White, maxHeight = 9.dp)
                     }
                 }
             }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (subtitle.isNullOrBlank()) 42.dp else 51.dp)
+                    .padding(horizontal = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = title,
+                    style = TvType.CardTitle.copy(fontWeight = FontWeight.W600),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = TvType.Caption,
+                        color = Color.White.copy(alpha = 0.74f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
         }
     }
 }
 
 /**
- * A square cover with its title and subtitle under it, for shelves and grids: Jetcaster's
- * PodcastCard in tv-material's StandardCardContainer. The card and its title take the focus as
- * one; the cover scales and gets the border, the title brightens.
+ * BitChord's tvOS lockup: artwork lifts on focus while its caption below brightens
+ * and steps down out of the way of the grown artwork.
  */
 @Composable
-internal fun TvAlbumCard(title: String, subtitle: String, coverUrl: String, size: Dp, round: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val corner = if (round) size / 2 else 12.dp
-    val shape = RoundedCornerShape(corner)
-    var focused by remember { mutableStateOf(false) }
+internal fun TvLockup(
+    title: String,
+    subtitle: String?,
+    artworkUrl: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = 131.dp,
+    circle: Boolean = false,
+    aspectRatio: Float = 1f,
+    onLongClick: (() -> Unit)? = null,
+    overlay: (@Composable BoxScope.() -> Unit)? = null,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = if (circle) CircleShape else RoundedCornerShape(10.dp)
+    val captionDrop = animateDpAsState(if (focused) 7.dp else 0.dp, LiftDpSpring, label = "captionDrop")
+
     Column(
-        modifier.width(size).onFocusChanged { focused = it.hasFocus }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
-        horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start,
+        modifier = modifier
+            .then(if (width != Dp.Unspecified) Modifier.width(width) else Modifier.fillMaxWidth())
+            .tvTrackFocus(interaction)
+            .tvClick(interaction, onLongClick = onLongClick, onClick = onClick),
+        horizontalAlignment = if (circle) Alignment.CenterHorizontally else Alignment.Start,
     ) {
-        TvCover(coverUrl, Modifier.fillMaxWidth().aspectRatio(1f).tvFocusLook(focused, shape, corner), shape, seed = title)
-        Column(Modifier.padding(start = 2.dp, end = 2.dp, top = 12.dp), horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start) {
-            Text(title, style = TvType.titleSmall, fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (focused) Color.White else TvTitle.copy(alpha = 0.82f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotBlank()) {
-                Text(subtitle, style = TvType.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(aspectRatio)
+                .tvLiftVisual(interaction, shape),
+        ) {
+            TvArtwork(
+                url = artworkUrl,
+                shape = shape,
+                seed = title,
+                modifier = Modifier.fillMaxSize(),
+            )
+            overlay?.invoke(this)
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { translationY = captionDrop.value.toPx() }
+                .padding(top = 8.dp),
+            horizontalAlignment = if (circle) Alignment.CenterHorizontally else Alignment.Start,
+        ) {
+            Text(
+                text = title,
+                style = TvType.CardTitle,
+                color = if (focused) TvGlass.TextPrimary else TvGlass.TextPrimary.copy(alpha = 0.86f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = if (circle) TextAlign.Center else TextAlign.Start,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = TvType.Caption,
+                    color = TvGlass.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = if (circle) TextAlign.Center else TextAlign.Start,
+                )
             }
         }
     }
 }
 
-/** A big square card whose title sits on a dark scrim over the cover (the lead shelf of Home). */
 @Composable
-internal fun TvGradientCard(title: String, subtitle: String, coverUrl: String, width: Dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
-    Box(modifier.width(width).aspectRatio(1f).tvCard(shape, 16.dp, focusedScale = 1.05f, onClick = onClick)) {
-        TvCover(coverUrl, Modifier.fillMaxSize(), shape, seed = title)
-        // A dark scrim, not the cover's own colour: a palette read for every card is too much for a weak TV.
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to Color(0xEB101012))))
-        Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
-            Text(title, style = TvType.titleLarge.copy(shadow = TvType.overImage), color = Color.White, fontWeight = FontWeight.Bold,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotBlank()) {
-                Text(subtitle, style = TvType.bodyMedium, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp))
+internal fun TvShelfTitle(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = TvDimensions.SafeMarginHorizontal),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = TvType.Headline,
+                color = TvGlass.TextPrimary.copy(alpha = 0.88f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = TvType.Caption,
+                    color = TvGlass.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+        }
+        trailing?.invoke(this)
+    }
+}
+
+@Composable
+internal fun <T> TvShelf(
+    title: String,
+    items: List<T>,
+    key: (T) -> Any,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    spacing: Dp = TvDimensions.CardSpacing,
+    contentType: (T) -> Any? = { null },
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    itemContent: @Composable (T) -> Unit,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        TvShelfTitle(title = title, subtitle = subtitle, trailing = trailing)
+        TvRow(
+            items = items,
+            key = key,
+            spacing = spacing,
+            contentType = contentType,
+        ) { _, item ->
+            itemContent(item)
         }
     }
 }
 
-/** A cover; without one, JetStream's radial gradient in colours picked by [seed] (a title). */
-@OptIn(ExperimentalGlideComposeApi::class)
+// ─────────────────────────────────────────────────────────────────────────────
+// Tabs, Segmented Controls, List Rows & Song Rows (TvKit.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
 @Composable
-internal fun TvCover(url: String, modifier: Modifier, shape: RoundedCornerShape = RoundedCornerShape(8.dp), seed: String = "") {
-    val placeholder = url.isBlank() && seed.isNotEmpty()
-    Box(modifier.clip(shape).background(if (placeholder) tvSeedBrush(seed) else SolidColor(Color(0xFF1C1C1E))), contentAlignment = Alignment.Center) {
-        if (url.isNotBlank()) GlideImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        else Icon(Icons.Default.MusicNote, null, tint = Color.White.copy(alpha = if (placeholder) 0.4f else 0.2f), modifier = Modifier.size(40.dp))
+internal fun TvTabPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    leading: (@Composable () -> Unit)? = null,
+) {
+    val focused by interactionSource.collectIsFocusedAsState()
+    Row(
+        modifier = modifier
+            .height(29.dp)
+            .tvLift(interactionSource, CircleShape, focusedScale = 1f, elevation = 0.dp)
+            .tvPlatter(interactionSource, resting = if (selected) TvGlass.FillSelected else Color.Transparent)
+            .tvClick(interactionSource, onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        leading?.invoke()
+        Text(
+            text = label,
+            style = TvType.Tab,
+            color = when {
+                focused -> TvGlass.OnPlatter
+                selected -> TvGlass.TextPrimary
+                else -> TvGlass.TextPrimary.copy(alpha = 0.66f)
+            },
+            maxLines = 1,
+        )
     }
 }
 
-/**
- * A Material icon in a focusable round button, as JetStream's VideoPlayerControlsIcon on
- * tv-material's ClickableSurface: a faint disc, light with a dark icon when focused.
- */
 @Composable
-internal fun TvIconButton(icon: ImageVector, label: String, size: Dp = 48.dp, tint: Color = Color.White, base: Color = Color(0x1FFFFFFF),
-                          modifier: Modifier = Modifier, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "iconFocus")
-    val focusedFill = if (base == Color.White) Color.White else TvOnSurface
-    val iconTint = when {
-        !focused -> tint
-        tint == TvAccent -> TvAccent
-        else -> TvInverseOnSurface
-    }
+internal fun TvTabIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+) {
+    val focused by interactionSource.collectIsFocusedAsState()
     Box(
-        modifier.size(size)
-            .graphicsLayer { val s = 1f + 0.1f * f; scaleX = s; scaleY = s }
-            .drawBehind {
-                if (f > 0f) drawCircle(Color.White.copy(alpha = 0.16f * f), radius = this.size.minDimension / 2 + 6.dp.toPx())
-            }
-            .clip(CircleShape)
-            .background(lerp(base, focusedFill, f))
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+        modifier = modifier
+            .size(29.dp)
+            .tvLift(interactionSource, CircleShape, focusedScale = 1f, elevation = 0.dp)
+            .tvPlatter(interactionSource, resting = if (selected) TvGlass.FillSelected else Color.Transparent)
+            .tvClick(interactionSource, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, tint = iconTint, modifier = Modifier.size(size * 0.55f))
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = when {
+                focused -> TvGlass.OnPlatter
+                selected -> TvGlass.TextPrimary
+                else -> TvGlass.TextPrimary.copy(alpha = 0.66f)
+            },
+            modifier = Modifier.size(15.dp),
+        )
     }
 }
 
-/** A card of Home's featured carousel. */
-internal data class TvHeroItem(val title: String, val subtitle: String, val kind: String, val imageUrl: String)
-
-/**
- * Home's featured banner, after JetStream's FeaturedMoviesCarousel: a wide card over a blurred,
- * veiled copy of the cover, the title large on the left, the cover sharp on the right and the
- * position dots at the bottom (CarouselIndicator). Focused it gets the light border; ← and → move
- * through the items, OK opens the one shown. Unfocused it moves on by itself.
- */
 @Composable
-internal fun TvHero(items: List<TvHeroItem>, modifier: Modifier = Modifier, onOpen: (Int) -> Unit) {
-    if (items.isEmpty()) return
-    var index by remember(items) { mutableIntStateOf(0) }
-    var focused by remember { mutableStateOf(false) }
-    LaunchedEffect(focused, index, items.size) {
-        if (!focused && items.size > 1) { delay(8_000); index = (index + 1) % items.size }
+internal fun TvSegmented(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(TvGlass.Bar)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEachIndexed { index, label ->
+            TvTabPill(
+                label = label,
+                selected = index == selectedIndex,
+                onClick = { onSelect(index) },
+            )
+        }
     }
-    val shape = RoundedCornerShape(14.dp)
-    val border by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "heroBorder")
-    Box(
-        modifier.fillMaxWidth().height(300.dp)
-            .border(TvFocusBorder, TvOnSurface.copy(alpha = border), shape)
-            .clip(shape)
-            .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
-                when {
-                    e.key == Key.DirectionLeft && index > 0 -> { index--; true }
-                    e.key == Key.DirectionRight && index < items.lastIndex -> { index++; true }
+}
+
+@Composable
+internal fun TvListRow(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    value: String? = null,
+    subtitle: String? = null,
+    leadingIcon: ImageVector? = null,
+    trailingIcon: ImageVector? = null,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+    resting: Color = Color.White.copy(alpha = 0.06f),
+    onFocused: (() -> Unit)? = null,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    if (onFocused != null) {
+        LaunchedEffect(focused) { if (focused) onFocused() }
+    }
+    val titleColor = when {
+        !enabled -> TvGlass.TextTertiary
+        focused && destructive -> TvGlass.Destructive
+        focused -> TvGlass.OnPlatter
+        destructive -> TvGlass.Destructive
+        else -> TvGlass.TextPrimary
+    }
+    val secondaryColor = if (focused) TvGlass.OnPlatterSecondary else TvGlass.TextSecondary
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .tvLift(interaction, RoundedCornerShape(11.dp), focusedScale = 1.03f, elevation = 11.dp)
+            .tvPlatter(interaction, resting = resting)
+            .tvClick(interaction, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = if (focused && !destructive) TvGlass.OnPlatter else titleColor,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = TvType.Body,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = TvType.Caption,
+                    color = secondaryColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!value.isNullOrBlank()) {
+            Text(
+                text = value,
+                style = TvType.Callout,
+                color = secondaryColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (trailingIcon != null) {
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = null,
+                tint = secondaryColor,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun TvListHeader(title: String, modifier: Modifier = Modifier) {
+    Text(
+        text = title,
+        style = TvType.Caption.copy(fontSize = 12.sp),
+        color = TvGlass.TextSecondary,
+        modifier = modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp),
+    )
+}
+
+@Composable
+internal fun TvSongRow(
+    song: SongsModel,
+    number: Int? = null,
+    isCurrent: Boolean = false,
+    isPlaying: Boolean = false,
+    showArtwork: Boolean = number == null,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val primary = if (focused) TvGlass.OnPlatter else TvGlass.TextPrimary
+    val secondary = if (focused) TvGlass.OnPlatterSecondary else TvGlass.TextSecondary
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(if (showArtwork) 48.dp else 42.dp)
+            .tvLift(interaction, RoundedCornerShape(10.dp), focusedScale = 1.025f, elevation = 10.dp)
+            .tvPlatter(interaction, resting = Color.Transparent)
+            .tvClick(interaction, onLongClick = onLongClick, onClick = onClick)
+            .padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        if (showArtwork) {
+            Box(modifier = Modifier.size(34.dp)) {
+                TvArtwork(
+                    url = song.coverUri,
+                    shape = RoundedCornerShape(5.dp),
+                    seed = song.title,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (isCurrent) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color.Black.copy(alpha = 0.50f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TvMiniEqualizer(isPlaying = isPlaying, barColor = Color.White, maxHeight = 9.dp)
+                    }
+                }
+            }
+        } else {
+            Box(modifier = Modifier.width(21.dp), contentAlignment = Alignment.CenterStart) {
+                if (isCurrent) {
+                    TvMiniEqualizer(
+                        isPlaying = isPlaying,
+                        barColor = if (focused) TvGlass.OnPlatter else TvGlass.AppleRed,
+                    )
+                } else if (number != null) {
+                    Text(text = number.toString(), style = TvType.Callout, color = secondary)
+                }
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = song.title,
+                style = TvType.Body.copy(fontSize = 13.sp),
+                color = if (isCurrent && !focused) TvGlass.AppleRed else primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (song.singer.isNotBlank()) {
+                Text(
+                    text = song.singer,
+                    style = TvType.Caption,
+                    color = secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (song.durationMs > 0) {
+            Text(text = formatMs(song.durationMs.toLong()), style = TvType.Caption, color = secondary)
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Status, Placeholders, Buttons, States & Text Field (TvComponents.kt & TvKit.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+internal fun TvActivityIndicator(
+    modifier: Modifier = Modifier,
+    size: Dp = 24.dp,
+    color: Color = Color.White,
+) {
+    val transition = rememberInfiniteTransition(label = "tvSpinner")
+    val step = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 8f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 840, easing = LinearEasing)),
+        label = "tvSpinnerStep",
+    )
+    Canvas(modifier = modifier.size(size)) {
+        val head = floor(step.value).toInt() % 8
+        val radius = this.size.minDimension / 2f
+        val stroke = radius * 0.2f
+        for (i in 0 until 8) {
+            val distance = (head - i + 8) % 8
+            rotate(degrees = i * 45f) {
+                drawLine(
+                    color = color.copy(alpha = 1f - distance * 0.1f),
+                    start = Offset(center.x, center.y - radius * 0.46f),
+                    end = Offset(center.x, center.y - radius * 0.94f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TvShelfPlaceholder(
+    modifier: Modifier = Modifier,
+    count: Int = 6,
+    width: Dp = 128.dp,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = TvDimensions.SafeMarginHorizontal)
+                .size(width = 144.dp, height = 14.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(Color.White.copy(alpha = 0.06f)),
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.padding(horizontal = TvDimensions.SafeMarginHorizontal),
+            horizontalArrangement = Arrangement.spacedBy(TvDimensions.CardSpacing),
+        ) {
+            repeat(count) {
+                Box(
+                    modifier = Modifier
+                        .width(width)
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = 0.06f)),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TvShelvesLoading(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(top = TvDimensions.ContentTop + 6.dp),
+        verticalArrangement = Arrangement.spacedBy(TvDimensions.ShelfSpacing),
+    ) {
+        TvShelfPlaceholder(width = 160.dp, count = 5)
+        TvShelfPlaceholder()
+    }
+}
+
+@Composable
+internal fun TvButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    isPrimary: Boolean = false,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val content = when {
+        !enabled -> TvGlass.TextTertiary
+        destructive -> TvGlass.Destructive
+        focused -> TvGlass.OnPlatter
+        else -> TvGlass.TextPrimary
+    }
+    Row(
+        modifier = modifier
+            .heightIn(min = 37.dp)
+            .tvLift(interaction, RoundedCornerShape(10.dp), focusedScale = 1.06f, elevation = 11.dp)
+            .tvPlatter(
+                interaction,
+                resting = when {
+                    !enabled -> Color.White.copy(alpha = 0.05f)
+                    isPrimary -> TvGlass.FillStrong
+                    else -> TvGlass.Fill
+                },
+            )
+            .tvClick(interaction, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 21.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (icon != null) {
+            Icon(imageVector = icon, contentDescription = null, tint = content, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(7.dp))
+        }
+        Text(text = text, style = TvType.Body.copy(fontWeight = FontWeight.W600), color = content, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun TvErrorState(
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(26.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(text = "Couldn't Load", style = TvType.Title.copy(fontSize = 19.sp), color = TvGlass.TextPrimary)
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = message,
+            style = TvType.Callout,
+            color = TvGlass.TextSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 416.dp),
+        )
+        Spacer(modifier = Modifier.height(19.dp))
+        TvButton(text = stringResource(R.string.retry_button), onClick = onRetry, modifier = Modifier.tvInitialFocus())
+    }
+}
+
+@Composable
+internal fun TvEmptyState(
+    title: String,
+    message: String,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(26.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = title,
+            style = TvType.Title.copy(fontSize = 19.sp),
+            color = TvGlass.TextPrimary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = message,
+            style = TvType.Callout,
+            color = TvGlass.TextSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 416.dp),
+        )
+        if (action != null) {
+            Spacer(modifier = Modifier.height(19.dp))
+            action()
+        }
+    }
+}
+
+@Composable
+internal fun TvTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    imeAction: ImeAction = ImeAction.Done,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.Sentences,
+    onImeAction: () -> Unit = {},
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val textColor = if (focused) TvGlass.OnPlatter else TvGlass.TextPrimary
+    val focusManager = LocalFocusManager.current
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        interactionSource = interaction,
+        textStyle = TvType.Body.copy(fontSize = 14.sp, color = textColor),
+        cursorBrush = SolidColor(textColor),
+        keyboardOptions = KeyboardOptions(
+            capitalization = capitalization,
+            autoCorrectEnabled = false,
+            imeAction = imeAction,
+        ),
+        keyboardActions = KeyboardActions(onAny = { onImeAction() }),
+        modifier = modifier
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        focusManager.moveFocus(FocusDirection.Up); true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        focusManager.moveFocus(FocusDirection.Down); true
+                    }
                     else -> false
                 }
             }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpen(index) },
-    ) {
-        Crossfade(index.coerceIn(0, items.lastIndex), animationSpec = tween(1000), label = "hero") { i -> TvHeroSlide(items[i]) }
-        if (items.size > 1) {
+            .fillMaxWidth()
+            .height(43.dp)
+            .tvLift(interaction, RoundedCornerShape(10.dp), focusedScale = 1.03f, elevation = 11.dp)
+            .tvPlatter(interaction, resting = TvGlass.Fill),
+        decorationBox = { inner ->
             Row(
-                Modifier.align(Alignment.BottomEnd).padding(24.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.1f)).padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items.indices.forEach { i ->
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (i == index) TvOnSurface else TvOnSurface.copy(alpha = 0.3f)))
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = if (focused) TvGlass.OnPlatterSecondary else TvGlass.TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = TvType.Body.copy(fontSize = 14.sp),
+                            color = if (focused) TvGlass.OnPlatterSecondary else TvGlass.TextTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
                 }
             }
+        },
+    )
+}
+
+/**
+ * In-window tvOS alert matching BitChord's TvDialog visuals (`Color(0xF2111113)` dim,
+ * centered floating column, Back to dismiss) without creating a touch-mode Dialog window.
+ */
+@Composable
+internal fun TvOverlayDialog(
+    onDismissRequest: () -> Unit,
+    title: String,
+    modifier: Modifier = Modifier,
+    message: String? = null,
+    width: Dp = 448.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    BackHandler(onBack = onDismissRequest)
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val progress by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(220),
+        label = "tvDialogIn",
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(20f)
+            .graphicsLayer { alpha = progress }
+            .background(Color(0xF2111113))
+            .pointerInput(Unit) { detectTapGestures { onDismissRequest() } },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = modifier
+                .width(width)
+                .graphicsLayer {
+                    val s = 0.96f + 0.04f * progress
+                    scaleX = s
+                    scaleY = s
+                }
+                .pointerInput(Unit) { detectTapGestures { } }
+                .padding(vertical = 26.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = title,
+                style = TvType.Title,
+                color = TvGlass.TextPrimary,
+                textAlign = TextAlign.Center,
+            )
+            if (!message.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = message,
+                    style = TvType.Callout,
+                    color = TvGlass.TextSecondary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(modifier = Modifier.height(21.dp))
+            content()
         }
     }
 }
 
-@OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-private fun TvHeroSlide(item: TvHeroItem) {
-    val tint = rememberTvTint(item.imageUrl, item.title)
-    Box(Modifier.fillMaxSize().background(lerp(tint, Color.Black, 0.45f))) {
-        if (item.imageUrl.isNotBlank()) {
-            GlideImage(model = item.imageUrl, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().alpha(0.6f).then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(40.dp) else Modifier))
+internal fun TvDialogButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+    initialFocus: Boolean = false,
+) {
+    TvButton(
+        text = text,
+        onClick = onClick,
+        destructive = destructive,
+        enabled = enabled,
+        modifier = modifier
+            .fillMaxWidth()
+            .tvInitialFocus(initialFocus),
+    )
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// App Mark & Floating tvOS Top Bar (BitChord TvApp.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+internal fun TvAppMark(modifier: Modifier = Modifier, size: Dp = 96.dp) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.225f))
+            .background(
+                Brush.linearGradient(listOf(Color(0xFFFF5468), Color(0xFFE3173A))),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.msp_ic_notification),
+            contentDescription = stringResource(R.string.brand_name),
+            tint = Color.White,
+            modifier = Modifier.size(size * 0.56f),
+        )
+    }
+}
+
+@Composable
+private fun TvAvatarButton(
+    imageUrl: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .size(32.dp)
+            .tvLift(interaction, CircleShape, focusedScale = 1.15f, elevation = 8.dp)
+            .tvClick(interaction, onClick = onClick)
+            .background(TvGlass.Fill),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (imageUrl.isNullOrBlank()) {
+            Icon(
+                imageVector = Icons.Rounded.Person,
+                contentDescription = "Account",
+                tint = TvGlass.TextSecondary,
+                modifier = Modifier.size(18.dp),
+            )
         } else {
-            val (a, b) = tvSeedColors(item.title)
-            Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(b, a))))
-        }
-        // JetStream's veils: dark from the left where the words are, and towards the bottom.
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.85f), 0.55f to Color.Black.copy(alpha = 0.3f), 1f to Color.Transparent)))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f)))))
-        val coverShape = RoundedCornerShape(10.dp)
-        TvCover(item.imageUrl, Modifier.align(Alignment.CenterEnd).padding(end = 56.dp).size(212.dp).shadow(24.dp, coverShape), coverShape, seed = item.title)
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(0.58f).padding(start = 36.dp, bottom = 32.dp, end = 16.dp)) {
-            if (item.kind.isNotBlank()) {
-                Text(item.kind.uppercase(), color = TvAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
-            }
-            Text(item.title, style = TvType.displayMedium.copy(shadow = TvType.overImage), color = Color.White, maxLines = 2,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-            if (item.subtitle.isNotBlank()) {
-                Text(item.subtitle, style = TvType.titleMedium.copy(shadow = TvType.overImage), color = Color.White.copy(alpha = 0.65f),
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
-            }
+            TvArtwork(url = imageUrl, shape = CircleShape, modifier = Modifier.fillMaxSize())
         }
     }
 }
 
-/** A shimmering placeholder while a page loads: Home's banner or a big shelf first, then the standard ones. */
+/**
+ * BitChord's Apple Music tvOS floating tab bar: mark at start, translucent capsule
+ * centred at top holding Home, Explore, Library, Extensions, Now Playing, Search & Settings,
+ * and account avatar at end.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun TvShelfSkeleton(rows: Int = 3, hero: Boolean = false) {
-    val t = rememberInfiniteTransition(label = "sk")
-    val a by t.animateFloat(0.05f, 0.16f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "a")
-    val bar = Color.White.copy(alpha = a)
-    Column(Modifier.fillMaxSize().padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(TvSpace.section)) {
-        if (hero) Box(Modifier.padding(horizontal = TvSpace.start).fillMaxWidth().height(300.dp).clip(RoundedCornerShape(14.dp)).background(bar))
-        else SkeletonRow(bar, 196.dp, 5)
-        repeat(rows) { SkeletonRow(bar, 156.dp, 7) }
+internal fun TvTopBar(
+    selected: TvTab,
+    labels: Map<TvTab, String>,
+    onSelect: (TvTab) -> Unit,
+    modifier: Modifier = Modifier,
+    tabFocus: FocusRequester? = null,
+    contentFocus: FocusRequester? = null,
+    avatarUrl: String? = null,
+    autoSwitchTabs: Boolean = false,
+    onOpenAccount: (() -> Unit)? = null,
+) {
+    val downToContent = if (contentFocus != null) {
+        Modifier.focusProperties { down = contentFocus }
+    } else {
+        Modifier
     }
-}
 
-@Composable
-private fun SkeletonRow(bar: Color, cardSize: Dp, cards: Int) {
-    Column {
-        Box(Modifier.padding(start = TvSpace.start, bottom = 16.dp).width(200.dp).height(22.dp).clip(RoundedCornerShape(5.dp)).background(bar))
-        Row(Modifier.padding(start = TvSpace.start), horizontalArrangement = Arrangement.spacedBy(TvSpace.item)) {
-            repeat(cards) {
-                Column {
-                    Box(Modifier.size(cardSize).clip(RoundedCornerShape(12.dp)).background(bar))
-                    Box(Modifier.padding(top = 12.dp).width(cardSize * 0.7f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(bar))
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 18.dp, start = TvDimensions.SafeMarginHorizontal, end = TvDimensions.SafeMarginHorizontal),
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.msp_ic_notification),
+            contentDescription = stringResource(R.string.brand_name),
+            tint = TvGlass.TextPrimary,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .size(24.dp),
+        )
+
+        TvAvatarButton(
+            imageUrl = avatarUrl,
+            onClick = { (onOpenAccount ?: { onSelect(TvTab.Settings) }).invoke() },
+            modifier = Modifier.align(Alignment.CenterEnd).then(downToContent),
+        )
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .clip(CircleShape)
+                .background(TvGlass.Bar)
+                .padding(4.dp)
+                .then(if (tabFocus != null) Modifier.focusRestorer { tabFocus } else Modifier)
+                .focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(TvTab.Home, TvTab.Explore, TvTab.Library).forEach { tab ->
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                if (autoSwitchTabs) {
+                    LaunchedEffect(focused) {
+                        if (focused && selected != tab) {
+                            delay(140)
+                            onSelect(tab)
+                        }
+                    }
                 }
+                TvTabPill(
+                    label = labels[tab] ?: tab.name,
+                    selected = selected == tab,
+                    interactionSource = interaction,
+                    onClick = { onSelect(tab) },
+                    modifier = downToContent.then(
+                        if (tabFocus != null && selected == tab) Modifier.focusRequester(tabFocus) else Modifier,
+                    ),
+                )
             }
+            TvTabPill(
+                label = labels[TvTab.Extensions] ?: "Extensions",
+                selected = selected == TvTab.Extensions,
+                onClick = { onSelect(TvTab.Extensions) },
+                modifier = downToContent.then(
+                    if (tabFocus != null && selected == TvTab.Extensions) Modifier.focusRequester(tabFocus) else Modifier,
+                ),
+            )
+            TvTabPill(
+                label = labels[TvTab.NowPlaying] ?: "Now Playing",
+                selected = selected == TvTab.NowPlaying,
+                onClick = { onSelect(TvTab.NowPlaying) },
+                modifier = downToContent.then(
+                    if (tabFocus != null && selected == TvTab.NowPlaying) Modifier.focusRequester(tabFocus) else Modifier,
+                ),
+            )
+            TvTabIcon(
+                icon = Icons.Rounded.Search,
+                contentDescription = labels[TvTab.Search] ?: "Search",
+                selected = selected == TvTab.Search,
+                onClick = { onSelect(TvTab.Search) },
+                modifier = downToContent.then(
+                    if (tabFocus != null && selected == TvTab.Search) Modifier.focusRequester(tabFocus) else Modifier,
+                ),
+            )
+            TvTabIcon(
+                icon = Icons.Rounded.Settings,
+                contentDescription = labels[TvTab.Settings] ?: "Settings",
+                selected = selected == TvTab.Settings,
+                onClick = { onSelect(TvTab.Settings) },
+                modifier = downToContent.then(
+                    if (tabFocus != null && selected == TvTab.Settings) Modifier.focusRequester(tabFocus) else Modifier,
+                ),
+            )
         }
     }
 }

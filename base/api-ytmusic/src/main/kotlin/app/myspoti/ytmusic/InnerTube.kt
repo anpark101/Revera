@@ -52,7 +52,13 @@ class InnerTube(
     /** The next page of a list, by the token its previous page gave. */
     suspend fun browseMore(token: String): JsonObject = post("browse", body { put("continuation", token) }, mapOf("ctoken" to token, "continuation" to token, "type" to "next"))
 
-    suspend fun search(query: String): JsonObject = post("search", body { put("query", query) })
+    suspend fun search(query: String, params: String? = null): JsonObject = post(
+        "search",
+        body {
+            put("query", query)
+            if (!params.isNullOrBlank()) put("params", params)
+        },
+    )
 
     /** The watch-next list of a song: its own row first (title, artists, album, length). */
     suspend fun next(videoId: String): JsonObject = post("next", body { put("videoId", videoId); put("isAudioOnly", true) })

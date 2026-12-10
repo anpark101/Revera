@@ -25,7 +25,9 @@ object LookPref {
     private const val KEY_OFFERED = "look_offered"
 
     /** The chosen look, as Compose state: everything reading it redraws when it changes. */
-    var look by mutableStateOf(Look.of(prefs(com.music.spotui.di.Graph.app).getString(KEY, null)))
+    var look by mutableStateOf(
+        runCatching { Look.of(prefs(com.music.spotui.di.Graph.app).getString(KEY, null)) }.getOrDefault(Look.IMMERSIVE),
+    )
         private set
 
     fun set(c: Context, value: Look) {
@@ -46,7 +48,9 @@ object LookPref {
      * onboarding saved "offered" but the copy stayed false, and the popup came up as soon as the
      * onboarding ended, asking the look a second time.
      */
-    var offered by mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY_OFFERED, false))
+    var offered by mutableStateOf(
+        runCatching { prefs(com.music.spotui.di.Graph.app).getBoolean(KEY_OFFERED, false) }.getOrDefault(false),
+    )
         private set
     fun isOffered(c: Context): Boolean = prefs(c).getBoolean(KEY_OFFERED, false)
     fun setOffered(c: Context) {

@@ -1,14 +1,33 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
-// Parts adapted from Android's Jetcaster sample (https://github.com/android/compose-samples), Copyright 2024 The Android Open Source Project, Apache License 2.0.
-// Parts adapted from Android's JetStream sample (https://github.com/android/tv-samples), Copyright 2023 Google LLC, Apache License 2.0.
+/*
+ * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
+ * tv/src/main/java/com/music/bitchord/ui/tv/theme/TvTheme.kt and TvMotion.kt.
+ * Modified for Revera, 2026-11.
+ */
 package com.music.spotui.ui.tv
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
@@ -20,149 +39,442 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.ui.look.rememberArtworkColors
+import com.music.spotui.ui.theme.BitChordDisplayFont
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BitChord TV Motion Tokens (TvMotion.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
+internal object TvMotion {
+    val StandardEasing: Easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
+    val DecelerateEasing: Easing = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
+    val AccelerateEasing: Easing = CubicBezierEasing(0.55f, 0.0f, 0.85f, 0.35f)
+    val GentleEasing: Easing = CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f)
+
+    val FocusEnter = tween<Float>(durationMillis = 160, easing = DecelerateEasing)
+    val FocusExit = tween<Float>(durationMillis = 120, easing = StandardEasing)
+    val ScreenEnter = tween<Float>(durationMillis = 280, easing = DecelerateEasing)
+    val ScreenExit = tween<Float>(durationMillis = 180, easing = AccelerateEasing)
+    val SlideIn = tween<IntOffset>(durationMillis = 260, easing = DecelerateEasing)
+    val SlideOut = tween<IntOffset>(durationMillis = 180, easing = AccelerateEasing)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BitChord TV Color Palettes (TvTheme.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Immutable
+internal data class TvColorPalette(
+    val isDark: Boolean,
+    val accentRed: Color,
+    val accentPink: Color,
+    val background: Color,
+    val backgroundDeep: Color,
+    val surface: Color,
+    val surfaceVariant: Color,
+    val surfaceFocused: Color,
+    val surfaceSelected: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textMuted: Color,
+    val borderSubtle: Color,
+    val borderFocused: Color,
+    val borderFocusedWhite: Color,
+    val scrimDark: Color,
+    val glassOverlay: Color,
+    val glassOverlayFocused: Color,
+    val backgroundGradient: Brush,
+)
+
+internal val TvDarkPalette = TvColorPalette(
+    isDark = true,
+    accentRed = Color(0xFFFA2D48),
+    accentPink = Color(0xFFFF375F),
+    background = Color(0xFF141416),
+    backgroundDeep = Color(0xFF0C0C0E),
+    surface = Color(0xFF232326),
+    surfaceVariant = Color(0xFF2D2D32),
+    surfaceFocused = Color(0xFF3A3A40),
+    surfaceSelected = Color(0xFF2E1519),
+    textPrimary = Color(0xFFF5F5F7),
+    textSecondary = Color(0xFFA1A1A6),
+    textMuted = Color(0xFF636368),
+    borderSubtle = Color(0x28FFFFFF),
+    borderFocused = Color(0xFFFA2D48),
+    borderFocusedWhite = Color(0xFFFFFFFF),
+    scrimDark = Color(0xCC0A0A0C),
+    glassOverlay = Color(0x30FFFFFF),
+    glassOverlayFocused = Color(0x48FFFFFF),
+    backgroundGradient = Brush.verticalGradient(
+        colors = listOf(Color(0xFF1C1C20), Color(0xFF141416), Color(0xFF0E0E10)),
+    ),
+)
+
+internal val TvOledPalette = TvColorPalette(
+    isDark = true,
+    accentRed = Color(0xFFFA2D48),
+    accentPink = Color(0xFFFF375F),
+    background = Color(0xFF000000),
+    backgroundDeep = Color(0xFF000000),
+    surface = Color(0xFF121214),
+    surfaceVariant = Color(0xFF1C1C20),
+    surfaceFocused = Color(0xFF2C2C32),
+    surfaceSelected = Color(0xFF240C10),
+    textPrimary = Color(0xFFFFFFFF),
+    textSecondary = Color(0xFF98989F),
+    textMuted = Color(0xFF58585E),
+    borderSubtle = Color(0x1FFFFFFF),
+    borderFocused = Color(0xFFFA2D48),
+    borderFocusedWhite = Color(0xFFFFFFFF),
+    scrimDark = Color(0xE6000000),
+    glassOverlay = Color(0x24FFFFFF),
+    glassOverlayFocused = Color(0x3DFFFFFF),
+    backgroundGradient = Brush.verticalGradient(
+        colors = listOf(Color(0xFF050506), Color(0xFF000000), Color(0xFF000000)),
+    ),
+)
+
+internal val TvMidnightPalette = TvColorPalette(
+    isDark = true,
+    accentRed = Color(0xFFFF3B5C),
+    accentPink = Color(0xFF64D2FF),
+    background = Color(0xFF0B101B),
+    backgroundDeep = Color(0xFF070A12),
+    surface = Color(0xFF151E30),
+    surfaceVariant = Color(0xFF1E2A42),
+    surfaceFocused = Color(0xFF2A3958),
+    surfaceSelected = Color(0xFF281524),
+    textPrimary = Color(0xFFF2F6FF),
+    textSecondary = Color(0xFF9BA8C2),
+    textMuted = Color(0xFF5D6B86),
+    borderSubtle = Color(0x26A6C4FF),
+    borderFocused = Color(0xFFFF3B5C),
+    borderFocusedWhite = Color(0xFFFFFFFF),
+    scrimDark = Color(0xCC060911),
+    glassOverlay = Color(0x2EC4D8FF),
+    glassOverlayFocused = Color(0x47C4D8FF),
+    backgroundGradient = Brush.verticalGradient(
+        colors = listOf(Color(0xFF131D31), Color(0xFF0B101B), Color(0xFF070A12)),
+    ),
+)
+
+internal val LocalTvColors = staticCompositionLocalOf { TvDarkPalette }
+
+internal object TvColors {
+    val Background: Color
+        @Composable @ReadOnlyComposable get() = LocalTvColors.current.background
+    val Surface: Color
+        @Composable @ReadOnlyComposable get() = LocalTvColors.current.surface
+    val SurfaceVariant: Color
+        @Composable @ReadOnlyComposable get() = LocalTvColors.current.surfaceVariant
+    val TextPrimary: Color
+        @Composable @ReadOnlyComposable get() = LocalTvColors.current.textPrimary
+    val TextSecondary: Color
+        @Composable @ReadOnlyComposable get() = LocalTvColors.current.textSecondary
+    val TextMuted: Color
+        @Composable @ReadOnlyComposable get() = LocalTvColors.current.textMuted
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BitChord Dimensions & Glass Materials
+// ─────────────────────────────────────────────────────────────────────────────
+
+internal object TvDimensions {
+    val SafeMarginHorizontal = 38.dp
+    val SafeMarginVertical = 22.dp
+    val CardSpacing = 16.dp
+    val ShelfSpacing = 24.dp
+    val TopNavBarHeight = 51.dp
+    /** Where scrolling content starts so its first row clears the floating tab bar. */
+    val ContentTop = 69.dp
+}
 
 /**
- * The spacing of the TV screens, after Jetcaster TV's JetcasterAppDefaults: overscan margins (the
- * edges a TV may crop), the gaps between items and sections, and the card and thumbnail sizes.
+ * tvOS "materials" on a dark canvas. Everything is white at an alpha so the same
+ * values read correctly on every theme.
  */
-internal object TvSpace {
-    /** The default overscan margin, for shelves. */
-    val start = 48.dp
-    /** The margin of a detail page (a list, a podcast, the player). */
-    val detailStart = 80.dp
-    val tiny = 4.dp
-    val small = tiny * 2
-    val default = small * 2
-    val medium = default + tiny
-    val large = medium * 2
-    /** Between two shelves. */
-    val section = large
-    /** Between two cards of a shelf. */
-    val item = medium
-    /** Between the two columns of a detail page. */
-    val twoColumn = large + default
-    val cardLarge = 268.dp
-    val cardMedium = 196.dp
-    val cardSmall = 124.dp
-    /** The cover of a list or a podcast, and of the player. */
-    val thumbnail = 266.dp
-}
-
-/** Text styles in BitChord's 10-foot SF Pro Display ramp. */
-internal object TvType {
-    private val base = TextStyle(fontFamily = com.music.spotui.ui.theme.BitChordDisplayFont, color = TvTitle)
-    val displayMedium = base.copy(fontSize = 40.sp, lineHeight = 48.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.7).sp)
-    val headlineLarge = base.copy(fontSize = 31.sp, lineHeight = 38.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.5).sp)
-    val headlineSmall = base.copy(fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.3).sp)
-    val titleLarge = base.copy(fontSize = 22.sp, lineHeight = 27.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.3).sp)
-    val titleMedium = base.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.W600)
-    val titleSmall = base.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.W500)
-    val bodyLarge = base.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.W400)
-    val bodyMedium = base.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.W400)
-    val bodySmall = base.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.W400, color = TvSubtle)
-    val LargeTitle = base.copy(fontSize = 29.sp, lineHeight = 35.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.4).sp)
-    val Title = titleLarge
-    val Headline = titleMedium
-    val Body = bodyMedium
-    val Callout = base.copy(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.W400)
-    val Caption = base.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.W500, letterSpacing = 0.2.sp)
-    /** JetStream's shadow under a title laid over a picture. */
-    val overImage = Shadow(Color.Black.copy(alpha = 0.5f), Offset(2f, 4f), 2f)
-}
-
-/** BitChord's tvOS glass materials on a dark canvas (adapted from kushagrasinghx/BitChord TvTheme.kt, GPL-3.0-or-later). */
 internal object TvGlass {
-    val Fill = Color.White.copy(alpha = 0.12f)
+    val Fill = Color.White.copy(alpha = 0.10f)
     val FillStrong = Color.White.copy(alpha = 0.18f)
     val FillSelected = Color.White.copy(alpha = 0.28f)
-    val Hairline = Color.White.copy(alpha = 0.12f)
+    val Bar = Color.White.copy(alpha = 0.08f)
+    val Placeholder = Color(0xFF2E2F33)
+    val Hairline = Color.White.copy(alpha = 0.10f)
+
     val Platter = Color.White
     val OnPlatter = Color(0xFF0C0C0E)
+    val OnPlatterSecondary = Color(0xFF0C0C0E).copy(alpha = 0.60f)
+
     val TextPrimary = Color.White
     val TextSecondary = Color.White.copy(alpha = 0.60f)
     val Secondary = TextSecondary
     val TextTertiary = Color.White.copy(alpha = 0.38f)
+
+    val AppleRed = Color(0xFFFA2D48)
+    val Destructive = Color(0xFFFF453A)
 }
 
-/** The focus look of JetStream: a 3 dp border in the light surface colour. */
+internal val TvBg = Color(0xFF141416)
+internal val TvAccent = TvGlass.AppleRed
+internal val TvTitle = Color(0xFFF5F5F7)
+internal val TvSubtle = Color(0xFFA1A1A6)
 internal val TvFocusBorder = 3.dp
-/** JetStream's light surface: a focused tab, button or row turns this colour... */
-internal val TvOnSurface = Color(0xFFE5E1E6)
-/** ...with its text in this one. */
-internal val TvInverseOnSurface = Color(0xFF1B1B1F)
+internal val TvOnSurface = Color.White
+internal val TvInverseOnSurface = Color(0xFF0C0C0E)
+internal val TvBarHeight = TvDimensions.ContentTop
 
-/** JetStream's pairs of Material 300 colours, for the radial gradient behind a missing cover. */
-private val GradientPairs = listOf(
-    Color(0xFFF3A397) to Color(0xFFF8EE94), // Coral, Light yellow
-    Color(0xFFE57373) to Color(0xFF90A4AE), // Red, Blue grey
-    Color(0xFFF06292) to Color(0xFFE0E0E0), // Pink, Grey
-    Color(0xFFBA68C8) to Color(0xFFA1887F), // Purple, Brown
-    Color(0xFF9575CD) to Color(0xFFFF8A65), // Deep purple, Deep orange
-    Color(0xFF7986CB) to Color(0xFFFFB74D), // Indigo, Orange
-    Color(0xFF64B5F6) to Color(0xFFFFD54F), // Blue, Amber
-    Color(0xFF4FC3F7) to Color(0xFFFFF176), // Light blue, Yellow
-    Color(0xFF4DD0E1) to Color(0xFFDCE775), // Cyan, Lime
-    Color(0xFF4DB6AC) to Color(0xFFAED581), // Teal, Light green
-    Color(0xFF81C784) to Color(0xFFF3A397), // Green, Coral
+internal object TvSpace {
+    val start = TvDimensions.SafeMarginHorizontal
+    val detailStart = TvDimensions.SafeMarginHorizontal
+    val tiny = 4.dp
+    val small = 8.dp
+    val default = 16.dp
+    val medium = 20.dp
+    val large = 40.dp
+    val section = TvDimensions.ShelfSpacing
+    val item = TvDimensions.CardSpacing
+    val twoColumn = 32.dp
+    val cardLarge = 232.dp
+    val cardMedium = 163.dp
+    val cardSmall = 128.dp
+    val thumbnail = 232.dp
+}
+
+/** BitChord's 10-foot SF Pro Display type ramp (960 × 540 dp 1080p TV canvas). */
+internal object TvType {
+    val LargeTitle = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W700, fontSize = 29.sp, lineHeight = 34.sp, letterSpacing = (-0.3).sp, color = TvGlass.TextPrimary)
+    val Title = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W700, fontSize = 22.sp, lineHeight = 27.sp, letterSpacing = (-0.3).sp, color = TvGlass.TextPrimary)
+    val Headline = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 16.sp, lineHeight = 20.sp, color = TvGlass.TextPrimary)
+    val Body = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W500, fontSize = 14.sp, lineHeight = 18.sp, color = TvGlass.TextPrimary)
+    val Callout = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W400, fontSize = 13.sp, lineHeight = 18.sp, color = TvGlass.TextPrimary)
+    val CardTitle = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W500, fontSize = 12.sp, lineHeight = 15.sp, color = TvGlass.TextPrimary)
+    val Caption = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W400, fontSize = 11.sp, lineHeight = 14.sp, color = TvGlass.TextSecondary)
+    val Tab = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 13.sp, lineHeight = 17.sp, color = TvGlass.TextPrimary)
+
+    // Material/legacy aliases kept for TvNowPlaying & TvShow compatibility
+    val displayMedium = TextStyle(fontFamily = BitChordDisplayFont, fontSize = 37.sp, lineHeight = 44.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.7).sp, color = TvTitle)
+    val headlineLarge = TextStyle(fontFamily = BitChordDisplayFont, fontSize = 31.sp, lineHeight = 37.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.5).sp, color = TvTitle)
+    val headlineSmall = TextStyle(fontFamily = BitChordDisplayFont, fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.3).sp, color = TvTitle)
+    val titleLarge = Title
+    val titleMedium = Headline
+    val titleSmall = Body
+    val bodyLarge = Body
+    val bodyMedium = Callout
+    val bodySmall = Caption
+    val overImage = Shadow(Color.Black.copy(alpha = 0.5f), Offset(2f, 4f), 2f)
+}
+
+internal fun createTvTypography(palette: TvColorPalette): Typography = Typography(
+    displayLarge = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W800, fontSize = 37.sp, lineHeight = 44.sp, letterSpacing = (-0.7).sp, color = palette.textPrimary),
+    displayMedium = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W800, fontSize = 31.sp, lineHeight = 37.sp, letterSpacing = (-0.5).sp, color = palette.textPrimary),
+    displaySmall = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W700, fontSize = 24.sp, lineHeight = 31.sp, letterSpacing = (-0.3).sp, color = palette.textPrimary),
+    headlineLarge = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W700, fontSize = 20.sp, lineHeight = 27.sp, color = palette.textPrimary),
+    headlineMedium = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W700, fontSize = 17.sp, lineHeight = 24.sp, color = palette.textPrimary),
+    headlineSmall = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 15.sp, lineHeight = 20.sp, color = palette.textPrimary),
+    titleLarge = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 15.sp, lineHeight = 20.sp, color = palette.textPrimary),
+    titleMedium = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 14.sp, lineHeight = 19.sp, color = palette.textPrimary),
+    titleSmall = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W500, fontSize = 12.sp, lineHeight = 17.sp, color = palette.textSecondary),
+    bodyLarge = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W400, fontSize = 14.sp, lineHeight = 20.sp, color = palette.textPrimary),
+    bodyMedium = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W400, fontSize = 12.sp, lineHeight = 17.sp, color = palette.textSecondary),
+    bodySmall = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W400, fontSize = 11.sp, lineHeight = 14.sp, color = palette.textMuted),
+    labelLarge = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 13.sp, lineHeight = 17.sp, color = palette.textPrimary),
+    labelMedium = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 11.sp, lineHeight = 15.sp, color = palette.textSecondary),
+    labelSmall = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 11.sp, lineHeight = 14.sp, color = palette.textMuted),
 )
 
-/**
- * The two colours of a missing cover, the same for the same [seed] (JetStream picks them at random),
- * darkened for a black screen.
- */
+// ─────────────────────────────────────────────────────────────────────────────
+// TV Display Preferences (BitChord Appearance, Player Style, Interface Size)
+// ─────────────────────────────────────────────────────────────────────────────
+
+internal enum class TvAppearanceOption(val id: String, val label: String) {
+    DYNAMIC("dynamic", "Dynamic Artwork"),
+    MIDNIGHT("midnight", "Midnight"),
+    OLED("oled", "Pure Black (OLED)");
+
+    companion object {
+        fun fromId(id: String?): TvAppearanceOption =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DYNAMIC
+    }
+}
+
+internal enum class TvPlayerBackdropStyle(val id: String, val label: String) {
+    MESH("mesh", "Artwork Colours"),
+    OLED("oled", "Pure Black");
+
+    companion object {
+        fun fromId(id: String?): TvPlayerBackdropStyle =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MESH
+    }
+}
+
+internal data class TvDisplayState(
+    val appearance: TvAppearanceOption = TvAppearanceOption.DYNAMIC,
+    val playerBackdrop: TvPlayerBackdropStyle = TvPlayerBackdropStyle.MESH,
+    val uiScale: Float = 1.0f,
+)
+
+internal object TvDisplayPrefs {
+    private const val PREFS = "tv_display_prefs"
+    private const val KEY_THEME = "tv_theme"
+    private const val KEY_PLAYER_STYLE = "tv_player_style"
+    private const val KEY_UI_SCALE = "tv_ui_scale"
+    val SCALE_STEPS = listOf(0.8f, 0.9f, 1.0f, 1.1f, 1.2f, 1.3f)
+
+    fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun read(context: Context): TvDisplayState {
+        val p = prefs(context)
+        return TvDisplayState(
+            appearance = TvAppearanceOption.fromId(p.getString(KEY_THEME, TvAppearanceOption.DYNAMIC.id)),
+            playerBackdrop = TvPlayerBackdropStyle.fromId(p.getString(KEY_PLAYER_STYLE, TvPlayerBackdropStyle.MESH.id)),
+            uiScale = p.getFloat(KEY_UI_SCALE, 1.0f).coerceIn(0.8f, 1.3f),
+        )
+    }
+
+    fun setAppearance(context: Context, option: TvAppearanceOption) {
+        prefs(context).edit().putString(KEY_THEME, option.id).apply()
+    }
+
+    fun setPlayerBackdrop(context: Context, style: TvPlayerBackdropStyle) {
+        prefs(context).edit().putString(KEY_PLAYER_STYLE, style.id).apply()
+    }
+
+    fun setUiScale(context: Context, scale: Float) {
+        prefs(context).edit().putFloat(KEY_UI_SCALE, scale.coerceIn(0.8f, 1.3f)).apply()
+    }
+}
+
+@Composable
+internal fun rememberTvDisplayState(): TvDisplayState {
+    val context = LocalContext.current
+    var state by remember(context) { mutableStateOf(TvDisplayPrefs.read(context)) }
+    DisposableEffect(context) {
+        val p = TvDisplayPrefs.prefs(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            state = TvDisplayPrefs.read(context)
+        }
+        p.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { p.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return state
+}
+
+@Composable
+internal fun BitChordTvTheme(content: @Composable () -> Unit) {
+    val display = rememberTvDisplayState()
+    val palette = when (display.appearance) {
+        TvAppearanceOption.OLED -> TvOledPalette
+        TvAppearanceOption.MIDNIGHT -> TvMidnightPalette
+        TvAppearanceOption.DYNAMIC -> TvDarkPalette
+    }
+    val colorScheme = remember(palette) {
+        darkColorScheme(
+            primary = palette.accentRed,
+            onPrimary = Color.Black,
+            primaryContainer = palette.surfaceVariant,
+            onPrimaryContainer = palette.textPrimary,
+            secondary = palette.accentPink,
+            onSecondary = Color.Black,
+            background = palette.background,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceVariant,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.borderSubtle,
+        )
+    }
+    val typography = remember(palette) { createTvTypography(palette) }
+    val baseDensity = LocalDensity.current
+    val scaledDensity = remember(baseDensity, display.uiScale) {
+        Density(density = baseDensity.density * display.uiScale, fontScale = baseDensity.fontScale * display.uiScale)
+    }
+
+    CompositionLocalProvider(
+        LocalTvColors provides palette,
+        LocalDensity provides scaledDensity,
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = typography,
+        ) {
+            androidx.compose.material3.ProvideTextStyle(
+                value = TextStyle(fontFamily = BitChordDisplayFont, color = palette.textPrimary),
+                content = content,
+            )
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Seeded Cover Fallback & Legacy Backdrop Helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+private val GradientPairs = listOf(
+    Color(0xFFF3A397) to Color(0xFFF8EE94),
+    Color(0xFFE57373) to Color(0xFF90A4AE),
+    Color(0xFFF06292) to Color(0xFFE0E0E0),
+    Color(0xFFBA68C8) to Color(0xFFA1887F),
+    Color(0xFF9575CD) to Color(0xFFFF8A65),
+    Color(0xFF7986CB) to Color(0xFFFFB74D),
+    Color(0xFF64B5F6) to Color(0xFFFFD54F),
+    Color(0xFF4FC3F7) to Color(0xFFFFF176),
+    Color(0xFF4DD0E1) to Color(0xFFDCE775),
+    Color(0xFF4DB6AC) to Color(0xFFAED581),
+    Color(0xFF81C784) to Color(0xFFF3A397),
+)
+
 internal fun tvSeedColors(seed: String): Pair<Color, Color> {
     val (a, b) = GradientPairs[(seed.hashCode() and 0x7fffffff) % GradientPairs.size]
     return lerp(a, Color.Black, 0.35f) to lerp(b, Color.Black, 0.62f)
 }
 
-/** The placeholder of a missing cover: JetStream's gradient of a pair chosen by [seed], diagonal (a radial one bands). */
 internal fun tvSeedBrush(seed: String): Brush {
     val (a, b) = tvSeedColors(seed)
     return Brush.linearGradient(listOf(a, b))
 }
 
-/** One colour of the cover at [url] (its palette), or the seeded one while there is no cover. */
 @Composable
 internal fun rememberTvTint(url: String, seed: String): Color {
     val palette = rememberArtworkColors(url.ifBlank { null })
     return if (url.isBlank()) tvSeedColors(seed).first else palette.colors.firstOrNull() ?: TvAccent
 }
 
-/**
- * A page over its cover, after Jetcaster TV's BackgroundContainer: the cover's colour washes in from
- * the top right; the cover itself, blurred where the TV can (Android 12+) and faint, lies under a
- * black scrim from the bottom left (after ImageBackgroundRadialGradientScrim), so text stays legible.
- */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
 internal fun TvBackdrop(imageUrl: String, seed: String, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     val tint = rememberTvTint(imageUrl, seed)
     Box(modifier) {
-        // The colours run up under the floating bar of tabs, to the top of the screen.
-        Box(Modifier.fillMaxSize().bleedUp(TvBarHeight).background(TvBg)) {
+        Box(Modifier.fillMaxSize().bleedUp(TvBarHeight).background(TvColors.Background)) {
             if (imageUrl.isNotBlank()) {
                 GlideImage(
                     model = imageUrl, contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().alpha(0.32f).then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(60.dp) else Modifier),
+                    modifier = Modifier.fillMaxSize().alpha(0.28f).then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(60.dp) else Modifier),
                 )
             }
             Box(
                 Modifier.fillMaxSize().drawWithCache {
                     val wash = Brush.radialGradient(
-                        listOf(tint.copy(alpha = 0.5f), tint.copy(alpha = 0.16f), Color.Transparent),
+                        listOf(tint.copy(alpha = 0.45f), tint.copy(alpha = 0.14f), Color.Transparent),
                         center = Offset(size.width, 0f), radius = size.width * 0.9f,
                     )
-                    // Jetcaster's scrim, linear here: a wide radial one bands on an 8-bit TV panel.
-                    val scrim = Brush.linearGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f)),
-                        start = Offset(size.width * 0.6f, 0f), end = Offset(0f, size.height))
+                    val scrim = Brush.linearGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f)),
+                        start = Offset(size.width * 0.6f, 0f), end = Offset(0f, size.height),
+                    )
                     onDrawBehind {
                         drawRect(wash)
                         drawRect(scrim)
@@ -174,10 +486,6 @@ internal fun TvBackdrop(imageUrl: String, seed: String, modifier: Modifier = Mod
     }
 }
 
-/** The height the floating bar of tabs keeps above a page. */
-internal val TvBarHeight = 72.dp
-
-/** Laid out [extra] taller, reaching up by [extra] above its place. */
 private fun Modifier.bleedUp(extra: Dp): Modifier = layout { measurable, constraints ->
     val px = extra.roundToPx()
     val tall = if (constraints.hasBoundedHeight) constraints.copy(minHeight = constraints.minHeight + px, maxHeight = constraints.maxHeight + px) else constraints

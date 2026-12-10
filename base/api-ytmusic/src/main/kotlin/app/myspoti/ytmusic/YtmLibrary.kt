@@ -81,22 +81,49 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
     private fun <T> one(items: List<T>, offset: Int, limit: Int) =
         if (offset > 0) Page(emptyList<T>(), offset, items.size, null) else Page(items.take(limit), 0, items.size, null)
 
-    private suspend fun found(query: String) = YtmParse.search(api.search(query))
+    private suspend fun found(query: String, params: String? = null) = YtmParse.search(api.search(query, params))
 
-    override suspend fun all(query: String, limit: Int): SearchResults {
-        val items = found(query)
-        return SearchResults(
-            one(items.filterIsInstance<Item.Song>().map { it.track }, 0, limit),
+    override suspend fun all(query: String, limit: Int): SearchResults = kotlinx.coroutines.coroutineScope {
+        val generalDeferred = kotlinx.coroutines.async { runCatching { found(query) }.getOrDefault(emptyList()) }
+        val songsDeferred = kotlinx.coroutines.async { runCatching { found(query, SONGS_PARAMS) }.getOrDefault(emptyList()) }
+        val items = generalDeferred.await()
+        val filteredSongs = songsDeferred.await().filterIsInstance<Item.Song>().map { it.track }
+        val mergedSongs = (items.filterIsInstance<Item.Song>().map { it.track } + filteredSongs).distinctBy { it.uri }
+        SearchResults(
+            one(mergedSongs, 0, limit),
             one(items.filterIsInstance<Item.ArtistItem>().map { it.artist }, 0, limit),
             one(items.filterIsInstance<Item.AlbumItem>().map { it.album }, 0, limit),
             one(items.filterIsInstance<Item.PlaylistItem>().map { it.playlist }, 0, limit),
         )
     }
 
-    override suspend fun tracks(query: String, offset: Int, limit: Int) = one(if (offset > 0) emptyList() else found(query).filterIsInstance<Item.Song>().map { it.track }, offset, limit)
-    override suspend fun artists(query: String, offset: Int, limit: Int) = one(if (offset > 0) emptyList() else found(query).filterIsInstance<Item.ArtistItem>().map { it.artist }, offset, limit)
-    override suspend fun albums(query: String, offset: Int, limit: Int) = one(if (offset > 0) emptyList() else found(query).filterIsInstance<Item.AlbumItem>().map { it.album }, offset, limit)
-    override suspend fun playlists(query: String, offset: Int, limit: Int) = one(if (offset > 0) emptyList() else found(query).filterIsInstance<Item.PlaylistItem>().map { it.playlist }, offset, limit)
+    override suspend fun tracks(query: String, offset: Int, limit: Int): Page<Track> {
+        if (offset > 0) return one(emptyList(), offset, limit)
+        val filtered = runCatching { found(query, SONGS_PARAMS).filterIsInstance<Item.Song>().map { it.track } }.getOrDefault(emptyList())
+        val tracks = filtered.ifEmpty { found(query).filterIsInstance<Item.Song>().map { it.track } }
+        return one(tracks, offset, limit)
+    }
+
+    override suspend fun artists(query: String, offset: Int, limit: Int): Page<Artist> {
+        if (offset > 0) return one(emptyList(), offset, limit)
+        val filtered = runCatching { found(query, ARTISTS_PARAMS).filterIsInstance<Item.ArtistItem>().map { it.artist } }.getOrDefault(emptyList())
+        val artists = filtered.ifEmpty { found(query).filterIsInstance<Item.ArtistItem>().map { it.artist } }
+        return one(artists, offset, limit)
+    }
+
+    override suspend fun albums(query: String, offset: Int, limit: Int): Page<Album> {
+        if (offset > 0) return one(emptyList(), offset, limit)
+        val filtered = runCatching { found(query, ALBUMS_PARAMS).filterIsInstance<Item.AlbumItem>().map { it.album } }.getOrDefault(emptyList())
+        val albums = filtered.ifEmpty { found(query).filterIsInstance<Item.AlbumItem>().map { it.album } }
+        return one(albums, offset, limit)
+    }
+
+    override suspend fun playlists(query: String, offset: Int, limit: Int): Page<Playlist> {
+        if (offset > 0) return one(emptyList(), offset, limit)
+        val filtered = runCatching { found(query, PLAYLISTS_PARAMS).filterIsInstance<Item.PlaylistItem>().map { it.playlist } }.getOrDefault(emptyList())
+        val playlists = filtered.ifEmpty { found(query).filterIsInstance<Item.PlaylistItem>().map { it.playlist } }
+        return one(playlists, offset, limit)
+    }
     override suspend fun shows(query: String, offset: Int, limit: Int) = Page(emptyList<MediaCard>(), offset, 0, null)
     override suspend fun episodes(query: String, offset: Int, limit: Int) = Page(emptyList<Episode>(), offset, 0, null)
     override suspend fun audiobooks(query: String, offset: Int, limit: Int) = Page(emptyList<MediaCard>(), offset, 0, null)
@@ -133,4 +160,11 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
     override suspend fun relatedArtists(uri: Uri): List<Artist> = artistOf(uri).related
     override suspend fun appearsOn(uri: Uri): List<Album> = emptyList()
     override suspend fun similarAlbums(trackUri: Uri, limit: Int): List<Album> = emptyList()
+
+    companion object {
+        const val SONGS_PARAMS = "EgWKAQIIAQ=="
+        const val ALBUMS_PARAMS = "EgWKAQIYAQ=="
+        const val ARTISTS_PARAMS = "EgWKAQIgAQ=="
+        const val PLAYLISTS_PARAMS = "EgWKAQIoAQ=="
+    }
 }

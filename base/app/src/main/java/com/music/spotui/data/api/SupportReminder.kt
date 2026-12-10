@@ -69,8 +69,10 @@ object SupportReminder {
     /** The accent chosen for a look. */
     fun accentOf(look: Look): Accent = if (look == Look.IMMERSIVE) immersiveAccent else classicAccent
 
-    /** The colour the active look uses for its accent (Spotify green unless another was chosen in Settings). */
-    val accentColor: Color get() = accentOf(LookPref.look).color
+    /** The colour the active look uses for its accent (BitChord crimson-rose in Immersive unless another was chosen). */
+    val accentColor: Color get() =
+        if (LookPref.look == Look.IMMERSIVE && !immersiveAccentChosen) Color(0xFFFA2D48)
+        else accentOf(LookPref.look).color
 
     /** When the next reminder is due. */
     fun nextAt(firstSeen: Long, lastShown: Long, level: Level, supportedAt: Long): Long = when (level) {

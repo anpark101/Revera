@@ -107,8 +107,13 @@ fun WelcomeScreen(onLogin: () -> Unit) {
                         .background(tone(0xFF181818)),
                 )
                 Spacer(Modifier.height(28.dp))
-                Text(stringResource(R.string.brand_name), color = AppText, fontFamily = AppSans, fontWeight = FontWeight.ExtraBold, fontSize = 40.sp,
-                    modifier = Modifier.rise(1))
+                val welcomeFont = if (com.music.spotui.data.preferences.LookPref.look == com.music.spotui.data.preferences.Look.IMMERSIVE) {
+                    com.music.spotui.ui.theme.BitChordDisplayFont
+                } else {
+                    AppSans
+                }
+                Text(stringResource(R.string.brand_name), color = AppText, fontFamily = welcomeFont, fontWeight = FontWeight.ExtraBold, fontSize = 40.sp,
+                    letterSpacing = (-0.8).sp, modifier = Modifier.rise(1))
                 Spacer(Modifier.height(12.dp))
                 Box(Modifier.rise(2)) { Features() }
             }
@@ -120,6 +125,8 @@ fun WelcomeScreen(onLogin: () -> Unit) {
                 // focus with no look left nothing on screen to say what OK would do.
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 val tv = remember { com.music.spotui.ui.tv.Tv.isTv(ctx) }
+                val immersiveWelcome = tv || com.music.spotui.data.preferences.LookPref.look == com.music.spotui.data.preferences.Look.IMMERSIVE
+                val welcomeFont = if (immersiveWelcome) com.music.spotui.ui.theme.BitChordDisplayFont else AppSans
                 // The account is chosen before any sign-in: Spotify's is no longer the first thing asked.
                 val choosesAccount = Onboarding.welcomeChoosesAccount(tv)
                 val focus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -134,10 +141,15 @@ fun WelcomeScreen(onLogin: () -> Unit) {
                         .pressable(0.96f, onClick = onLogin)
                         .clip(RoundedCornerShape(50))
                         .then(if (focused) Modifier.border(3.dp, Color.White, RoundedCornerShape(50)) else Modifier)
-                        .background(AppAccent),
+                        .background(if (focused && tv) Color.White else AppAccent),
                 ) {
-                    Text(stringResource(if (choosesAccount) R.string.welcome_start else R.string.welcome_login), color = Color.Black, fontFamily = AppSans,
-                        fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(
+                        stringResource(if (choosesAccount) R.string.welcome_start else R.string.welcome_login),
+                        color = if (focused && tv) Color(0xFF0C0C0E) else if (immersiveWelcome) Color.White else Color.Black,
+                        fontFamily = welcomeFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                    )
                 }
                 // Or the whole setup of another device of the user's, by its QR code (same Wi-Fi).
                 var passing by remember { mutableStateOf(false) }

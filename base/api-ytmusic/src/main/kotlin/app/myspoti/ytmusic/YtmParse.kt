@@ -82,12 +82,23 @@ object YtmParse {
 
     private val LENGTH = Regex("""\d{1,2}(:\d{2}){1,2}""")
     private val YEAR = Regex("""(19|20)\d{2}""")
+    private val PLAYS = Regex("""\d+(\.\d+)?[KMB]?\s*(views|plays|listeners|subscribers|monthly audience)""", RegexOption.IGNORE_CASE)
+    private val TYPE_WORDS = setOf("song", "video", "single", "album", "ep", "playlist", "podcast", "episode")
 
     private const val ALBUM = "MUSIC_PAGE_TYPE_ALBUM"
     private const val ARTIST = "MUSIC_PAGE_TYPE_ARTIST"
     private const val CHANNEL = "MUSIC_PAGE_TYPE_USER_CHANNEL"
     private const val PLAYLIST = "MUSIC_PAGE_TYPE_PLAYLIST"
+    private const val NON_MUSIC_TRACK = "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE"
     private const val EPISODE = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+
+    private fun isArtistFallbackCandidate(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed == "•" || trimmed == "," || trimmed == "&") return false
+        if (trimmed.lowercase() in TYPE_WORDS) return false
+        if (lengthMs(trimmed) != null || YEAR.matches(trimmed) || PLAYS.matches(trimmed) || countOf(trimmed) != null) return false
+        return true
+    }
 
     private fun uri(kind: String, id: String) = "${Ytm.PROVIDER}:$kind:$id"
     fun playlistUri(browseId: String) = uri("playlist", browseId.removePrefix("VL"))
@@ -124,8 +135,13 @@ object YtmParse {
             if (videoType(watch) == EPISODE) return null
             val length = (fixed.mapNotNull(::text) + rest.mapNotNull { it.s("text") }).firstNotNullOfOrNull(::lengthMs) ?: 0L
             var artists = artistsIn(rest)
-            // A row of an album page or a playlist made by the account may name its artist without a link.
-            if (artists.isEmpty()) rest.firstOrNull()?.s("text")?.takeIf { it.isNotBlank() && lengthMs(it) == null }?.let { artists = listOf(ArtistRef("", it)) }
+            // A row of an album page or a playlist made by the account may name its artist without a link;
+            // skip leading type tokens like "Song" / "Video", separators, years, lengths and play counts.
+            if (artists.isEmpty()) {
+                rest.mapNotNull { it.s("text")?.trim() }
+                    .firstOrNull(::isArtistFallbackCandidate)
+                    ?.let { artists = listOf(ArtistRef("", it)) }
+            }
             val greyed = r.s("musicItemRendererDisplayPolicy") == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
             return Item.Song(Track(uri("track", videoId), title, length, artists, albumIn(rest, imgs), explicit(r), playable = !greyed,
                 uid = r.o("playlistItemData")?.s("playlistSetVideoId")))
@@ -210,20 +226,71 @@ object YtmParse {
         deep(answer, "nextContinuationData").firstNotNullOfOrNull { it.s("continuation") }
             ?: deep(answer, "continuationCommand").firstNotNullOfOrNull { it.s("token") }
 
-    /** The top result card of a search (`musicCardShelfRenderer`), as an item. */
-    private fun topResult(answer: JsonElement): List<Item> = deep(answer, "musicCardShelfRenderer").mapNotNull { c ->
-        val t = runs(c.o("title")).firstOrNull() ?: return@mapNotNull null
-        val title = t.s("text") ?: return@mapNotNull null
-        val sub = runs(c.o("subtitle"))
-        val imgs = images(c.o("thumbnail"))
-        val browse = browseOf(t)
-        if (browse != null) card(title, browse.first, browse.second, sub, imgs)
-        else watchOf(t)?.s("videoId")?.let { Item.Song(Track(uri("track", it), title, sub.mapNotNull { r -> r.s("text") }.firstNotNullOfOrNull(::lengthMs) ?: 0, artistsIn(sub), albumIn(sub, imgs))) }
+    private fun endpointBrowse(ep: JsonObject?): Pair<String, String?>? {
+        val b = ep?.o("browseEndpoint") ?: return null
+        val id = b.s("browseId") ?: return null
+        val type = b.o("browseEndpointContextSupportedConfigs")?.o("browseEndpointContextMusicConfig")?.s("pageType")
+        return id to type
     }
 
-    /** A search answer: its top result, then its shelves' rows and cards, each item once. */
+    private fun cardShelfTopItem(c: JsonObject): Item? {
+        val t = runs(c.o("title")).firstOrNull() ?: return null
+        val title = t.s("text") ?: text(c.o("title")) ?: return null
+        val sub = runs(c.o("subtitle"))
+        val imgs = images(c.o("thumbnail"))
+
+        val browse = browseOf(t)
+            ?: endpointBrowse(c.o("onTap"))
+            ?: c.a("buttons")?.firstNotNullOfOrNull { btn ->
+                val br = btn.o()?.o("buttonRenderer")
+                endpointBrowse(br?.o("navigationEndpoint")) ?: endpointBrowse(br?.o("command"))
+            }
+        if (browse != null) {
+            val (id, type) = browse
+            if (type == NON_MUSIC_TRACK || id.startsWith("MPED")) return null
+            card(title, id, type, sub, imgs)?.let { return it }
+        }
+
+        val watch = watchOf(t)
+            ?: c.o("onTap")?.o("watchEndpoint")
+            ?: c.o("thumbnailOverlay")?.let { deep(it, "playNavigationEndpoint").firstOrNull()?.o("watchEndpoint") }
+            ?: c.a("buttons")?.firstNotNullOfOrNull { btn ->
+                val br = btn.o()?.o("buttonRenderer")
+                br?.o("command")?.o("watchEndpoint") ?: br?.o("navigationEndpoint")?.o("watchEndpoint")
+            }
+        val videoId = watch?.s("videoId") ?: return null
+        if (videoType(watch) == EPISODE) return null
+        var artists = artistsIn(sub)
+        if (artists.isEmpty()) {
+            sub.mapNotNull { it.s("text")?.trim() }
+                .firstOrNull(::isArtistFallbackCandidate)
+                ?.let { artists = listOf(ArtistRef("", it)) }
+        }
+        val length = sub.mapNotNull { r -> r.s("text") }.firstNotNullOfOrNull(::lengthMs) ?: 0L
+        return Item.Song(Track(uri("track", videoId), title, length, artists, albumIn(sub, imgs), explicit(c)))
+    }
+
+    /** The top result card of a search (`musicCardShelfRenderer`), plus any nested rows inside its `contents`. */
+    private fun cardShelfItems(answer: JsonElement): List<Item> = deep(answer, "musicCardShelfRenderer").flatMap { c ->
+        val top = cardShelfTopItem(c)
+        val inheritedArtist = (top as? Item.ArtistItem)?.artist?.let { ArtistRef(it.uri, it.name) }
+        val nested = c.a("contents").orEmpty().flatMap { entry ->
+            deep(entry, "musicResponsiveListItemRenderer").mapNotNull(::row)
+        }.map { item ->
+            if (item is Item.Song && item.track.artists.isEmpty() && inheritedArtist != null) {
+                Item.Song(item.track.copy(artists = listOf(inheritedArtist)))
+            } else {
+                item
+            }
+        }
+        listOfNotNull(top) + nested
+    }
+
+    /** A search answer: its top result card (and nested card rows), then its shelves' rows and cards, each item once. */
     fun search(answer: JsonElement): List<Item> {
-        val all = topResult(answer) + deep(answer, "musicShelfRenderer").flatMap { s -> deep(s, "musicResponsiveListItemRenderer").mapNotNull(::row) } + cards(answer)
+        val all = cardShelfItems(answer) +
+            deep(answer, "musicShelfRenderer").flatMap { s -> deep(s, "musicResponsiveListItemRenderer").mapNotNull(::row) } +
+            cards(answer)
         return all.distinctBy { key(it) }
     }
 

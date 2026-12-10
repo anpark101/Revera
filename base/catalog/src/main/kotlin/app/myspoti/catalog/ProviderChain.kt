@@ -77,6 +77,8 @@ class ProviderChain(
     private fun hasContent(value: Any?): Boolean = when (value) {
         null -> false
         is Page<*> -> value.items.isNotEmpty()
+        is SearchResults -> value.tracks.items.isNotEmpty() || value.artists.items.isNotEmpty() ||
+            value.albums.items.isNotEmpty() || value.playlists.items.isNotEmpty()
         is Collection<*> -> value.isNotEmpty()
         else -> true
     }

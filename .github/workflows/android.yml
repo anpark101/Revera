@@ -39,7 +39,7 @@ jobs:
       - name: Unit tests
         run: |
           set -o pipefail
-          ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :catalog:test :api-spotify:test :host-cdp:test 2>&1 | tee /tmp/gradle-test.log
+          ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :catalog:test :api-ytmusic:test :api-spotify:test :host-cdp:test 2>&1 | tee /tmp/gradle-test.log
 
       - name: Surface failure diagnostics
         if: ${{ failure() }}

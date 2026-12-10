@@ -194,6 +194,18 @@ class CatalogWiringTest {
         assertEquals("spotify:track:S1", p.searchTracks("song", 0, 10).items.single().track.uri)
     }
 
+    @Test fun whenSharedAllSearchHasOnlyArtistsTrackSearchRecoversSongs() = runBlocking {
+        val own = ProviderChain(listOf(Fake("spotify", listOf(spotifyTrack))))
+        val artistOnlyAll = object : Search by own {
+            override suspend fun all(query: String, limit: Int): app.myspoti.api.SearchResults =
+                app.myspoti.api.SearchResults(
+                    artists = Page(listOf(Artist("spotify:artist:1", "Band", emptyList())), 0, 1, null),
+                )
+        }
+        val p = ApiProvider("spotify", artistOnlyAll, own)
+        assertEquals("spotify:track:S1", p.searchTracks("Song", 0, 10).items.single().track.uri)
+    }
+
     @Test fun anIsrcSearchKeepsOnlyTheRecordingWithThatIsrc() = runBlocking {
         val inner = ProviderChain(listOf(Fake("spotify", listOf(Hit(track("spotify:track:S9", "Other", "Band"), "AAAAA0000009"), spotifyTrack))))
         val p = ApiProvider("spotify", inner, inner)

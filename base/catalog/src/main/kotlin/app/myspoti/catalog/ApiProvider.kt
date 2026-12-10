@@ -55,7 +55,12 @@ class ApiProvider(
     private fun <T> firstPage(p: Page<T>, limit: Int) = Page(p.items.take(limit), 0, p.total, p.nextOffset)
 
     override suspend fun searchTracks(query: String, offset: Int, limit: Int): Page<Hit> {
-        val p = if (offset == 0) firstPage(searchAll(query, limit).tracks, limit) else search.tracks(query, offset, limit)
+        val p = if (offset == 0) {
+            val fromAll = firstPage(searchAll(query, limit).tracks, limit)
+            if (fromAll.items.isNotEmpty()) fromAll else firstPage(search.tracks(query, 0, limit), limit)
+        } else {
+            search.tracks(query, offset, limit)
+        }
         return Page(p.items.map { Hit(it) }, p.offset, p.total, p.nextOffset)
     }
 

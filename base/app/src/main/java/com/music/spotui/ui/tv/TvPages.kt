@@ -1,45 +1,49 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
-// Parts adapted from Android's Jetcaster sample (https://github.com/android/compose-samples), Copyright 2024 The Android Open Source Project, Apache License 2.0.
-// Parts adapted from Android's JetStream sample (https://github.com/android/tv-samples), Copyright 2023 Google LLC, Apache License 2.0.
+/*
+ * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
+ * tv/src/main/java/com/music/bitchord/ui/tv/screens/TvDetailScreen.kt, TvDetailParts.kt,
+ * TvArtistPage.kt, and components/TvSongActionsDialog.kt.
+ * Modified for Revera, 2026-11.
+ */
 package com.music.spotui.ui.tv
 
-import androidx.compose.foundation.background
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,47 +56,516 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.myspoti.engine.R
 import com.music.spotui.data.api.Response
+import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.ArtistOverviewModel
+import com.music.spotui.data.entity.ContextPageModel
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.entity.ShowPage
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.viewmodel.PlayerViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 
-/** What opens over a tab: a list of songs, an artist or a podcast. */
+/** Detail destination pushed over the open TV tab. */
 internal sealed interface TvPage {
     data class Songs(val entry: LibraryEntry) : TvPage
     data class Artist(val id: String, val name: String) : TvPage
     data class Show(val id: String, val name: String) : TvPage
 }
 
-/** An artist: its picture and name, Play, the popular songs, then its releases and the artists like it. */
+internal val TvDetailCover = 188.dp
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Album / Playlist / Liked Songs Detail Page (BitChord TvDetailScreen.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
 @Composable
-internal fun TvArtist(page: TvPage.Artist, onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
+internal fun TvSongs(
+    entry: LibraryEntry,
+    onPlayed: () -> Unit,
+    onLongPressSong: ((SongsModel) -> Unit)? = null,
+) {
+    val vm: PlayerViewModel = viewModel()
+    var page by remember(entry) { mutableStateOf<ContextPageModel?>(null) }
+    var failed by remember(entry) { mutableStateOf(false) }
+    var attempt by remember(entry) { mutableIntStateOf(0) }
+
+    LaunchedEffect(entry, attempt) {
+        failed = false
+        val uri = entry.uri.ifBlank {
+            if (':' in entry.spotifyId) entry.spotifyId
+            else "spotify:${if (entry.isPlaylist) "playlist" else "album"}:${entry.spotifyId}"
+        }
+        val id = if (uri.startsWith("spotify:")) uri.substringAfterLast(':') else uri
+        try {
+            withContext(Dispatchers.IO) {
+                val flow = when {
+                    uri == TvLikedUri -> Graph.api.getLikedPage()
+                    ":album:" in uri || !entry.isPlaylist -> Graph.api.getAlbumPage(id)
+                    else -> Graph.api.getPlaylistPage(id)
+                }
+                flow.collect { r ->
+                    when (r) {
+                        is Response.Success -> page = r.data
+                        is Response.Loading -> Unit
+                        else -> if (page == null) failed = true
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            if (page == null) failed = true
+        }
+    }
+
+    val p = page
+    when {
+        failed && p == null -> TvErrorState(message = stringResource(R.string.search_failed), onRetry = { attempt++ })
+        p == null -> TvShelvesLoading()
+        else -> TvSongsPage(
+            entry = entry,
+            p = p,
+            onPlay = {
+                p.tracks.firstOrNull()?.let {
+                    vm.updateShuffleState(false)
+                    playTvSong(it, p.uri, p.tracks)
+                    onPlayed()
+                }
+            },
+            onShuffle = {
+                if (p.tracks.isNotEmpty()) {
+                    vm.updateShuffleState(true)
+                    playTvSong(p.tracks.random(), p.uri, p.tracks)
+                    onPlayed()
+                }
+            },
+            onSong = { s ->
+                playTvSong(s, p.uri, p.tracks)
+                onPlayed()
+            },
+            onLongPressSong = onLongPressSong,
+        )
+    }
+}
+
+/**
+ * BitChord's Apple Music tvOS release page: dominant-colour wash from top, cover & metadata
+ * header with circular Shuffle / Play actions, followed by full-width hairline track rows.
+ */
+@Composable
+internal fun TvSongsPage(
+    entry: LibraryEntry,
+    p: ContextPageModel,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    onSong: (SongsModel) -> Unit,
+    onLongPressSong: ((SongsModel) -> Unit)? = null,
+) {
+    val cover = p.coverUri.ifBlank { entry.coverUri }
+    val name = p.name.ifBlank { entry.name }
+    val numbered = p.type == "album" || (!entry.isPlaylist && ":playlist:" !in p.uri && p.uri != TvLikedUri)
+    val state = rememberLazyListState()
+    TvChromeScrollEffect(state)
+
+    val tint = animateColorAsState(
+        targetValue = rememberDominantCardColor(cover, seed = name),
+        animationSpec = tween(420),
+        label = "releaseTint",
+    )
+    val nowPlaying by SongPlayer.nowPlaying
+    val currentUrl = nowPlaying.trackUri
+    val isPlaying = nowPlaying.isPlaying
+
+    val owner = p.ownerName.ifBlank { entry.subtitle }
+    val countLabel = if (p.tracks.isNotEmpty()) {
+        pluralStringResource(R.plurals.liked_songs_header_metadata_text, p.tracks.size, p.tracks.size)
+    } else {
+        ""
+    }
+    val totalMinutes = remember(p.tracks) { p.tracks.sumOf { it.durationMs.toLong() } / 60_000L }
+    val summary = remember(p.metaLine, countLabel, totalMinutes) {
+        p.metaLine.ifBlank {
+            listOfNotNull(
+                countLabel.takeIf { it.isNotBlank() },
+                totalMinutes.takeIf { it > 0L }?.let { "$it min" },
+            ).joinToString(" · ")
+        }
+    }
+    val cleanDescription = remember(p.description) { stripHtml(p.description) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to tint.value.copy(alpha = 0.80f),
+                        0.72f to Color.Transparent,
+                    ),
+                )
+            },
+    ) {
+        ProvideTvComfortScrolling(top = 64.dp, bottom = 58.dp) {
+            LazyColumn(
+                state = state,
+                contentPadding = PaddingValues(top = TvDimensions.ContentTop + 6.dp, bottom = 44.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                item(key = "header", contentType = "header") {
+                    TvReleaseHeader(
+                        title = name,
+                        subtitle = owner.ifBlank { null },
+                        meta = summary.ifBlank { null },
+                        description = cleanDescription.ifBlank { null },
+                        artworkUrl = cover,
+                        hasTracks = p.tracks.isNotEmpty(),
+                        onPlay = onPlay,
+                        onShuffle = onShuffle,
+                        modifier = Modifier.padding(
+                            start = TvDimensions.SafeMarginHorizontal,
+                            end = TvDimensions.SafeMarginHorizontal,
+                            bottom = 16.dp,
+                        ),
+                    )
+                }
+                itemsIndexed(
+                    items = p.tracks,
+                    key = { index, track -> "${track.url}#$index" },
+                    contentType = { _, _ -> "track" },
+                ) { index, track ->
+                    val current = currentUrl.isNotEmpty() && (track.url == currentUrl || track.spotifyTrackId.isNotEmpty() && currentUrl.endsWith(track.spotifyTrackId))
+                    TvTrackLine(
+                        song = track,
+                        number = if (numbered) index + 1 else null,
+                        isCurrent = current,
+                        isPlaying = current && isPlaying,
+                        showDivider = index < p.tracks.lastIndex,
+                        onClick = { onSong(track) },
+                        onLongClick = onLongPressSong?.let { handler -> { handler(track) } },
+                        modifier = Modifier.padding(horizontal = TvDimensions.SafeMarginHorizontal),
+                    )
+                }
+                if (p.footer.isNotEmpty()) {
+                    item(key = "footer", contentType = "footer") {
+                        Column(
+                            modifier = Modifier.padding(
+                                start = TvDimensions.SafeMarginHorizontal,
+                                end = TvDimensions.SafeMarginHorizontal,
+                                top = 18.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            p.footer.forEach { line ->
+                                Text(text = line, style = TvType.Caption, color = TvGlass.TextTertiary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TvReleaseHeader(
+    title: String,
+    subtitle: String?,
+    meta: String?,
+    description: String?,
+    artworkUrl: String?,
+    hasTracks: Boolean,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(28.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        TvArtwork(
+            url = artworkUrl,
+            shape = RoundedCornerShape(11.dp),
+            seed = title,
+            modifier = Modifier
+                .size(TvDetailCover)
+                .shadow(24.dp, RoundedCornerShape(11.dp)),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = TvDetailCover),
+            verticalArrangement = Arrangement.Bottom,
+        ) {
+            Text(
+                text = title,
+                style = TvType.LargeTitle.copy(fontSize = 31.sp, lineHeight = 36.sp, fontWeight = FontWeight.W800),
+                color = TvGlass.TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = subtitle,
+                    style = TvType.Headline,
+                    color = TvGlass.AppleRed,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!meta.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = meta,
+                    style = TvType.Caption.copy(fontSize = 12.sp),
+                    color = TvGlass.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!description.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = description,
+                    style = TvType.Caption.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                    color = TvGlass.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 512.dp),
+                )
+            }
+            if (hasTracks) {
+                Spacer(modifier = Modifier.height(14.dp))
+                TvActionRow(onPlay = onPlay, onShuffle = onShuffle)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TvActionRow(
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    onMore: (() -> Unit)? = null,
+    initialFocusPlay: Boolean = true,
+) {
+    val playFocus = remember { FocusRequester() }
+    LaunchedEffect(initialFocusPlay) {
+        if (initialFocusPlay) {
+            delay(60)
+            runCatching { playFocus.requestFocus() }
+        }
+    }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TvCircleButton(
+            icon = Icons.Rounded.Shuffle,
+            contentDescription = stringResource(R.string.immersive_shell_shuffle),
+            size = 43.dp,
+            iconSize = 19.dp,
+            resting = TvGlass.FillStrong,
+            onClick = onShuffle,
+        )
+        TvCircleButton(
+            icon = Icons.Rounded.PlayArrow,
+            contentDescription = stringResource(R.string.immersive_player_play),
+            size = 56.dp,
+            iconSize = 29.dp,
+            resting = TvGlass.AppleRed,
+            onClick = onPlay,
+            modifier = Modifier.focusRequester(playFocus),
+        )
+        if (onMore != null) {
+            TvCircleButton(
+                icon = Icons.Rounded.MoreHoriz,
+                contentDescription = "More",
+                size = 43.dp,
+                iconSize = 19.dp,
+                resting = TvGlass.FillStrong,
+                onClick = onMore,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun TvCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    size: Dp,
+    iconSize: Dp,
+    resting: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    Box(
+        modifier = modifier
+            .size(size)
+            .tvLift(interaction, CircleShape, focusedScale = 1.12f, elevation = 13.dp)
+            .tvPlatter(interaction, resting = resting)
+            .tvClick(interaction, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (focused) TvGlass.OnPlatter else Color.White,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+@Composable
+internal fun TvTrackLine(
+    song: SongsModel,
+    number: Int?,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val primary = if (focused) TvGlass.OnPlatter else TvGlass.TextPrimary
+    val secondary = if (focused) TvGlass.OnPlatterSecondary else TvGlass.TextSecondary
+    val showCover = number == null
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (showCover) 46.dp else 43.dp)
+                .tvLift(interaction, RoundedCornerShape(10.dp), focusedScale = 1.02f, elevation = 10.dp)
+                .tvPlatter(interaction, resting = Color.Transparent)
+                .tvClick(interaction, onLongClick = onLongClick, onClick = onClick)
+                .padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            if (!showCover) {
+                Box(modifier = Modifier.width(22.dp), contentAlignment = Alignment.CenterStart) {
+                    if (isCurrent) {
+                        TvMiniEqualizer(
+                            isPlaying = isPlaying,
+                            barColor = if (focused) TvGlass.OnPlatter else TvGlass.AppleRed,
+                        )
+                    } else {
+                        Text(text = number.toString(), style = TvType.Callout, color = secondary)
+                    }
+                }
+            } else {
+                Box(modifier = Modifier.size(34.dp)) {
+                    TvArtwork(
+                        url = song.coverUri,
+                        shape = RoundedCornerShape(5.dp),
+                        seed = song.title,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (isCurrent) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color.Black.copy(alpha = 0.50f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            TvMiniEqualizer(isPlaying = isPlaying, barColor = Color.White, maxHeight = 9.dp)
+                        }
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = song.title,
+                    style = TvType.Body,
+                    color = if (isCurrent && !focused) TvGlass.AppleRed else primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (song.singer.isNotBlank()) {
+                    Text(
+                        text = song.singer,
+                        style = TvType.Caption,
+                        color = secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (song.durationMs > 0) {
+                Text(text = formatMs(song.durationMs.toLong()), style = TvType.Callout, color = secondary)
+            }
+        }
+        if (showDivider) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = if (!showCover) 48.dp else 60.dp, end = 13.dp)
+                    .height(1.dp)
+                    .background(if (focused) Color.Transparent else TvGlass.Hairline),
+            )
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Artist Detail Page (BitChord TvArtistPage.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+internal fun TvArtist(
+    page: TvPage.Artist,
+    onOpen: (TvPage) -> Unit,
+    onPlayed: () -> Unit,
+    onLongPressSong: ((SongsModel) -> Unit)? = null,
+) {
     val vm: PlayerViewModel = viewModel()
     var overview by remember(page) { mutableStateOf<ArtistOverviewModel?>(null) }
     var failed by remember(page) { mutableStateOf(false) }
-    var attempt by remember { mutableIntStateOf(0) }
+    var attempt by remember(page) { mutableIntStateOf(0) }
+
     LaunchedEffect(page, attempt) {
         failed = false
         try {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 Graph.api.getArtistOverview(page.name, page.id).collect { r ->
                     when (r) {
                         is Response.Success -> overview = r.data
@@ -101,117 +574,425 @@ internal fun TvArtist(page: TvPage.Artist, onOpen: (TvPage) -> Unit, onPlayed: (
                     }
                 }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
             if (overview == null) failed = true
         }
     }
+
     val o = overview
     when {
-        failed && o == null -> TvRetry { attempt++ }
-        o == null -> TvShelfSkeleton(rows = 2)
-        else -> TvArtistPage(o, onOpen) { index ->
-            // As the phone's artist page: its popular songs become the queue.
-            val songs = o.topTracks.map { it.song }
-            val s = songs.getOrNull(index) ?: return@TvArtistPage
-            vm.updateQueue(songs)
-            SongPlayer.playSong(s.url, contextUri = "spotify:artist:${o.id}", songs = songs)
-            vm.updateSongState(s.coverUri, s.title, s.singer, true, s.id, index)
-            onPlayed()
-        }
+        failed && o == null -> TvErrorState(message = stringResource(R.string.search_failed), onRetry = { attempt++ })
+        o == null -> TvShelvesLoading()
+        else -> TvArtistPage(
+            o = o,
+            onOpen = onOpen,
+            onLongPressSong = onLongPressSong,
+            onShuffle = {
+                val songs = o.topTracks.map { it.song }
+                if (songs.isNotEmpty()) {
+                    val pick = songs.random()
+                    vm.updateShuffleState(true)
+                    vm.updateQueue(songs)
+                    SongPlayer.playSong(pick.url, contextUri = "spotify:artist:${o.id}", songs = songs)
+                    vm.updateSongState(pick.coverUri, pick.title, pick.singer, true, pick.id, songs.indexOf(pick).coerceAtLeast(0))
+                    onPlayed()
+                }
+            },
+            onPlayTrack = { index ->
+                val songs = o.topTracks.map { it.song }
+                val s = songs.getOrNull(index) ?: return@TvArtistPage
+                vm.updateShuffleState(false)
+                vm.updateQueue(songs)
+                SongPlayer.playSong(s.url, contextUri = "spotify:artist:${o.id}", songs = songs)
+                vm.updateSongState(s.coverUri, s.title, s.singer, true, s.id, index)
+                onPlayed()
+            },
+        )
     }
 }
 
-/**
- * An artist over its picture: the header faded into the page as JetStream's MovieDetails fades its
- * poster (towards the bottom and the left), the name large, Play; then the popular songs in two
- * columns and the shelves of releases and related artists.
- */
 @Composable
-internal fun TvArtistPage(o: ArtistOverviewModel, onOpen: (TvPage) -> Unit, onPlayTrack: (Int) -> Unit) {
-    val playFocus = remember { FocusRequester() }
-    val header = o.headerImage.isNotBlank()
-    TvBackdrop(o.headerImage.ifBlank { o.avatarImage }, o.name, Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(TvSpace.section - 12.dp)) {
-            item("head") {
-                Box(Modifier.fillMaxWidth().then(if (header) Modifier.height(320.dp) else Modifier)) {
-                    if (header) TvCover(o.headerImage, Modifier.matchParentSize().tvFadeOut(), RoundedCornerShape(0.dp))
-                    Row(Modifier.align(Alignment.BottomStart).padding(start = TvSpace.start, top = 20.dp, end = TvSpace.start),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpace.large)) {
-                        if (!header) TvCover(o.avatarImage, Modifier.size(200.dp).shadow(24.dp, CircleShape), RoundedCornerShape(100.dp), seed = o.name)
-                        Column {
-                            Text(stringResource(R.string.artist_subtitle).uppercase(), color = TvAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
-                            Text(o.name, style = TvType.displayMedium.copy(shadow = TvType.overImage), color = Color.White, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                            o.monthlyListeners?.let {
-                                Text(stringResource(R.string.monthly_listeners_text, NumberFormat.getIntegerInstance().format(it)), style = TvType.titleMedium,
-                                    color = Color.White.copy(alpha = 0.7f))
-                            }
-                            Row(Modifier.padding(top = TvSpace.default)) {
-                                if (o.topTracks.isNotEmpty()) TvPillButton(Icons.Default.PlayArrow, stringResource(R.string.immersive_player_play), filled = true,
-                                    modifier = Modifier.focusRequester(playFocus)) { onPlayTrack(0) }
+internal fun TvArtistPage(
+    o: ArtistOverviewModel,
+    onOpen: (TvPage) -> Unit,
+    onPlayTrack: (Int) -> Unit,
+    onShuffle: (() -> Unit)? = null,
+    onLongPressSong: ((SongsModel) -> Unit)? = null,
+) {
+    val state = rememberLazyListState()
+    TvChromeScrollEffect(state)
+    val heroHeight = (LocalConfiguration.current.screenHeightDp * 0.66f).dp.coerceAtLeast(310.dp)
+    val nowPlaying by SongPlayer.nowPlaying
+    val currentUrl = nowPlaying.trackUri
+    val isPlaying = nowPlaying.isPlaying
+
+    val releases = remember(o.popularReleases) { o.popularReleases.filter { it.spotifyId.isNotBlank() } }
+    val latestRelease = remember(releases) { releases.firstOrNull() }
+    val topColumns = remember(o.topTracks) { o.topTracks.map { it.song }.take(16).chunked(4) }
+    val appearsOn = remember(o.appearsOn) { o.appearsOn.filter { it.spotifyId.isNotBlank() } }
+    val related = remember(o.relatedArtists) { o.relatedArtists.filter { it.id.isNotBlank() } }
+    val bio = remember(o.biography) { stripHtml(o.biography.orEmpty()) }
+
+    ProvideTvComfortScrolling(top = 64.dp, bottom = 58.dp) {
+        LazyColumn(
+            state = state,
+            contentPadding = PaddingValues(bottom = 44.dp),
+            verticalArrangement = Arrangement.spacedBy(TvDimensions.ShelfSpacing),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item(key = "hero", contentType = "hero") {
+                TvArtistHero(
+                    name = o.name,
+                    artworkUrl = o.headerImage.ifBlank { o.avatarImage },
+                    monthlyListeners = o.monthlyListeners,
+                    height = heroHeight,
+                    hasTracks = o.topTracks.isNotEmpty(),
+                    onPlay = { onPlayTrack(0) },
+                    onShuffle = { (onShuffle ?: { onPlayTrack(0) }).invoke() },
+                )
+            }
+
+            if (latestRelease != null) {
+                item(key = "latest", contentType = "latest") {
+                    val albumUri = if (':' in latestRelease.spotifyId) latestRelease.spotifyId else "spotify:album:${latestRelease.spotifyId}"
+                    TvLatestRelease(
+                        release = latestRelease,
+                        artistFallback = o.name,
+                        onClick = {
+                            onOpen(
+                                TvPage.Songs(
+                                    LibraryEntry(
+                                        latestRelease.spotifyId,
+                                        latestRelease.name,
+                                        latestRelease.artists.ifBlank { o.name },
+                                        latestRelease.coverUri,
+                                        isPlaylist = false,
+                                        uri = albumUri,
+                                    ),
+                                ),
+                            )
+                        },
+                    )
+                }
+            }
+
+            if (topColumns.isNotEmpty()) {
+                item(key = "top_songs", contentType = "songs") {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        TvShelfTitle(title = stringResource(R.string.artist_popular_tracks))
+                        TvRow(
+                            items = topColumns,
+                            key = { col -> col.first().url.ifBlank { col.first().title } },
+                            spacing = 16.dp,
+                            top = 10.dp,
+                            bottom = 10.dp,
+                        ) { colIndex, column ->
+                            Column(
+                                modifier = Modifier.width(304.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                column.forEachIndexed { rowIndex, song ->
+                                    val absoluteIndex = colIndex * 4 + rowIndex
+                                    val current = currentUrl.isNotEmpty() && song.url == currentUrl
+                                    TvSongRow(
+                                        song = song,
+                                        isCurrent = current,
+                                        isPlaying = current && isPlaying,
+                                        showArtwork = true,
+                                        onLongClick = onLongPressSong?.let { h -> { h(song) } },
+                                        onClick = { onPlayTrack(absoluteIndex) },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
-            if (o.topTracks.isNotEmpty()) item("popular") {
-                Column(Modifier.padding(horizontal = TvSpace.start)) {
-                    TvSectionTitle(stringResource(R.string.artist_popular_tracks), Modifier)
-                    // Two columns of five, as a TV is wide.
-                    val tracks = o.topTracks.take(10)
-                    Row(horizontalArrangement = Arrangement.spacedBy(TvSpace.large)) {
-                        listOf(tracks.take(5), tracks.drop(5)).forEachIndexed { col, part ->
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                part.forEachIndexed { i, t -> TvSongRow(t.song, col * 5 + i + 1) { onPlayTrack(col * 5 + i) } }
-                            }
-                        }
-                    }
-                }
-            }
-            val releases = o.popularReleases.filter { it.spotifyId.isNotBlank() }
-            if (releases.isNotEmpty()) item("releases") {
-                TvShelf(stringResource(R.string.popular_releases_section_title)) {
-                    itemsIndexed(releases, key = { i, a -> "$i:${a.spotifyId}" }) { _, a ->
+
+            if (releases.isNotEmpty()) {
+                item(key = "releases", contentType = "shelf") {
+                    TvShelf(
+                        title = stringResource(R.string.popular_releases_section_title),
+                        items = releases,
+                        key = { it.spotifyId },
+                    ) { a ->
                         val albumUri = if (':' in a.spotifyId) a.spotifyId else "spotify:album:${a.spotifyId}"
-                        TvAlbumCard(a.name, a.year, a.coverUri, 156.dp) {
-                            onOpen(TvPage.Songs(LibraryEntry(a.spotifyId, a.name, a.artists, a.coverUri, isPlaylist = false, uri = albumUri)))
-                        }
+                        TvLockup(
+                            title = a.name,
+                            subtitle = a.year,
+                            artworkUrl = a.coverUri,
+                            onClick = {
+                                onOpen(
+                                    TvPage.Songs(
+                                        LibraryEntry(a.spotifyId, a.name, a.artists.ifBlank { o.name }, a.coverUri, isPlaylist = false, uri = albumUri),
+                                    ),
+                                )
+                            },
+                        )
                     }
                 }
             }
-            val related = o.relatedArtists.filter { it.id.isNotBlank() }
-            if (related.isNotEmpty()) item("related") {
-                TvShelf(stringResource(R.string.fans_also_like_section_title)) {
-                    itemsIndexed(related, key = { i, a -> "$i:${a.id}" }) { _, a ->
-                        TvAlbumCard(a.name, "", a.coverUri, 140.dp, round = true) { onOpen(TvPage.Artist(a.id, a.name)) }
+
+            if (appearsOn.isNotEmpty()) {
+                item(key = "appears_on", contentType = "shelf") {
+                    TvShelf(
+                        title = "Appears On",
+                        items = appearsOn,
+                        key = { it.spotifyId },
+                    ) { a ->
+                        val albumUri = if (':' in a.spotifyId) a.spotifyId else "spotify:album:${a.spotifyId}"
+                        TvLockup(
+                            title = a.name,
+                            subtitle = a.year.ifBlank { a.artists },
+                            artworkUrl = a.coverUri,
+                            onClick = {
+                                onOpen(
+                                    TvPage.Songs(
+                                        LibraryEntry(a.spotifyId, a.name, a.artists, a.coverUri, isPlaylist = false, uri = albumUri),
+                                    ),
+                                )
+                            },
+                        )
                     }
+                }
+            }
+
+            if (related.isNotEmpty()) {
+                item(key = "related", contentType = "shelf") {
+                    TvShelf(
+                        title = stringResource(R.string.fans_also_like_section_title),
+                        items = related,
+                        key = { it.id },
+                    ) { a ->
+                        TvLockup(
+                            title = a.name,
+                            subtitle = null,
+                            artworkUrl = a.coverUri,
+                            circle = true,
+                            width = 120.dp,
+                            onClick = { onOpen(TvPage.Artist(a.id, a.name)) },
+                        )
+                    }
+                }
+            }
+
+            if (bio.isNotBlank()) {
+                item(key = "about", contentType = "about") {
+                    TvArtistAbout(name = o.name, description = bio)
                 }
             }
         }
     }
-    LaunchedEffect(o.id) { runCatching { delay(80); playFocus.requestFocus() } }
 }
 
-/** A picture faded out towards the bottom and the left, into whatever lies under it (JetStream's MovieImageWithGradients). */
-private fun Modifier.tvFadeOut(): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        drawRect(Brush.verticalGradient(0.35f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
-        drawRect(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.25f), 0.55f to Color.Black), blendMode = BlendMode.DstIn)
+@Composable
+private fun TvArtistHero(
+    name: String,
+    artworkUrl: String?,
+    monthlyListeners: Long?,
+    height: Dp,
+    hasTracks: Boolean,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height),
+    ) {
+        if (!artworkUrl.isNullOrBlank()) {
+            TvArtwork(
+                url = artworkUrl,
+                shape = RectangleShape,
+                seed = name,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.Black,
+                                0.55f to Color.Black,
+                                1f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(tvSeedBrush(name))
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.72f),
+                                1f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(
+                        Brush.horizontalGradient(
+                            0f to Color.Black.copy(alpha = 0.56f),
+                            0.55f to Color.Transparent,
+                        ),
+                    )
+                },
+        )
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = TvDimensions.SafeMarginHorizontal, vertical = 14.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 26.dp)) {
+                Text(
+                    text = name,
+                    style = TvType.LargeTitle.copy(fontSize = 39.sp, lineHeight = 44.sp, fontWeight = FontWeight.W800),
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (monthlyListeners != null && monthlyListeners > 0) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = stringResource(R.string.monthly_listeners_text, NumberFormat.getIntegerInstance().format(monthlyListeners)),
+                        style = TvType.Callout,
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (hasTracks) {
+                TvActionRow(onPlay = onPlay, onShuffle = onShuffle)
+            }
+        }
     }
+}
 
-/** A podcast: its cover, name and publisher on the left, its episodes on the right. */
+@Composable
+private fun TvLatestRelease(
+    release: AlbumsModel,
+    artistFallback: String,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val primary = if (focused) TvGlass.OnPlatter else TvGlass.TextPrimary
+    val secondary = if (focused) TvGlass.OnPlatterSecondary else TvGlass.TextSecondary
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = TvDimensions.SafeMarginHorizontal),
+    ) {
+        Text(
+            text = "Latest Release",
+            style = TvType.Headline,
+            color = TvGlass.TextPrimary.copy(alpha = 0.88f),
+            modifier = Modifier.padding(bottom = 11.dp),
+        )
+        Row(
+            modifier = Modifier
+                .width(432.dp)
+                .height(144.dp)
+                .tvLift(interaction, RoundedCornerShape(13.dp), focusedScale = 1.05f, elevation = 16.dp)
+                .tvPlatter(interaction, resting = TvGlass.Fill)
+                .tvClick(interaction, onClick = onClick),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TvArtwork(
+                url = release.coverUri,
+                shape = RectangleShape,
+                seed = release.name,
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(144.dp),
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 19.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = if (release.year.isNotBlank()) "RELEASE · ${release.year}" else "LATEST RELEASE",
+                    style = TvType.Caption.copy(fontWeight = FontWeight.W700, letterSpacing = 0.6.sp),
+                    color = if (focused) TvGlass.OnPlatterSecondary else TvGlass.AppleRed,
+                )
+                Text(
+                    text = release.name,
+                    style = TvType.Title.copy(fontSize = 18.sp, lineHeight = 22.sp),
+                    color = primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = release.artists.ifBlank { artistFallback },
+                    style = TvType.Callout,
+                    color = secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvArtistAbout(name: String, description: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = TvDimensions.SafeMarginHorizontal),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "About $name",
+            style = TvType.Headline,
+            color = TvGlass.TextPrimary.copy(alpha = 0.88f),
+        )
+        Text(
+            text = description,
+            style = TvType.Callout.copy(lineHeight = 19.sp),
+            color = TvGlass.TextSecondary,
+            maxLines = 6,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 656.dp),
+        )
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Podcast / Audiobook Show Page
+// ─────────────────────────────────────────────────────────────────────────────
+
 @Composable
 internal fun TvShow(page: TvPage.Show, onPlayed: () -> Unit) {
     var show by remember(page) { mutableStateOf<ShowPage?>(null) }
     var failed by remember(page) { mutableStateOf(false) }
-    var attempt by remember { mutableIntStateOf(0) }
+    var attempt by remember(page) { mutableIntStateOf(0) }
+
     LaunchedEffect(page, attempt) {
         failed = false
         try {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 Graph.api.getShowPage(page.id).collect { r ->
                     when (r) {
                         is Response.Success -> show = r.data
@@ -220,16 +1001,17 @@ internal fun TvShow(page: TvPage.Show, onPlayed: () -> Unit) {
                     }
                 }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
             if (show == null) failed = true
         }
     }
+
     val s = show
     when {
-        failed && s == null -> TvRetry { attempt++ }
-        s == null -> TvShelfSkeleton(rows = 2)
+        failed && s == null -> TvErrorState(message = stringResource(R.string.search_failed), onRetry = { attempt++ })
+        s == null -> TvShelvesLoading()
         else -> TvShowPage(s) { ep ->
             SongPlayer.playSong(ep.url, contextUri = s.contextUri.ifBlank { "spotify:show:${page.id}" })
             Graph.currentSongState.updateSongState(ep.coverUri, ep.title, ep.singer, true, ep.id, 0, ep.album)
@@ -238,108 +1020,210 @@ internal fun TvShow(page: TvPage.Show, onPlayed: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvShowPage(s: ShowPage, onEpisode: (SongsModel) -> Unit) {
-    val first = remember { FocusRequester() }
     val cover = s.coverUri.ifBlank { s.show.coverUri }
-    TvBackdrop(cover, s.show.name, Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxSize().padding(start = TvSpace.detailStart, end = TvSpace.start, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(TvSpace.twoColumn)) {
-            Column(Modifier.width(TvDetailCover)) {
-                TvCover(cover, Modifier.size(TvDetailCover).shadow(24.dp, RoundedCornerShape(12.dp)), RoundedCornerShape(12.dp), seed = s.show.name)
-                Text(s.show.name, style = TvType.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = TvSpace.default))
-                if (s.show.publisher.isNotBlank()) Text(s.show.publisher, style = TvType.titleSmall, color = TvAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (s.show.description.isNotBlank()) Text(s.show.description, style = TvType.bodySmall, maxLines = 6, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = TvSpace.small + TvSpace.tiny))
-            }
-            LazyColumn(Modifier.weight(1f).focusRestorer(), contentPadding = PaddingValues(top = 4.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                itemsIndexed(s.items, key = { i, e -> "$i:${e.url}" }) { i, e ->
-                    Box(if (i == 0) Modifier.focusRequester(first) else Modifier) { TvSongRow(e, null) { onEpisode(e) } }
+    val state = rememberLazyListState()
+    TvChromeScrollEffect(state)
+    val tint = animateColorAsState(
+        targetValue = rememberDominantCardColor(cover, seed = s.show.name),
+        animationSpec = tween(420),
+        label = "showTint",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(Brush.verticalGradient(0f to tint.value.copy(alpha = 0.80f), 0.72f to Color.Transparent))
+            },
+    ) {
+        ProvideTvComfortScrolling(top = 64.dp, bottom = 58.dp) {
+            LazyColumn(
+                state = state,
+                contentPadding = PaddingValues(top = TvDimensions.ContentTop + 6.dp, bottom = 44.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                item(key = "header", contentType = "header") {
+                    TvReleaseHeader(
+                        title = s.show.name,
+                        subtitle = s.show.publisher.ifBlank { null },
+                        meta = "${s.items.size} episodes",
+                        description = stripHtml(s.show.description).ifBlank { null },
+                        artworkUrl = cover,
+                        hasTracks = s.items.isNotEmpty(),
+                        onPlay = { s.items.firstOrNull()?.let(onEpisode) },
+                        onShuffle = { if (s.items.isNotEmpty()) onEpisode(s.items.random()) },
+                        modifier = Modifier.padding(
+                            start = TvDimensions.SafeMarginHorizontal,
+                            end = TvDimensions.SafeMarginHorizontal,
+                            bottom = 16.dp,
+                        ),
+                    )
+                }
+                itemsIndexed(
+                    items = s.items,
+                    key = { i, e -> "$i:${e.url}" },
+                    contentType = { _, _ -> "episode" },
+                ) { index, ep ->
+                    TvTrackLine(
+                        song = ep,
+                        number = null,
+                        isCurrent = false,
+                        isPlaying = false,
+                        showDivider = index < s.items.lastIndex,
+                        onClick = { onEpisode(ep) },
+                        modifier = Modifier.padding(horizontal = TvDimensions.SafeMarginHorizontal),
+                    )
                 }
             }
         }
     }
-    LaunchedEffect(s.items.isNotEmpty()) { if (s.items.isNotEmpty()) runCatching { delay(80); first.requestFocus() } }
 }
 
-/** "Listen on": the Connect devices; the one playing is in the accent, a press moves the music there. */
+// ─────────────────────────────────────────────────────────────────────────────
+// Song Action Menu & Spotify Connect Devices (In-Window tvOS Modals)
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+internal fun TvSongMenuDialog(
+    song: SongsModel,
+    onDismiss: () -> Unit,
+    onPlayNow: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onGoToArtist: (() -> Unit)? = null,
+    onGoToAlbum: (() -> Unit)? = null,
+) {
+    val sleepEndsAt by SongPlayer.sleepEndsAt
+    TvOverlayDialog(
+        onDismissRequest = onDismiss,
+        title = song.title,
+        message = song.singer.ifBlank { null },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TvListRow(
+                title = stringResource(R.string.immersive_player_play),
+                leadingIcon = Icons.Rounded.PlayArrow,
+                onClick = { onPlayNow(); onDismiss() },
+                modifier = Modifier.tvInitialFocus(),
+            )
+            TvListRow(
+                title = "Add to Queue",
+                leadingIcon = Icons.AutoMirrored.Rounded.QueueMusic,
+                onClick = { onAddToQueue(); onDismiss() },
+            )
+            if (onGoToArtist != null) {
+                TvListRow(
+                    title = stringResource(R.string.immersive_player_go_to_artist),
+                    leadingIcon = Icons.Rounded.Person,
+                    onClick = { onDismiss(); onGoToArtist() },
+                )
+            }
+            if (onGoToAlbum != null) {
+                TvListRow(
+                    title = "Go to Album",
+                    leadingIcon = Icons.Rounded.Album,
+                    onClick = { onDismiss(); onGoToAlbum() },
+                )
+            }
+            TvListRow(
+                title = stringResource(R.string.tv_sleep_timer),
+                value = tvSleepLabel(sleepEndsAt),
+                leadingIcon = Icons.Rounded.Bedtime,
+                onClick = { cycleTvSleepTimer(sleepEndsAt) },
+            )
+        }
+    }
+}
+
+/** Spotify Connect devices rendered as an in-window tvOS modal (never a separate touch Dialog window). */
 @Composable
 internal fun TvDevicesDialog(onDismiss: () -> Unit) {
     var devices by remember { mutableStateOf<List<SongPlayer.ConnectDevice>?>(null) }
     LaunchedEffect(Unit) { devices = runCatching { SongPlayer.devices() }.getOrDefault(emptyList()) }
-    Dialog(onDismissRequest = onDismiss) {
-        TvDevicesList(devices) { d -> SongPlayer.transferTo(d); onDismiss() }
-    }
-}
-
-@Composable
-internal fun TvDevicesList(devices: List<SongPlayer.ConnectDevice>?, onPick: (SongPlayer.ConnectDevice) -> Unit) {
-    val first = remember { FocusRequester() }
-    Column(Modifier.width(440.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFF232327))
-        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(20.dp)).padding(14.dp)) {
-        Text(stringResource(R.string.listen_on), style = TvType.titleLarge, fontWeight = FontWeight.Bold, color = Color.White,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
-        val list = devices
-        if (list == null) TvShelfSkeletonLine()
-        else list.forEachIndexed { i, d ->
-            val playing = d.isActive || (d.isSelf && list.none { it.isActive })
-            TvDeviceRow(d, playing, if (i == 0) Modifier.focusRequester(first) else Modifier) { onPick(d) }
-        }
-        LaunchedEffect(list?.isNotEmpty()) { if (!list.isNullOrEmpty()) runCatching { delay(80); first.requestFocus() } }
-    }
-}
-
-/** A device as tv-material's ListItem: its icon on a disc and its name; light when focused. */
-@Composable
-private fun TvDeviceRow(d: SongPlayer.ConnectDevice, playing: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "deviceFocus")
-    val fg = when { playing -> TvAccent; focused -> TvInverseOnSurface; else -> Color.White }
-    Row(
-        modifier.fillMaxWidth()
-            .graphicsLayer { val sc = 1f + 0.02f * f; scaleX = sc; scaleY = sc }
-            .clip(RoundedCornerShape(12.dp)).background(TvOnSurface.copy(alpha = f))
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    TvOverlayDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.listen_on),
     ) {
-        Box(Modifier.size(44.dp).clip(CircleShape).background(if (focused) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.08f)),
-            contentAlignment = Alignment.Center) {
-            Icon(deviceIcon(d.type), null, tint = fg, modifier = Modifier.size(24.dp))
+        TvDevicesList(devices) { d ->
+            SongPlayer.transferTo(d)
+            onDismiss()
         }
-        Text(d.name, style = TvType.titleMedium, fontWeight = if (playing) FontWeight.SemiBold else FontWeight.Medium, color = fg, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp))
     }
 }
 
-private fun deviceIcon(type: String) = when (type.uppercase()) {
-    "TV", "CAST_VIDEO", "GAME_CONSOLE" -> Icons.Default.Tv
-    "SMARTPHONE", "TABLET" -> Icons.Default.Smartphone
+@Composable
+internal fun TvDevicesList(
+    devices: List<SongPlayer.ConnectDevice>?,
+    onPick: (SongPlayer.ConnectDevice) -> Unit,
+) {
+    val first = remember { FocusRequester() }
+    Column(
+        modifier = Modifier
+            .width(440.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF1C1C20))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.listen_on),
+            style = TvType.Title.copy(fontSize = 18.sp),
+            color = TvGlass.TextPrimary,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+        val list = devices
+        if (list == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 22.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                TvActivityIndicator()
+            }
+        } else if (list.isEmpty()) {
+            Text(
+                text = stringResource(R.string.nothing_here),
+                style = TvType.Callout,
+                color = TvGlass.TextSecondary,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            )
+        } else {
+            list.forEachIndexed { index, d ->
+                val playing = d.isActive || (d.isSelf && list.none { it.isActive })
+                TvListRow(
+                    title = d.name,
+                    value = if (playing) "Active" else null,
+                    leadingIcon = deviceIcon(d.type),
+                    resting = if (playing) TvGlass.AppleRed.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
+                    onClick = { onPick(d) },
+                    modifier = if (index == 0) Modifier.focusRequester(first) else Modifier,
+                )
+            }
+        }
+        LaunchedEffect(list?.isNotEmpty()) {
+            if (!list.isNullOrEmpty()) runCatching { delay(80); first.requestFocus() }
+        }
+    }
+}
+
+private fun deviceIcon(type: String): ImageVector = when (type.uppercase()) {
     "COMPUTER" -> Icons.Default.Computer
-    "CAST_AUDIO" -> Icons.Default.Cast
-    else -> Icons.Default.Speaker
+    "SMARTPHONE", "TABLET" -> Icons.Default.Smartphone
+    "TV" -> Icons.Default.Tv
+    "SPEAKER", "AVR", "STB", "AUDIO_DONGLE" -> Icons.Default.Speaker
+    else -> Icons.Default.Cast
 }
 
-@Composable
-private fun TvShelfSkeletonLine() {
-    Box(Modifier.padding(12.dp).fillMaxWidth().height(20.dp).clip(RoundedCornerShape(5.dp)).background(Color(0x1FFFFFFF)))
-}
-
-@Composable
-internal fun TvSectionTitle(title: String, modifier: Modifier = Modifier.padding(start = TvSpace.start)) {
-    // Jetcaster's section title (headline, sectionTitle padding).
-    Text(title, style = TvType.headlineSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier.padding(bottom = 4.dp))
-}
-
-/** A titled row of cards, as Jetcaster's Catalog sections: the row gives the focus back to the card it last had. */
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-internal fun TvShelf(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
-        TvSectionTitle(title, Modifier.padding(start = TvSpace.start))
-        LazyRow(Modifier.focusRestorer(), contentPadding = PaddingValues(horizontal = TvSpace.start, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(TvSpace.item), content = content)
-    }
-}
+private fun stripHtml(raw: String): String =
+    raw.replace(Regex("<[^>]*>"), "")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .trim()

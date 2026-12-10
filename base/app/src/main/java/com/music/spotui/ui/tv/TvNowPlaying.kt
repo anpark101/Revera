@@ -180,37 +180,47 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit, onBlacko
     var devices by remember { mutableStateOf(false) }
     var tuneLyrics by remember { mutableStateOf(false) }
     val tvOptimized = readTvLyricsOptimized(context)
-    if (devices) TvDevicesDialog { devices = false }
     val scope = rememberCoroutineScope()
 
-    TvPlayerScreen(
-        state = state,
-        actions = bridge.actions,
-        palette = rememberArtworkColors(state.coverUrl.ifBlank { null }),
-        onArtist = {
-            scope.launch {
-                val a = ArtistChooser.artistsOf(state.trackId, state.artist).firstOrNull { it.uri.isNotBlank() } ?: return@launch
-                val id = if (a.uri.startsWith("spotify:")) a.uri.substringAfterLast(':') else a.uri
-                onArtist(id, a.name)
-            }
-        },
-        onDevices = { devices = true },
-        onBlackout = onBlackout,
-        showLyricsTuneExternal = tuneLyrics,
-        onShowLyricsTuneChange = { tuneLyrics = it },
-        tvOptimized = tvOptimized,
-    ) { queue, modifier ->
-        if (queue) {
-            ImmersiveQueuePanel(modifier, PaddingValues(vertical = 8.dp))
-        } else {
-            ImmersiveLyricsPanel(
-                modifier = modifier,
-                contentPadding = PaddingValues(vertical = 8.dp),
-                centerFocus = true,
-                tvInteractive = true,
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = !devices },
+        ) {
+            TvPlayerScreen(
+                state = state,
+                actions = bridge.actions,
+                palette = rememberArtworkColors(state.coverUrl.ifBlank { null }),
+                onArtist = {
+                    scope.launch {
+                        val a = ArtistChooser.artistsOf(state.trackId, state.artist).firstOrNull { it.uri.isNotBlank() } ?: return@launch
+                        val id = if (a.uri.startsWith("spotify:")) a.uri.substringAfterLast(':') else a.uri
+                        onArtist(id, a.name)
+                    }
+                },
+                onDevices = { devices = true },
+                onBlackout = onBlackout,
+                showLyricsTuneExternal = tuneLyrics,
+                onShowLyricsTuneChange = { tuneLyrics = it },
                 tvOptimized = tvOptimized,
-                onAppearance = { tuneLyrics = true },
-            )
+            ) { queue, modifier ->
+                if (queue) {
+                    ImmersiveQueuePanel(modifier, PaddingValues(vertical = 8.dp))
+                } else {
+                    ImmersiveLyricsPanel(
+                        modifier = modifier,
+                        contentPadding = PaddingValues(vertical = 8.dp),
+                        centerFocus = true,
+                        tvInteractive = true,
+                        tvOptimized = tvOptimized,
+                        onAppearance = { tuneLyrics = true },
+                    )
+                }
+            }
+        }
+        if (devices) {
+            TvDevicesDialog { devices = false }
         }
     }
 }
@@ -344,7 +354,13 @@ internal fun TvPlayerScreen(
             },
     ) {
         // ── BitChord TvPlayerBackground ────────────────────────────────────────────────
-        MeshGradientBackground(palette, Modifier.fillMaxSize(), trackKey = state.title)
+        val displayState = rememberTvDisplayState()
+        val isPureBlack = displayState.playerBackdrop == TvPlayerBackdropStyle.OLED || LocalTvColors.current === TvOledPalette
+        if (isPureBlack) {
+            Box(Modifier.fillMaxSize().background(Color.Black))
+        } else {
+            MeshGradientBackground(palette, Modifier.fillMaxSize(), trackKey = state.title)
+        }
         val stagePanelShown = showLyrics || showFullQueue
         val veilAlpha by animateFloatAsState(
             targetValue = when {

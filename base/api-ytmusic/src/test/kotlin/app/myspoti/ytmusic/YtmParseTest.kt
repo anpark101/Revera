@@ -98,6 +98,49 @@ class YtmParseTest {
         assertNull(YtmParse.watchNextTrack("vidMISSING1", fixture("next")))
     }
 
+    @Test fun `full-title search card shelf song onTap and nested rows are preserved`() {
+        val answer = Json.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [{
+                            "musicCardShelfRenderer": {
+                              "title": { "runs": [{ "text": "Midnight City" }] },
+                              "subtitle": { "runs": [{ "text": "Song" }, { "text": " • " }, { "text": "M83" }, { "text": " • " }, { "text": "4:04" }] },
+                              "onTap": { "watchEndpoint": { "videoId": "vidEXACT001" } },
+                              "contents": [{
+                                "musicResponsiveListItemRenderer": {
+                                  "playlistItemData": { "videoId": "vidNESTED02" },
+                                  "flexColumns": [
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Midnight City (Live)" }] } } },
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song" }, { "text": " • " }, { "text": "M83" }, { "text": " • " }, { "text": "4:20" }] } } }
+                                  ]
+                                }
+                              }]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val songs = YtmParse.search(answer).filterIsInstance<Item.Song>().map { it.track }
+        assertEquals(listOf("ytmusic:track:vidEXACT001", "ytmusic:track:vidNESTED02"), songs.map { it.uri })
+        assertEquals("M83", songs[0].artists.single().name)
+        assertEquals(244_000L, songs[0].durationMs)
+        assertEquals("M83", songs[1].artists.single().name)
+        assertEquals(260_000L, songs[1].durationMs)
+    }
+
     @Test fun `lengths and odd answers`() {
         assertEquals(59_000L, YtmParse.lengthMs("0:59"))
         assertNull(YtmParse.lengthMs("2021"))

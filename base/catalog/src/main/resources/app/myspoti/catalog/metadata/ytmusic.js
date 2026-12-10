@@ -318,7 +318,9 @@ function collectTrackReferences(node) {
       var pageType = browsePageType(endpoint);
       var text = value.__runText || "";
       if (
-        (browseId.startsWith("UC") || pageType === "MUSIC_PAGE_TYPE_ARTIST") &&
+        (browseId.startsWith("UC") ||
+          pageType === "MUSIC_PAGE_TYPE_ARTIST" ||
+          pageType === "MUSIC_PAGE_TYPE_USER_CHANNEL") &&
         text
       ) {
         if (!seenArtists[browseId]) {
@@ -480,7 +482,8 @@ function parseItemExtended(info) {
                 var artistBrowse = run.navigationEndpoint.browseEndpoint;
                 if (
                   String(artistBrowse.browseId || "").startsWith("UC") ||
-                  browsePageType(artistBrowse) === "MUSIC_PAGE_TYPE_ARTIST"
+                  browsePageType(artistBrowse) === "MUSIC_PAGE_TYPE_ARTIST" ||
+                  browsePageType(artistBrowse) === "MUSIC_PAGE_TYPE_USER_CHANNEL"
                 ) {
                   artistParts.push(txt);
                 }
@@ -529,7 +532,8 @@ function parseItemExtended(info) {
             var subtitleBrowse = srun.navigationEndpoint.browseEndpoint;
             if (
               String(subtitleBrowse.browseId || "").startsWith("UC") ||
-              browsePageType(subtitleBrowse) === "MUSIC_PAGE_TYPE_ARTIST"
+              browsePageType(subtitleBrowse) === "MUSIC_PAGE_TYPE_ARTIST" ||
+              browsePageType(subtitleBrowse) === "MUSIC_PAGE_TYPE_USER_CHANNEL"
             ) {
               subtitleParts.push(stxt);
             }
@@ -1005,64 +1009,20 @@ function parseCollectionItem(info) {
   }
 }
 
-function parseArtistCardShelf(info) {
+function parseCardShelfItem(info) {
   try {
     if (!info || !info.musicCardShelfRenderer) return null;
     var c = info.musicCardShelfRenderer;
 
     var title = null;
+    var titleEndpoint = null;
     if (c.title && c.title.runs && c.title.runs[0]) {
       title = c.title.runs[0].text;
+      titleEndpoint = c.title.runs[0].navigationEndpoint || null;
+    } else if (c.title && c.title.simpleText) {
+      title = c.title.simpleText;
     }
-
-    var browseId = null;
-    if (
-      c.title &&
-      c.title.runs &&
-      c.title.runs[0] &&
-      c.title.runs[0].navigationEndpoint
-    ) {
-      var navEp = c.title.runs[0].navigationEndpoint;
-      if (navEp.browseEndpoint && navEp.browseEndpoint.browseId) {
-        browseId = navEp.browseEndpoint.browseId;
-      }
-    }
-    // Alternative: check onTap or buttons
-    if (!browseId && c.onTap && c.onTap.browseEndpoint) {
-      browseId = c.onTap.browseEndpoint.browseId;
-    }
-    if (!browseId && c.buttons && c.buttons.length > 0) {
-      for (var bi = 0; bi < c.buttons.length; bi++) {
-        var btn = c.buttons[bi];
-        if (
-          btn &&
-          btn.buttonRenderer &&
-          btn.buttonRenderer.navigationEndpoint &&
-          btn.buttonRenderer.navigationEndpoint.browseEndpoint
-        ) {
-          browseId =
-            btn.buttonRenderer.navigationEndpoint.browseEndpoint.browseId;
-          break;
-        }
-      }
-    }
-
-    // Check if this is an artist (browseId starts with UC)
-    if (!browseId || !browseId.startsWith("UC")) {
-      return null;
-    }
-
     if (!title) return null;
-
-    // Extract subtitle (e.g., "45M monthly audience")
-    var subtitle = "";
-    if (c.subtitle && c.subtitle.runs) {
-      subtitle = c.subtitle.runs
-        .map(function (r) {
-          return r.text;
-        })
-        .join("");
-    }
 
     var thumbRaw = null;
     if (
@@ -1074,34 +1034,173 @@ function parseArtistCardShelf(info) {
         c.thumbnail.musicThumbnailRenderer.thumbnail.thumbnails,
       );
     }
-    var thumb = makeSquareThumb(thumbRaw);
-    thumb = normalizeUrl(thumb) || null;
+    var thumb = normalizeUrl(makeSquareThumb(thumbRaw)) || null;
 
-    L("info", "parseArtistCardShelf found artist", {
-      id: browseId,
-      name: title,
-      subtitle: subtitle,
+    var browseInfo = titleEndpoint
+      ? extractBrowseInfoFromEndpoint(titleEndpoint)
+      : null;
+    if (!browseInfo && c.onTap) {
+      browseInfo = extractBrowseInfoFromEndpoint(c.onTap);
+    }
+    if (!browseInfo && Array.isArray(c.buttons)) {
+      for (var bi = 0; bi < c.buttons.length && !browseInfo; bi++) {
+        var btn = c.buttons[bi] && c.buttons[bi].buttonRenderer;
+        if (btn) {
+          browseInfo =
+            extractBrowseInfoFromEndpoint(btn.navigationEndpoint) ||
+            extractBrowseInfoFromEndpoint(btn.command);
+        }
+      }
+    }
+
+    var subtitleRuns = (c.subtitle && c.subtitle.runs) || [];
+    var subtitle = subtitleRuns
+      .map(function (r) {
+        return r.text;
+      })
+      .join("");
+
+    if (browseInfo && browseInfo.browseId) {
+      if (String(browseInfo.browseId).indexOf("MPED") === 0) return null;
+      if (browseInfo.type === "artist") {
+        return {
+          id: browseInfo.browseId,
+          title: String(title),
+          artist: String(title),
+          thumbnail: thumb,
+          item_type: "artist",
+          album_type: "artist",
+          source: "youtube",
+        };
+      }
+      if (browseInfo.type === "album" || browseInfo.type === "playlist") {
+        var parts = subtitle ? subtitle.split(" • ") : [];
+        var cArtist = parts.length >= 2 ? parts[1].trim() : "";
+        var cYear =
+          parts.length >= 3 && /^\d{4}$/.test(parts[2].trim())
+            ? parts[2].trim()
+            : "";
+        return {
+          id: browseInfo.browseId,
+          title: String(title),
+          artist: cArtist,
+          album_type: browseInfo.type,
+          year: cYear,
+          thumbnail: thumb,
+          item_type: browseInfo.type,
+          source: "youtube",
+        };
+      }
+    }
+
+    var videoId = titleEndpoint
+      ? extractVideoIdFromEndpoint(titleEndpoint)
+      : null;
+    if (!videoId && c.onTap) videoId = extractVideoIdFromEndpoint(c.onTap);
+    if (
+      !videoId &&
+      c.thumbnailOverlay &&
+      c.thumbnailOverlay.musicItemThumbnailOverlayRenderer &&
+      c.thumbnailOverlay.musicItemThumbnailOverlayRenderer.content &&
+      c.thumbnailOverlay.musicItemThumbnailOverlayRenderer.content
+        .musicPlayButtonRenderer
+    ) {
+      videoId = extractVideoIdFromEndpoint(
+        c.thumbnailOverlay.musicItemThumbnailOverlayRenderer.content
+          .musicPlayButtonRenderer.playNavigationEndpoint,
+      );
+    }
+    if (!videoId && Array.isArray(c.buttons)) {
+      for (var vbi = 0; vbi < c.buttons.length && !videoId; vbi++) {
+        var vbtn = c.buttons[vbi] && c.buttons[vbi].buttonRenderer;
+        if (vbtn) {
+          videoId =
+            extractVideoIdFromEndpoint(vbtn.command) ||
+            extractVideoIdFromEndpoint(vbtn.navigationEndpoint);
+        }
+      }
+    }
+    if (!videoId) return null;
+
+    // Collect references only from the card header (subtitle), never from c.contents
+    var refs = collectTrackReferences({ subtitle: c.subtitle });
+    var artistNames = refs.artists.map(function (a) {
+      return a.name;
     });
+    if (artistNames.length === 0) {
+      for (var si = 0; si < subtitleRuns.length; si++) {
+        var srun = subtitleRuns[si];
+        var stxt = srun && srun.text ? String(srun.text).trim() : "";
+        if (!stxt || stxt === "•" || stxt === "," || stxt === "&") continue;
+        var low = stxt.toLowerCase();
+        if (
+          low === "song" ||
+          low === "video" ||
+          low === "single" ||
+          low === "album" ||
+          low === "ep" ||
+          low === "playlist"
+        )
+          continue;
+        if (/^\d{4}$/.test(stxt) || /^\d{1,2}:\d{2}(:\d{2})?$/.test(stxt))
+          continue;
+        if (
+          /^\d+(\.\d+)?[KMB]?\s*(views|plays|listeners|subscribers|monthly audience)/i.test(
+            stxt,
+          )
+        )
+          continue;
+        if (stxt.length > 1) artistNames.push(stxt);
+      }
+    }
+    var durationSec = 0;
+    for (var di = 0; di < subtitleRuns.length; di++) {
+      var dtxt =
+        subtitleRuns[di] && subtitleRuns[di].text
+          ? String(subtitleRuns[di].text).trim()
+          : "";
+      if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(dtxt)) {
+        durationSec = parseDurationText(dtxt);
+        break;
+      }
+    }
 
     return {
-      id: browseId,
+      id: String(videoId),
       title: String(title),
-      artist: String(title), // For artists, artist name is the title
+      artist: uniqueStrings(artistNames).join(", "),
+      album: String(refs.album_name || ""),
+      album_artist: "",
+      artist_id: refs.artists.length ? refs.artists[0].id : "",
+      artist_url: refs.artists.length
+        ? "https://music.youtube.com/channel/" + refs.artists[0].id
+        : "",
+      album_id: refs.album_id,
+      album_url: refs.album_id
+        ? "https://music.youtube.com/browse/" + refs.album_id
+        : "",
+      external_urls: "https://music.youtube.com/watch?v=" + String(videoId),
+      external_links: {
+        youtube: "https://music.youtube.com/watch?v=" + String(videoId),
+      },
+      duration: Number(durationSec || 0),
       thumbnail: thumb,
-      item_type: "artist",
-      album_type: "artist",
+      explicit: hasExplicitBadge(c),
+      credits_id: refs.credits_id || "MPTC" + String(videoId),
       source: "youtube",
+      item_type: "track",
     };
   } catch (e) {
-    L("warn", "parseArtistCardShelf error", String(e));
+    L("warn", "parseCardShelfItem error", String(e));
     return null;
   }
 }
 
 function parseSearchItem(info) {
   if (info && info.musicCardShelfRenderer) {
-    var artistCard = parseArtistCardShelf(info);
-    if (artistCard) return artistCard;
+    var cardItem = parseCardShelfItem(info);
+    if (cardItem) return cardItem;
+    return null;
   }
 
   var collection = parseCollectionItem(info);
@@ -1664,6 +1763,22 @@ function customSearchSync(query, options) {
           sanitized.length,
           "items",
         );
+      } else if (!isFiltered && sanitized.length > 0) {
+        var hasTracks = sanitized.some(function (item) {
+          return item && item.item_type === "track";
+        });
+        if (!hasTracks) {
+          var fallbackSongs = performSearchSync(query, YT_SEARCH_PARAMS.tracks);
+          if (Array.isArray(fallbackSongs) && fallbackSongs.length > 0) {
+            var extraTracks = fallbackSongs
+              .map(sanitizeTrackBeforeReturn)
+              .filter(function (x) {
+                return x && x.item_type === "track";
+              })
+              .map(stripUrlLikeFields);
+            sanitized = extraTracks.concat(sanitized);
+          }
+        }
       }
 
       if (sanitized.length > 0) {
