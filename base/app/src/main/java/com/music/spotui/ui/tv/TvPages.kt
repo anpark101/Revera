@@ -1117,7 +1117,7 @@ internal fun TvSongMenuDialog(
             )
             if (onGoToArtist != null) {
                 TvListRow(
-                    title = stringResource(R.string.immersive_player_go_to_artist),
+                    title = "Go to Artist",
                     leadingIcon = Icons.Rounded.Person,
                     onClick = { onDismiss(); onGoToArtist() },
                 )
