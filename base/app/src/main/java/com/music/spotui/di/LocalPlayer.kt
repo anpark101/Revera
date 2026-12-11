@@ -185,15 +185,18 @@ object LocalPlayer {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun publishNerdStats(p: ExoPlayer) {
         val cur = current()
+        val uriStr = cur?.uri?.toString().orEmpty()
         val source = when {
             cur == null -> ""
             cur.isRadio -> "Live Radio"
-            cur.uri.startsWith("file:") || cur.uri.startsWith("content:") -> "Local File"
-            else -> com.music.spotui.extensions.ExtensionAudio.activeName.value ?: "Downloaded / Local"
+            cur.uri.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME ->
+                com.music.spotui.extensions.ExtensionAudio.streamedBy(cur) ?: "Extension"
+            cur.uri.scheme == "file" || cur.uri.scheme == "content" -> "Local / Downloaded"
+            else -> "Local Player"
         }
         val offloadOn = p.trackSelectionParameters.audioOffloadPreferences.audioOffloadMode ==
             androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-        NerdStats.updateFromExo(p.audioFormat, source, offloadOn, cur?.uri.orEmpty())
+        NerdStats.updateFromExo(p.audioFormat, source, offloadOn, uriStr)
     }
 
     /** Re-routes active ExoPlayer instances when USB DAC preference or plugged state changes. */
