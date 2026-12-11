@@ -36,12 +36,14 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -62,11 +64,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
@@ -956,6 +960,7 @@ internal fun TvSegmented(
         modifier = modifier
             .clip(CircleShape)
             .background(if (reduceTransparency) TvGlass.BarSolid else TvGlass.Bar)
+            .horizontalScroll(rememberScrollState())
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1022,7 +1027,7 @@ internal fun TvListRow(
                 text = title,
                 style = TvType.Body,
                 color = titleColor,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
@@ -1042,6 +1047,7 @@ internal fun TvListRow(
                 color = secondaryColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 180.dp),
             )
         }
         if (trailingIcon != null) {
@@ -1432,7 +1438,7 @@ internal fun TvOverlayDialog(
         animationSpec = tween(220),
         label = "tvDialogIn",
     )
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(20f)
@@ -1441,16 +1447,20 @@ internal fun TvOverlayDialog(
             .pointerInput(Unit) { detectTapGestures { onDismissRequest() } },
         contentAlignment = Alignment.Center,
     ) {
+        val clampedWidth = width.coerceAtMost((maxWidth - 36.dp).coerceAtLeast(240.dp))
+        val clampedMaxHeight = (maxHeight - 24.dp).coerceAtLeast(180.dp)
         Column(
             modifier = modifier
-                .width(width)
+                .width(clampedWidth)
+                .heightIn(max = clampedMaxHeight)
                 .graphicsLayer {
                     val s = 0.96f + 0.04f * progress
                     scaleX = s
                     scaleY = s
                 }
                 .pointerInput(Unit) { detectTapGestures { } }
-                .padding(vertical = 26.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
@@ -1468,7 +1478,7 @@ internal fun TvOverlayDialog(
                     textAlign = TextAlign.Center,
                 )
             }
-            Spacer(modifier = Modifier.height(21.dp))
+            Spacer(modifier = Modifier.height(18.dp))
             content()
         }
     }
@@ -1575,34 +1585,60 @@ internal fun TvTopBar(
         Modifier
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 18.dp, start = TvDimensions.SafeMarginHorizontal, end = TvDimensions.SafeMarginHorizontal),
+            .padding(
+                top = 18.dp,
+                start = TvDimensions.SafeMarginHorizontal,
+                end = TvDimensions.SafeMarginHorizontal,
+            ),
     ) {
-        Icon(
-            painter = painterResource(R.drawable.msp_ic_notification),
-            contentDescription = stringResource(R.string.brand_name),
-            tint = TvGlass.TextPrimary,
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .size(24.dp),
-        )
+        val showSideChrome = maxWidth >= 820.dp
+        val maxBarWidth = if (showSideChrome) {
+            (maxWidth - 96.dp).coerceAtLeast(320.dp)
+        } else {
+            maxWidth
+        }
 
-        TvAvatarButton(
-            imageUrl = avatarUrl,
-            onClick = { (onOpenAccount ?: { onSelect(TvTab.Settings) }).invoke() },
-            modifier = Modifier.align(Alignment.CenterEnd).then(downToContent),
-        )
+        if (showSideChrome) {
+            Icon(
+                painter = painterResource(R.drawable.msp_ic_notification),
+                contentDescription = stringResource(R.string.brand_name),
+                tint = TvGlass.TextPrimary,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(24.dp),
+            )
+
+            TvAvatarButton(
+                imageUrl = avatarUrl,
+                onClick = { (onOpenAccount ?: { onSelect(TvTab.Settings) }).invoke() },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .focusProperties { right = FocusRequester.Cancel }
+                    .then(downToContent),
+            )
+        }
 
         Row(
             modifier = Modifier
                 .align(Alignment.Center)
+                .widthIn(max = maxBarWidth)
                 .clip(CircleShape)
                 .background(if (reduceTransparency) TvGlass.BarSolid else TvGlass.Bar)
-                .padding(4.dp)
-                .then(if (tabFocus != null) Modifier.focusRestorer { tabFocus } else Modifier)
-                .focusGroup(),
+                .then(
+                    if (tabFocus != null) {
+                        Modifier.focusProperties {
+                            onEnter = { runCatching { tabFocus.requestFocus() } }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .focusGroup()
+                .horizontalScroll(rememberScrollState())
+                .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1612,7 +1648,7 @@ internal fun TvTopBar(
                 if (autoSwitchTabs) {
                     LaunchedEffect(focused) {
                         if (focused && selected != tab) {
-                            delay(150)
+                            delay(140)
                             (onHoverSelect ?: onSelect)(tab)
                         }
                     }
@@ -1622,9 +1658,9 @@ internal fun TvTopBar(
                     selected = selected == tab,
                     interactionSource = interaction,
                     onClick = { onSelect(tab) },
-                    modifier = downToContent.then(
-                        if (tabFocus != null && selected == tab) Modifier.focusRequester(tabFocus) else Modifier,
-                    ),
+                    modifier = downToContent
+                        .then(if (tab == TvTab.Home) Modifier.focusProperties { left = FocusRequester.Cancel } else Modifier)
+                        .then(if (tabFocus != null && selected == tab) Modifier.focusRequester(tabFocus) else Modifier),
                 )
             }
 
@@ -1665,23 +1701,47 @@ internal fun TvTopBar(
                     if (tabFocus != null && selected == TvTab.NowPlaying) Modifier.focusRequester(tabFocus) else Modifier,
                 ),
             )
+
+            val searchInteraction = remember { MutableInteractionSource() }
+            val searchFocused by searchInteraction.collectIsFocusedAsState()
+            if (autoSwitchTabs) {
+                LaunchedEffect(searchFocused) {
+                    if (searchFocused && selected != TvTab.Search) {
+                        delay(140)
+                        (onHoverSelect ?: onSelect)(TvTab.Search)
+                    }
+                }
+            }
             TvTabIcon(
                 icon = Icons.Rounded.Search,
                 contentDescription = labels[TvTab.Search] ?: "Search",
                 selected = selected == TvTab.Search,
+                interactionSource = searchInteraction,
                 onClick = { onSelect(TvTab.Search) },
                 modifier = downToContent.then(
                     if (tabFocus != null && selected == TvTab.Search) Modifier.focusRequester(tabFocus) else Modifier,
                 ),
             )
+
+            val settingsInteraction = remember { MutableInteractionSource() }
+            val settingsFocused by settingsInteraction.collectIsFocusedAsState()
+            if (autoSwitchTabs) {
+                LaunchedEffect(settingsFocused) {
+                    if (settingsFocused && selected != TvTab.Settings) {
+                        delay(140)
+                        (onHoverSelect ?: onSelect)(TvTab.Settings)
+                    }
+                }
+            }
             TvTabIcon(
                 icon = Icons.Rounded.Settings,
                 contentDescription = labels[TvTab.Settings] ?: "Settings",
                 selected = selected == TvTab.Settings,
+                interactionSource = settingsInteraction,
                 onClick = { onSelect(TvTab.Settings) },
-                modifier = downToContent.then(
-                    if (tabFocus != null && selected == TvTab.Settings) Modifier.focusRequester(tabFocus) else Modifier,
-                ),
+                modifier = downToContent
+                    .then(if (!showSideChrome) Modifier.focusProperties { right = FocusRequester.Cancel } else Modifier)
+                    .then(if (tabFocus != null && selected == TvTab.Settings) Modifier.focusRequester(tabFocus) else Modifier),
             )
         }
     }

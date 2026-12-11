@@ -59,15 +59,15 @@ internal fun UiScalePage(back: () -> Unit) {
                     TextButton(
                         enabled = current > 0.81f,
                         onClick = { UiScalePref.step(ctx, -1) },
-                    ) { Text("Zoom Out (−)", style = Immersive.Body.copy(color = Immersive.Accent)) }
+                    ) { Text("− 10%", style = Immersive.Body.copy(color = Immersive.Accent)) }
                     TextButton(
                         enabled = abs(current - 1.0f) > 0.01f,
                         onClick = { UiScalePref.set(ctx, 1.0f) },
-                    ) { Text("Reset 100%", style = Immersive.Body.copy(color = Immersive.TextSecondary)) }
+                    ) { Text("100%", style = Immersive.Body.copy(color = Immersive.TextSecondary)) }
                     TextButton(
                         enabled = current < 1.49f,
                         onClick = { UiScalePref.step(ctx, 1) },
-                    ) { Text("Zoom In (+)", style = Immersive.Body.copy(color = Immersive.Accent)) }
+                    ) { Text("+ 10%", style = Immersive.Body.copy(color = Immersive.Accent)) }
                 }
             }
         }

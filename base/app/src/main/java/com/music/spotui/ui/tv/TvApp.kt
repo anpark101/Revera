@@ -20,11 +20,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -99,6 +101,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.myspoti.api.best
 import app.myspoti.engine.R
@@ -203,6 +206,7 @@ fun TvApp() {
 
         val tabFocus = remember { FocusRequester() }
         val contentFocus = remember { FocusRequester() }
+        val detailFocus = remember { FocusRequester() }
         val homeFirstFocus = remember { FocusRequester() }
         val exploreFirstFocus = remember { FocusRequester() }
         val libraryFirstFocus = remember { FocusRequester() }
@@ -264,6 +268,14 @@ fun TvApp() {
             if (!pinLocked) {
                 delay(60)
                 runCatching { tabFocus.requestFocus() }
+            }
+        }
+
+        // Returning to the tab bar brings the current page back to its top, matching BitChord's TvMainShell.
+        LaunchedEffect(tabHasFocus) {
+            if (tabHasFocus) {
+                chrome.contentScrolled = false
+                chrome.scrollToTopRequests++
             }
         }
 
@@ -349,218 +361,258 @@ fun TvApp() {
             label = "tvTopBarProgress",
         )
 
-        val activeTabDownFocus = when {
-            detailStack.isNotEmpty() -> contentFocus
-            currentTab == TvTab.Home -> homeFirstFocus
-            currentTab == TvTab.Explore -> exploreFirstFocus
-            currentTab == TvTab.Library -> libraryFirstFocus
-            currentTab == TvTab.Search -> searchFieldFocus
-            currentTab == TvTab.Settings -> settingsFirstFocus
-            else -> contentFocus
-        }
+        val activeDetail = detailStack.lastOrNull()
 
-        CompositionLocalProvider(LocalTvChrome provides chrome) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .tvCanvas(artworkUrl = currentCover),
-            ) {
-                val activeDetail = detailStack.lastOrNull()
-
-                // Keep active tab mounted behind detailStack & Now Playing so scroll/focus state never resets
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .tvCanvas(artworkUrl = currentCover),
+        ) {
+            // Main browse shell scoped to LocalTvChrome (kept strictly separate from Now Playing,
+            // matching BitChord's TvApp.kt so Now Playing controls never overwrite chrome.lastFocused).
+            CompositionLocalProvider(LocalTvChrome provides chrome) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .focusRequester(contentFocus)
-                        .graphicsLayer { alpha = if (!covered && activeDetail == null) 1f else 0f }
-                        .focusProperties {
-                            canFocus = !covered && !modalOpen && activeDetail == null
-                            onEnter = { if (covered || modalOpen || activeDetail != null) cancelFocusChange() }
-                        },
-                ) {
-                    stateHolder.SaveableStateProvider(currentTab.name) {
-                        when (currentTab) {
-                            TvTab.Home -> TvHome(
-                                onOpen = pushDetail,
-                                firstFocus = homeFirstFocus,
-                                onLongPressSong = openSongMenu,
-                            )
-                            TvTab.Explore -> TvExplore(
-                                onOpen = pushDetail,
-                                firstFocus = exploreFirstFocus,
-                            )
-                            TvTab.Library -> TvLibrary(
-                                onOpen = pushDetail,
-                                onPlayed = onPlayed,
-                                firstFocus = libraryFirstFocus,
-                                onLongPressSong = openSongMenu,
-                            )
-                            TvTab.Extensions -> TvExtensions()
-                            TvTab.Search -> TvSearch(
-                                onOpen = pushDetail,
-                                onPlayed = onPlayed,
-                                fieldFocus = searchFieldFocus,
-                                onLongPressSong = openSongMenu,
-                            )
-                            TvTab.Settings -> TvSettings(
-                                onBlackout = { blackout = true },
-                                contentFocus = settingsFirstFocus,
-                            )
-                            TvTab.NowPlaying -> Unit
-                        }
-                    }
-                }
-
-                // Detail page layer
-                if (activeDetail != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = if (covered) 0f else 1f }
-                            .focusProperties {
-                                canFocus = !covered && !modalOpen
-                                onEnter = { if (covered || modalOpen) cancelFocusChange() }
-                            },
-                    ) {
-                        when (activeDetail) {
-                            is TvPage.Songs -> TvSongs(
-                                entry = activeDetail.entry,
-                                onPlayed = onPlayed,
-                                onLongPressSong = openSongMenu,
-                            )
-                            is TvPage.Artist -> TvArtist(
-                                page = activeDetail,
-                                onOpen = pushDetail,
-                                onPlayed = onPlayed,
-                                onLongPressSong = openSongMenu,
-                            )
-                            is TvPage.Show -> TvShow(page = activeDetail, onPlayed = onPlayed)
-                        }
-                    }
-                }
-
-                // Now Playing overlay
-                AnimatedVisibility(
-                    visible = showNowPlaying,
-                    enter = fadeIn(TvMotion.ScreenEnter),
-                    exit = fadeOut(TvMotion.ScreenExit),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .focusProperties { canFocus = !modalOpen },
-                    ) {
-                        TvNowPlaying(
-                            onArtist = { id, name ->
-                                showNowPlaying = false
-                                detailStack.clear()
-                                focusBeforePush.clear()
-                                pushDetail(TvPage.Artist(id, name))
-                            },
-                            onBlackout = { blackout = true },
-                        )
-                    }
-                }
-
-                // Permanently mounted TvTopBar (never unmounts, so tabFocus & focus memory never break!)
-                TvTopBar(
-                    selected = currentTab,
-                    labels = labels,
-                    onSelect = ::activateTab,
-                    onHoverSelect = ::hoverSelectTab,
-                    tabFocus = tabFocus,
-                    contentFocus = activeTabDownFocus,
-                    avatarUrl = ProfileCache.imageUrl,
-                    autoSwitchTabs = detailStack.isEmpty(),
-                    nowPlayingTitle = currentTitle.takeIf { it.isNotBlank() },
-                    nowPlayingCoverUrl = currentCover.takeIf { it.isNotBlank() },
-                    nowPlayingIsPlaying = isPlaying,
-                    onOpenAccount = { activateTab(TvTab.Settings) },
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .graphicsLayer {
-                            alpha = barProgress
-                            translationY = -(1f - barProgress) * 64.dp.toPx()
-                        }
+                        .graphicsLayer { alpha = if (covered) 0f else 1f }
                         .focusProperties {
                             canFocus = !covered && !modalOpen
                             onEnter = { if (covered || modalOpen) cancelFocusChange() }
                         }
-                        .onFocusChanged {
-                            tabHasFocus = it.hasFocus
-                            if (it.hasFocus) chrome.contentScrolled = false
-                        },
-                )
-
-                val activeSongMenu = songMenu
-                if (activeSongMenu != null) {
-                    TvSongMenuDialog(
-                        song = activeSongMenu,
-                        onDismiss = { songMenu = null },
-                        onPlayNow = {
-                            playTvSong(activeSongMenu, null, listOf(activeSongMenu))
-                            openNowPlaying()
-                        },
-                        onAddToQueue = {
-                            val trackId = activeSongMenu.spotifyTrackId.ifBlank {
-                                activeSongMenu.url.removePrefix("spotify:track:")
-                            }
-                            SongPlayer.addToQueue(trackId)
-                        },
-                        onGoToArtist = activeSongMenu.artistIds.firstOrNull()?.takeIf { it.isNotBlank() }?.let { artistId ->
-                            {
-                                showNowPlaying = false
-                                pushDetail(TvPage.Artist(artistId, activeSongMenu.singer.substringBefore(',').trim()))
-                            }
-                        },
-                        onGoToAlbum = activeSongMenu.albumId.takeIf { it.isNotBlank() }?.let { albumId ->
-                            {
-                                showNowPlaying = false
-                                pushDetail(
-                                    TvPage.Songs(
-                                        LibraryEntry(
-                                            albumId,
-                                            activeSongMenu.album.ifBlank { activeSongMenu.title },
-                                            activeSongMenu.singer,
-                                            activeSongMenu.coverUri,
-                                            isPlaylist = false,
-                                            uri = if (':' in albumId) albumId else "spotify:album:$albumId",
-                                        ),
-                                    ),
-                                )
-                            }
-                        },
-                    )
-                }
-
-                if (pinLocked) {
-                    TvPinDialog(
-                        expectedPin = display.profilePin,
-                        title = "Enter Profile PIN",
-                        subtitle = "Enter your 4-digit PIN to unlock Revera",
-                        onSuccess = { pinUnlocked = true },
-                    )
-                }
-
-                if (blackout) {
-                    val wakeFocus = remember { FocusRequester() }
-                    LaunchedEffect(Unit) { runCatching { delay(50); wakeFocus.requestFocus() } }
+                        .focusGroup(),
+                ) {
+                    // Keep active tab mounted behind detailStack & Now Playing so scroll/focus state never resets
                     Box(
-                        Modifier
+                        modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black)
-                            .pointerInput(Unit) { detectTapGestures { blackout = false } }
-                            .onPreviewKeyEvent { e ->
-                                if (e.type == KeyEventType.KeyDown) {
-                                    blackout = false
-                                    return@onPreviewKeyEvent true
-                                }
-                                false
+                            .graphicsLayer { alpha = if (activeDetail == null) 1f else 0f }
+                            .focusProperties {
+                                canFocus = !covered && !modalOpen && activeDetail == null
+                                onEnter = { if (covered || modalOpen || activeDetail != null) cancelFocusChange() }
                             }
-                            .focusRequester(wakeFocus)
-                            .focusable(),
+                            .focusGroup(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .focusRequester(contentFocus)
+                                .focusProperties { up = tabFocus }
+                                .focusGroup(),
+                        ) {
+                            stateHolder.SaveableStateProvider(currentTab.name) {
+                                when (currentTab) {
+                                    TvTab.Home -> TvHome(
+                                        onOpen = pushDetail,
+                                        firstFocus = homeFirstFocus,
+                                        onLongPressSong = openSongMenu,
+                                    )
+                                    TvTab.Explore -> TvExplore(
+                                        onOpen = pushDetail,
+                                        firstFocus = exploreFirstFocus,
+                                    )
+                                    TvTab.Library -> TvLibrary(
+                                        onOpen = pushDetail,
+                                        onPlayed = onPlayed,
+                                        firstFocus = libraryFirstFocus,
+                                        onLongPressSong = openSongMenu,
+                                    )
+                                    TvTab.Extensions -> TvExtensions()
+                                    TvTab.Search -> TvSearch(
+                                        onOpen = pushDetail,
+                                        onPlayed = onPlayed,
+                                        fieldFocus = searchFieldFocus,
+                                        onLongPressSong = openSongMenu,
+                                    )
+                                    TvTab.Settings -> TvSettings(
+                                        onBlackout = { blackout = true },
+                                        contentFocus = settingsFirstFocus,
+                                    )
+                                    TvTab.NowPlaying -> Unit
+                                }
+                            }
+                        }
+                    }
+
+                    // Detail page layer
+                    if (activeDetail != null) {
+                        androidx.compose.runtime.key(activeDetail) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .focusRequester(detailFocus)
+                                    .focusProperties {
+                                        up = tabFocus
+                                        canFocus = !covered && !modalOpen
+                                        onEnter = { if (covered || modalOpen) cancelFocusChange() }
+                                    }
+                                    .focusGroup(),
+                            ) {
+                                when (activeDetail) {
+                                    is TvPage.Songs -> TvSongs(
+                                        entry = activeDetail.entry,
+                                        onPlayed = onPlayed,
+                                        onLongPressSong = openSongMenu,
+                                    )
+                                    is TvPage.Artist -> TvArtist(
+                                        page = activeDetail,
+                                        onOpen = pushDetail,
+                                        onPlayed = onPlayed,
+                                        onLongPressSong = openSongMenu,
+                                    )
+                                    is TvPage.Show -> TvShow(page = activeDetail, onPlayed = onPlayed)
+                                }
+                            }
+                        }
+                    }
+
+                    // Permanently mounted TvTopBar (never unmounts, so tabFocus & focus memory never break!)
+                    TvTopBar(
+                        selected = currentTab,
+                        labels = labels,
+                        onSelect = ::activateTab,
+                        onHoverSelect = ::hoverSelectTab,
+                        tabFocus = tabFocus,
+                        contentFocus = if (activeDetail != null) detailFocus else contentFocus,
+                        avatarUrl = ProfileCache.imageUrl,
+                        autoSwitchTabs = detailStack.isEmpty(),
+                        nowPlayingTitle = currentTitle.takeIf { it.isNotBlank() },
+                        nowPlayingCoverUrl = currentCover.takeIf { it.isNotBlank() },
+                        nowPlayingIsPlaying = isPlaying,
+                        onOpenAccount = { activateTab(TvTab.Settings) },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .zIndex(10f)
+                            .graphicsLayer {
+                                alpha = barProgress
+                                translationY = -(1f - barProgress) * 64.dp.toPx()
+                            }
+                            .focusProperties {
+                                canFocus = !covered && !modalOpen
+                                onEnter = { if (covered || modalOpen) cancelFocusChange() }
+                            }
+                            .onFocusChanged { tabHasFocus = it.hasFocus },
                     )
                 }
+            }
+
+            // Now Playing overlay (outside LocalTvChrome, matching BitChord's TvApp.kt)
+            AnimatedVisibility(
+                visible = showNowPlaying,
+                enter = fadeIn(TvMotion.ScreenEnter),
+                exit = fadeOut(TvMotion.ScreenExit),
+                modifier = Modifier.zIndex(15f),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusProperties {
+                            canFocus = showNowPlaying && !modalOpen
+                            onEnter = { if (!showNowPlaying || modalOpen) cancelFocusChange() }
+                        }
+                        .focusGroup(),
+                ) {
+                    TvNowPlaying(
+                        active = showNowPlaying && !modalOpen,
+                        onClose = {
+                            showNowPlaying = false
+                            chrome.epoch++
+                        },
+                        onArtist = { id, name ->
+                            showNowPlaying = false
+                            detailStack.clear()
+                            focusBeforePush.clear()
+                            pushDetail(TvPage.Artist(id, name))
+                        },
+                        onAlbum = { id, name, coverUrl ->
+                            showNowPlaying = false
+                            detailStack.clear()
+                            focusBeforePush.clear()
+                            pushDetail(
+                                TvPage.Songs(
+                                    LibraryEntry(
+                                        id,
+                                        name,
+                                        "",
+                                        coverUrl,
+                                        isPlaylist = false,
+                                        uri = if (':' in id) id else "spotify:album:$id",
+                                    ),
+                                ),
+                            )
+                        },
+                        onBlackout = { blackout = true },
+                    )
+                }
+            }
+
+            val activeSongMenu = songMenu
+            if (activeSongMenu != null) {
+                TvSongMenuDialog(
+                    song = activeSongMenu,
+                    onDismiss = { songMenu = null },
+                    onPlayNow = {
+                        playTvSong(activeSongMenu, null, listOf(activeSongMenu))
+                        openNowPlaying()
+                    },
+                    onAddToQueue = {
+                        val trackId = activeSongMenu.spotifyTrackId.ifBlank {
+                            activeSongMenu.url.removePrefix("spotify:track:")
+                        }
+                        SongPlayer.addToQueue(trackId)
+                    },
+                    onGoToArtist = activeSongMenu.artistIds.firstOrNull()?.takeIf { it.isNotBlank() }?.let { artistId ->
+                        {
+                            showNowPlaying = false
+                            pushDetail(TvPage.Artist(artistId, activeSongMenu.singer.substringBefore(',').trim()))
+                        }
+                    },
+                    onGoToAlbum = activeSongMenu.albumId.takeIf { it.isNotBlank() }?.let { albumId ->
+                        {
+                            showNowPlaying = false
+                            pushDetail(
+                                TvPage.Songs(
+                                    LibraryEntry(
+                                        albumId,
+                                        activeSongMenu.album.ifBlank { activeSongMenu.title },
+                                        activeSongMenu.singer,
+                                        activeSongMenu.coverUri,
+                                        isPlaylist = false,
+                                        uri = if (':' in albumId) albumId else "spotify:album:$albumId",
+                                    ),
+                                ),
+                            )
+                        }
+                    },
+                )
+            }
+
+            if (pinLocked) {
+                TvPinDialog(
+                    expectedPin = display.profilePin,
+                    title = "Enter Profile PIN",
+                    subtitle = "Enter your 4-digit PIN to unlock Revera",
+                    onSuccess = { pinUnlocked = true },
+                )
+            }
+
+            if (blackout) {
+                val wakeFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { delay(50); wakeFocus.requestFocus() } }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .pointerInput(Unit) { detectTapGestures { blackout = false } }
+                        .onPreviewKeyEvent { e ->
+                            if (e.type == KeyEventType.KeyDown) {
+                                blackout = false
+                                return@onPreviewKeyEvent true
+                            }
+                            false
+                        }
+                        .focusRequester(wakeFocus)
+                        .focusable(),
+                )
             }
         }
     }
@@ -980,176 +1032,187 @@ private fun TvLibrary(
         }
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(
-                start = TvDimensions.SafeMarginHorizontal,
-                end = TvDimensions.SafeMarginHorizontal,
-                top = TvDimensions.ContentTop + 10.dp,
-            ),
-        horizontalArrangement = Arrangement.spacedBy(29.dp),
-    ) {
-        LazyColumn(
-            contentPadding = PaddingValues(vertical = 3.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val compactLibrary = maxWidth < 780.dp
+        val sideMargin = if (compactLibrary) 24.dp else TvDimensions.SafeMarginHorizontal
+        val sidebarWidth = if (compactLibrary) 176.dp else 228.dp
+        val columnGap = if (compactLibrary) 16.dp else 29.dp
+        val gridCols = if (compactLibrary) 3 else 4
+
+        Row(
             modifier = Modifier
-                .width(228.dp)
-                .fillMaxHeight(),
+                .fillMaxSize()
+                .padding(
+                    start = sideMargin,
+                    end = sideMargin,
+                    top = TvDimensions.ContentTop + 10.dp,
+                ),
+            horizontalArrangement = Arrangement.spacedBy(columnGap),
         ) {
-            items(navItems, key = { it.category }) { item ->
-                val selected = category == item.category
-                TvListRow(
-                    title = item.label,
-                    leadingIcon = item.icon,
-                    resting = if (selected) TvGlass.FillStrong else Color.Transparent,
-                    onFocused = {
-                        if (category != item.category) {
+            LazyColumn(
+                contentPadding = PaddingValues(top = 3.dp, bottom = 48.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .width(sidebarWidth)
+                    .fillMaxHeight(),
+            ) {
+                items(navItems, key = { it.category }) { item ->
+                    val selected = category == item.category
+                    TvListRow(
+                        title = item.label,
+                        leadingIcon = item.icon,
+                        resting = if (selected) TvGlass.FillStrong else Color.Transparent,
+                        onFocused = {
+                            if (category != item.category) {
+                                folder = null
+                                category = item.category
+                            }
+                        },
+                        onClick = {
                             folder = null
                             category = item.category
-                        }
-                    },
-                    onClick = {
-                        folder = null
-                        category = item.category
-                    },
-                    modifier = if (selected) Modifier.focusRequester(firstFocus) else Modifier,
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-        ) {
-            val all = rootEntries
-            when {
-                category == TvLibCategory.Downloaded -> TvDownloadedPane(
-                    tracks = offlineTracks.map { t ->
-                        SongsModel(
-                            id = t.trackId.hashCode(),
-                            title = t.title,
-                            album = t.album,
-                            singer = t.artist,
-                            coverUri = t.coverUrl,
-                            url = "spotify:track:${t.trackId}",
-                            spotifyTrackId = t.trackId,
-                            durationMs = t.durationMs.toInt(),
-                        )
-                    },
-                    onPlayIndex = { idx, shuffle ->
-                        if (offlineTracks.isNotEmpty()) {
-                            LocalPlayer.play(
-                                offlineTracks.map(OfflineStore::toLocalTrack),
-                                idx,
-                                shuffle = shuffle,
-                                context = context.getString(R.string.collection_downloaded),
-                            )
-                            onPlayed()
-                        }
-                    },
-                )
-                category == TvLibCategory.LikedSongs -> {
-                    val lp = likedPage
-                    if (lp == null) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { TvActivityIndicator() }
-                    } else if (lp.tracks.isEmpty()) {
-                        TvEmptyState(title = "No Liked Songs", message = "Songs you heart appear here.")
-                    } else {
-                        TvLibrarySongsPane(
-                            title = stringResource(R.string.collection_liked_songs_title),
-                            songs = lp.tracks,
-                            contextUri = TvLikedUri,
-                            onPlayed = onPlayed,
-                            onLongPressSong = onLongPressSong,
-                        )
-                    }
+                        },
+                        modifier = if (selected) Modifier.focusRequester(firstFocus) else Modifier,
+                    )
                 }
-                failed && all == null -> TvErrorState(
-                    message = stringResource(R.string.search_failed),
-                    onRetry = { attempt++ },
-                )
-                all == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { TvActivityIndicator() }
-                else -> AnimatedContent(
-                    targetState = category to folder,
-                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
-                    label = "tvLibPane",
-                ) { (cat, activeFolder) ->
-                    val filtered = remember(all, cat, activeFolder, pinnedUris) {
-                        val base = when (cat) {
-                            TvLibCategory.All -> all
-                            TvLibCategory.Playlists -> all.filter { it.isPlaylist || ":playlist:" in it.uri || it.folderUri.isNotEmpty() }
-                            TvLibCategory.Artists -> all.filter { ":artist:" in it.uri }
-                            TvLibCategory.Albums -> all.filter { ":album:" in it.uri || (!it.isPlaylist && ":artist:" !in it.uri && ":show:" !in it.uri && it.folderUri.isEmpty()) }
-                            TvLibCategory.Podcasts -> all.filter { ":show:" in it.uri || ":audiobook:" in it.uri }
-                            else -> all
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                val all = rootEntries
+                when {
+                    category == TvLibCategory.Downloaded -> TvDownloadedPane(
+                        tracks = offlineTracks.map { t ->
+                            SongsModel(
+                                id = t.trackId.hashCode(),
+                                title = t.title,
+                                album = t.album,
+                                singer = t.artist,
+                                coverUri = t.coverUrl,
+                                url = "spotify:track:${t.trackId}",
+                                spotifyTrackId = t.trackId,
+                                durationMs = t.durationMs.toInt(),
+                            )
+                        },
+                        onPlayIndex = { idx, shuffle ->
+                            if (offlineTracks.isNotEmpty()) {
+                                LocalPlayer.play(
+                                    offlineTracks.map(OfflineStore::toLocalTrack),
+                                    idx,
+                                    shuffle = shuffle,
+                                    context = context.getString(R.string.collection_downloaded),
+                                )
+                                onPlayed()
+                            }
+                        },
+                    )
+                    category == TvLibCategory.LikedSongs -> {
+                        val lp = likedPage
+                        if (lp == null) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { TvActivityIndicator() }
+                        } else if (lp.tracks.isEmpty()) {
+                            TvEmptyState(title = "No Liked Songs", message = "Songs you heart appear here.")
+                        } else {
+                            TvLibrarySongsPane(
+                                title = stringResource(R.string.collection_liked_songs_title),
+                                songs = lp.tracks,
+                                contextUri = TvLikedUri,
+                                onPlayed = onPlayed,
+                                onLongPressSong = onLongPressSong,
+                            )
                         }
-                        PinnedPlaylistsPref.sortPinnedFirst(base, pinnedUris) { it.uri }
                     }
-                    if (filtered.isEmpty()) {
-                        TvEmptyState(
-                            title = activeFolder?.name ?: cat.name,
-                            message = stringResource(R.string.nothing_here),
-                        )
-                    } else {
-                        val rows = remember(filtered) { filtered.chunked(4) }
-                        ProvideTvComfortScrolling(top = 19.dp, bottom = 58.dp) {
-                            LazyColumn(
-                                contentPadding = PaddingValues(top = 4.dp, bottom = 44.dp),
-                                verticalArrangement = Arrangement.spacedBy(19.dp),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                if (activeFolder != null) {
-                                    item(key = "folder_title") {
-                                        Text(
-                                            text = activeFolder.name,
-                                            style = TvType.Title,
-                                            color = TvGlass.TextPrimary,
-                                        )
-                                    }
-                                }
-                                itemsIndexed(rows, key = { idx, _ -> "lib:$idx" }) { _, row ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(TvDimensions.CardSpacing),
-                                    ) {
-                                        row.forEach { e ->
-                                            val isFolder = e.folderUri.isNotEmpty()
-                                            val isArtist = ":artist:" in e.uri
-                                            val isPinned = e.uri.isNotBlank() && e.uri in pinnedUris
-                                            val baseSubtitle = e.subtitle.ifBlank { if (isFolder) "Folder" else "" }
-                                            val subtitleText = when {
-                                                isPinned && baseSubtitle.isNotBlank() -> "Pinned · $baseSubtitle"
-                                                isPinned -> "Pinned"
-                                                baseSubtitle.isNotBlank() -> baseSubtitle
-                                                else -> null
-                                            }
-                                            TvLockup(
-                                                title = e.name,
-                                                subtitle = subtitleText,
-                                                artworkUrl = e.coverUri,
-                                                circle = isArtist,
-                                                width = Dp.Unspecified,
-                                                overlay = if (isFolder && e.coverUri.isBlank()) {
-                                                    {
-                                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                Icons.Rounded.Folder,
-                                                                contentDescription = null,
-                                                                tint = TvGlass.AppleRed,
-                                                                modifier = Modifier.fillMaxSize(0.42f),
-                                                            )
-                                                        }
-                                                    }
-                                                } else null,
-                                                onClick = {
-                                                    if (isFolder) folder = e else onOpen(e.page())
-                                                },
-                                                modifier = Modifier.weight(1f),
+                    failed && all == null -> TvErrorState(
+                        message = stringResource(R.string.search_failed),
+                        onRetry = { attempt++ },
+                    )
+                    all == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { TvActivityIndicator() }
+                    else -> AnimatedContent(
+                        targetState = category to folder,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                        label = "tvLibPane",
+                    ) { (cat, activeFolder) ->
+                        val filtered = remember(all, cat, activeFolder, pinnedUris) {
+                            val base = when (cat) {
+                                TvLibCategory.All -> all
+                                TvLibCategory.Playlists -> all.filter { it.isPlaylist || ":playlist:" in it.uri || it.folderUri.isNotEmpty() }
+                                TvLibCategory.Artists -> all.filter { ":artist:" in it.uri }
+                                TvLibCategory.Albums -> all.filter { ":album:" in it.uri || (!it.isPlaylist && ":artist:" !in it.uri && ":show:" !in it.uri && it.folderUri.isEmpty()) }
+                                TvLibCategory.Podcasts -> all.filter { ":show:" in it.uri || ":audiobook:" in it.uri }
+                                else -> all
+                            }
+                            PinnedPlaylistsPref.sortPinnedFirst(base, pinnedUris) { it.uri }
+                        }
+                        if (filtered.isEmpty()) {
+                            TvEmptyState(
+                                title = activeFolder?.name ?: cat.name,
+                                message = stringResource(R.string.nothing_here),
+                            )
+                        } else {
+                            val rows = remember(filtered, gridCols) { filtered.chunked(gridCols) }
+                            val gridListState = rememberLazyListState()
+                            TvChromeScrollEffect(gridListState)
+                            ProvideTvComfortScrolling(top = 19.dp, bottom = 36.dp) {
+                                LazyColumn(
+                                    state = gridListState,
+                                    contentPadding = PaddingValues(top = 4.dp, bottom = 56.dp),
+                                    verticalArrangement = Arrangement.spacedBy(19.dp),
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    if (activeFolder != null) {
+                                        item(key = "folder_title") {
+                                            Text(
+                                                text = activeFolder.name,
+                                                style = TvType.Title,
+                                                color = TvGlass.TextPrimary,
                                             )
                                         }
-                                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                    itemsIndexed(rows, key = { idx, _ -> "lib:$idx" }) { _, row ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(TvDimensions.CardSpacing),
+                                        ) {
+                                            row.forEach { e ->
+                                                val isFolder = e.folderUri.isNotEmpty()
+                                                val isArtist = ":artist:" in e.uri
+                                                val isPinned = e.uri.isNotBlank() && e.uri in pinnedUris
+                                                val baseSubtitle = e.subtitle.ifBlank { if (isFolder) "Folder" else "" }
+                                                val subtitleText = when {
+                                                    isPinned && baseSubtitle.isNotBlank() -> "Pinned · $baseSubtitle"
+                                                    isPinned -> "Pinned"
+                                                    baseSubtitle.isNotBlank() -> baseSubtitle
+                                                    else -> null
+                                                }
+                                                TvLockup(
+                                                    title = e.name,
+                                                    subtitle = subtitleText,
+                                                    artworkUrl = e.coverUri,
+                                                    circle = isArtist,
+                                                    width = Dp.Unspecified,
+                                                    overlay = if (isFolder && e.coverUri.isBlank()) {
+                                                        {
+                                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                                Icon(
+                                                                    Icons.Rounded.Folder,
+                                                                    contentDescription = null,
+                                                                    tint = TvGlass.AppleRed,
+                                                                    modifier = Modifier.fillMaxSize(0.42f),
+                                                                )
+                                                            }
+                                                        }
+                                                    } else null,
+                                                    onClick = {
+                                                        if (isFolder) folder = e else onOpen(e.page())
+                                                    },
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                            repeat(gridCols - row.size) { Spacer(Modifier.weight(1f)) }
+                                        }
                                     }
                                 }
                             }

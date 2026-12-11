@@ -176,6 +176,7 @@ fun ImmersiveLyricsPanel(
     centerFocus: Boolean = false,
     tvInteractive: Boolean = false,
     tvOptimized: Boolean = false,
+    showOverlayControls: Boolean = true,
     onAppearance: (() -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -233,7 +234,7 @@ fun ImmersiveLyricsPanel(
                     val canRomanize = current.lyrics.hasRomanization
                     val canTranslate = !LyricsViewModel.sameLanguage(current.sourceLanguage, target)
                     val showTranslateButton = com.music.spotui.data.preferences.LyricsTranslateButtonPref.on && (canTranslate || current.showTranslation)
-                    val controlsVisible = !selecting && (onExpand != null || onAppearance != null || canRomanize || showTranslateButton)
+                    val controlsVisible = showOverlayControls && !selecting && (onExpand != null || onAppearance != null || canRomanize || showTranslateButton)
                     // Other lyrics for the same song (the line-timed ones shown first, then the
                     // word-timed ones): each has its own list, opened on the line being sung, and the
                     // new one fades in over the old. Reported: the lines jumped when the words came,
@@ -258,12 +259,16 @@ fun ImmersiveLyricsPanel(
                     // Expand the panel, then romanization when present and the Classic screen's translation,
                     // with its language setting and its service: the lyrics are only sent when it is
                     // tapped. Not offered for a song already in that language.
-                    if (controlsVisible) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = controlsVisible,
+                        enter = androidx.compose.animation.fadeIn(tween(220)),
+                        exit = androidx.compose.animation.fadeOut(tween(240)),
+                        modifier = Modifier.align(Alignment.TopEnd),
+                    ) {
                         val layoutDirection = LocalLayoutDirection.current
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
                                 .padding(
                                     top = contentPadding.calculateTopPadding(),
                                     end = Immersive.Gutter + contentPadding.calculateEndPadding(layoutDirection),

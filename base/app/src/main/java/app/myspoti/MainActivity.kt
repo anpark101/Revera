@@ -297,6 +297,8 @@ class MainActivity : AppCompatActivity() {
      * Keyboard shortcuts with a keyboard attached (DeX, tablets): keys the pages leave unused
      * (a text field takes its own space, a focused button its own Enter). Space plays or pauses,
      * media keys drive the player, Ctrl + arrows (and plain arrows nothing else took) seek 10 s.
+     * On TV, D-pad arrows and Space belong exclusively to focus navigation — only dedicated
+     * hardware media keys control playback outside Now Playing.
      */
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
         if (signedIn && !inPip && handleShortcut(keyCode, event)) return true
@@ -305,7 +307,7 @@ class MainActivity : AppCompatActivity() {
 
     // Ctrl + arrows before the pages: plain arrows move the keyboard focus there.
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.isCtrlPressed && signedIn && !inPip &&
+        if (!tv && event.action == android.view.KeyEvent.ACTION_DOWN && event.isCtrlPressed && signedIn && !inPip &&
             (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
             && handleShortcut(event.keyCode, event)) return true
         return super.dispatchKeyEvent(event)
@@ -315,15 +317,25 @@ class MainActivity : AppCompatActivity() {
         val player = com.music.spotui.di.SongPlayer
         if (com.music.spotui.di.Graph.currentSongState.title.value.isBlank()) return false
         when (keyCode) {
-            android.view.KeyEvent.KEYCODE_SPACE, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+            android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                 if (event.repeatCount == 0) { if (player.isPlaying()) player.pause(by = "keyboard") else player.play(by = "keyboard") }
             }
             android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> if (event.repeatCount == 0) player.play(by = "keyboard")
             android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> if (event.repeatCount == 0) player.pause(by = "keyboard")
             android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> if (event.repeatCount == 0) player.next(by = "keyboard")
             android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> if (event.repeatCount == 0) player.previous(by = "keyboard")
-            android.view.KeyEvent.KEYCODE_DPAD_LEFT -> player.skipBy(-10_000L)
-            android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> player.skipBy(10_000L)
+            android.view.KeyEvent.KEYCODE_SPACE -> {
+                if (tv) return false
+                if (event.repeatCount == 0) { if (player.isPlaying()) player.pause(by = "keyboard") else player.play(by = "keyboard") }
+            }
+            android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (tv) return false
+                player.skipBy(-10_000L)
+            }
+            android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (tv) return false
+                player.skipBy(10_000L)
+            }
             else -> return false
         }
         return true

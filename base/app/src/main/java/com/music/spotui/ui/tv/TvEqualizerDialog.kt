@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -349,7 +350,9 @@ private fun TvEqTonePadPane(
 
         Box(
             modifier = Modifier
-                .size(width = 360.dp, height = 168.dp)
+                .fillMaxWidth()
+                .widthIn(max = 360.dp)
+                .height(168.dp)
                 .tvLift(padInteraction, RoundedCornerShape(14.dp), focusedScale = 1.03f, elevation = 12.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(if (padFocused) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f))
@@ -454,24 +457,21 @@ private fun TvEqTonePadPane(
 private fun TvEqPresetsPane(activePreset: EqPreset?) {
     val context = LocalContext.current
     val presets = remember { EqPreset.entries.filter { it != EqPreset.CUSTOM } }
-    ProvideTvComfortScrolling(top = 18.dp, bottom = 18.dp) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(216.dp),
-            contentPadding = PaddingValues(vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            items(presets, key = { it.name }) { preset ->
-                TvListRow(
-                    title = stringResource(eqPresetLabel(preset)),
-                    trailingIcon = if (activePreset == preset) Icons.Rounded.Check else null,
-                    onClick = {
-                        EqualizerPref.setEnabled(context, true)
-                        EqualizerPref.setPreset(context, preset)
-                    },
-                )
-            }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        presets.forEach { preset ->
+            TvListRow(
+                title = stringResource(eqPresetLabel(preset)),
+                trailingIcon = if (activePreset == preset) Icons.Rounded.Check else null,
+                onClick = {
+                    EqualizerPref.setEnabled(context, true)
+                    EqualizerPref.setPreset(context, preset)
+                },
+            )
         }
     }
 }
@@ -494,80 +494,63 @@ private fun TvEqSpatialOutputPane(
         else -> "Right ${(balance * 100).roundToInt()}%"
     }
 
-    ProvideTvComfortScrolling(top = 18.dp, bottom = 18.dp) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(216.dp),
-            contentPadding = PaddingValues(vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            item(key = "spatial") {
-                TvListRow(
-                    title = stringResource(R.string.spatial_title),
-                    subtitle = stringResource(R.string.spatial_detail),
-                    value = if (spatial) "On" else "Off",
-                    onClick = { EqualizerPref.setSpatial(context, !spatial) },
-                )
-            }
-            item(key = "spatial_width") {
-                TvListRow(
-                    title = stringResource(R.string.spatial_width),
-                    value = widthText(spatialWidth),
-                    enabled = spatial,
-                    onClick = {
-                        val idx = widthSteps.indexOfFirst { abs(it - spatialWidth) < 0.12f }
-                        val next = widthSteps[(idx + 1) % widthSteps.size]
-                        EqualizerPref.setSpatialWidth(context, next)
-                    },
-                )
-            }
-            item(key = "sound_check") {
-                TvListRow(
-                    title = "Sound Check",
-                    subtitle = "Smooth RMS loudness normalization (-14.5 LUFS target) with soft limiter",
-                    value = if (loudness) "On" else "Off",
-                    onClick = { BitChordAudioPrefs.setLoudnessNormalization(context, !loudness) },
-                )
-            }
-            item(key = "speaker_bypass") {
-                TvListRow(
-                    title = "Bypass Sound Check on Built-in Speakers",
-                    value = if (loudnessBypass) "On" else "Off",
-                    enabled = loudness,
-                    onClick = { BitChordAudioPrefs.setLoudnessOffOnSpeaker(context, !loudnessBypass) },
-                )
-            }
-            item(key = "balance") {
-                TvListRow(
-                    title = "Stereo Balance",
-                    subtitle = "Click to step Left / Center / Right",
-                    value = balanceLabel,
-                    onClick = {
-                        val steps = listOf(-0.5f, -0.25f, 0f, 0.25f, 0.5f)
-                        val cur = steps.indexOfFirst { abs(it - balance) < 0.08f }
-                        val next = steps[(cur + 1) % steps.size]
-                        EqualizerPref.setBalance(context, next)
-                    },
-                )
-            }
-            item(key = "float32") {
-                TvListRow(
-                    title = "32-bit Float PCM Engine",
-                    subtitle = "High-headroom IEEE-754 floating-point audio output",
-                    value = if (float32) "On" else "Off",
-                    onClick = { BitChordAudioPrefs.setOutputFloat32(context, !float32) },
-                )
-            }
-            item(key = "usb_dac") {
-                TvListRow(
-                    title = "Prefer USB DAC",
-                    subtitle = "Automatically route playback to external USB audio interfaces",
-                    value = if (usbDac) "On" else "Off",
-                    onClick = { BitChordAudioPrefs.setPreferUsbDac(context, !usbDac) },
-                )
-            }
-        }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        TvListRow(
+            title = stringResource(R.string.spatial_title),
+            subtitle = stringResource(R.string.spatial_detail),
+            value = if (spatial) "On" else "Off",
+            onClick = { EqualizerPref.setSpatial(context, !spatial) },
+        )
+        TvListRow(
+            title = stringResource(R.string.spatial_width),
+            value = widthText(spatialWidth),
+            enabled = spatial,
+            onClick = {
+                val idx = widthSteps.indexOfFirst { abs(it - spatialWidth) < 0.12f }
+                val next = widthSteps[(idx + 1) % widthSteps.size]
+                EqualizerPref.setSpatialWidth(context, next)
+            },
+        )
+        TvListRow(
+            title = "Sound Check",
+            subtitle = "Smooth RMS loudness normalization (-14.5 LUFS target) with soft limiter",
+            value = if (loudness) "On" else "Off",
+            onClick = { BitChordAudioPrefs.setLoudnessNormalization(context, !loudness) },
+        )
+        TvListRow(
+            title = "Bypass Sound Check on Built-in Speakers",
+            value = if (loudnessBypass) "On" else "Off",
+            enabled = loudness,
+            onClick = { BitChordAudioPrefs.setLoudnessOffOnSpeaker(context, !loudnessBypass) },
+        )
+        TvListRow(
+            title = "Stereo Balance",
+            subtitle = "Click to step Left / Center / Right",
+            value = balanceLabel,
+            onClick = {
+                val steps = listOf(-0.5f, -0.25f, 0f, 0.25f, 0.5f)
+                val cur = steps.indexOfFirst { abs(it - balance) < 0.08f }
+                val next = steps[(cur + 1) % steps.size]
+                EqualizerPref.setBalance(context, next)
+            },
+        )
+        TvListRow(
+            title = "32-bit Float PCM Engine",
+            subtitle = "High-headroom IEEE-754 floating-point audio output",
+            value = if (float32) "On" else "Off",
+            onClick = { BitChordAudioPrefs.setOutputFloat32(context, !float32) },
+        )
+        TvListRow(
+            title = "Prefer USB DAC",
+            subtitle = "Automatically route playback to external USB audio interfaces",
+            value = if (usbDac) "On" else "Off",
+            onClick = { BitChordAudioPrefs.setPreferUsbDac(context, !usbDac) },
+        )
     }
 }
 
@@ -603,7 +586,7 @@ internal fun TvUiScaleDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TvButton(
-                    text = "Zoom Out (−10%)",
+                    text = "− 10%",
                     enabled = currentScale > 0.81f,
                     onClick = {
                         val next = (currentScale - 0.10f).coerceIn(0.80f, 1.50f)
@@ -612,12 +595,12 @@ internal fun TvUiScaleDialog(
                     modifier = Modifier.weight(1f),
                 )
                 TvButton(
-                    text = "Reset 100%",
+                    text = "100%",
                     onClick = { TvDisplayPrefs.setUiScale(context, 1.00f) },
-                    modifier = Modifier.weight(0.9f),
+                    modifier = Modifier.weight(1f),
                 )
                 TvButton(
-                    text = "Zoom In (+10%)",
+                    text = "+ 10%",
                     icon = Icons.Rounded.ZoomIn,
                     enabled = currentScale < 1.49f,
                     onClick = {
@@ -628,22 +611,18 @@ internal fun TvUiScaleDialog(
                 )
             }
 
-            ProvideTvComfortScrolling(top = 14.dp, bottom = 14.dp) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 200.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    items(TvDisplayPrefs.SCALE_STEPS, key = { it }) { step ->
-                        val pct = (step * 100).roundToInt()
-                        val selected = abs(step - currentScale) < 0.03f
-                        TvListRow(
-                            title = if (pct == 100) "100% (Default)" else "$pct%",
-                            trailingIcon = if (selected) Icons.Rounded.Check else null,
-                            onClick = { TvDisplayPrefs.setUiScale(context, step) },
-                        )
-                    }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                TvDisplayPrefs.SCALE_STEPS.forEach { step ->
+                    val pct = (step * 100).roundToInt()
+                    val selected = abs(step - currentScale) < 0.03f
+                    TvListRow(
+                        title = if (pct == 100) "100% (Default)" else "$pct%",
+                        trailingIcon = if (selected) Icons.Rounded.Check else null,
+                        onClick = { TvDisplayPrefs.setUiScale(context, step) },
+                    )
                 }
             }
 

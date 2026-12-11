@@ -1227,7 +1227,8 @@ internal fun TvDevicesList(
     val first = remember { FocusRequester() }
     Column(
         modifier = Modifier
-            .width(440.dp)
+            .widthIn(max = 440.dp)
+            .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(Color(0xFF1C1C20))
             .padding(14.dp),

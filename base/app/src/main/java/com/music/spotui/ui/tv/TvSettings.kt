@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -42,6 +44,7 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MotionPhotosOff
@@ -82,6 +85,7 @@ import com.music.spotui.data.preferences.BitChordAudioPrefs
 import com.music.spotui.data.preferences.ConnectMirrorPref
 import com.music.spotui.data.preferences.CrossfadePref
 import com.music.spotui.data.preferences.EqualizerPref
+import com.music.spotui.data.preferences.GeniusPref
 import com.music.spotui.data.preferences.LyricsBlurPref
 import com.music.spotui.data.preferences.LyricsRomanizationPref
 import com.music.spotui.data.preferences.ReveraBackup
@@ -110,7 +114,8 @@ internal fun TvSettings(
     contentFocus: FocusRequester = remember { FocusRequester() },
 ) {
     val context = LocalContext.current
-    TvChromePinned()
+    val listState = rememberLazyListState()
+    TvChromeScrollEffect(listState)
 
     val zoomFocus = contentFocus
     val eqFocus = remember { FocusRequester() }
@@ -182,50 +187,67 @@ internal fun TvSettings(
         else -> stringResource(eqPresetLabel(EqualizerPref.preset))
     }
 
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compactSettings = maxWidth < 800.dp
+        val sideMargin = if (compactSettings) 24.dp else TvDimensions.SafeMarginHorizontal
+        val bottomComfort = if (maxHeight < 430.dp) 22.dp else 48.dp
+
         Row(
             modifier = Modifier
                 .fillMaxSize()
                 .focusProperties { canFocus = !modalOpen }
                 .padding(
-                    start = TvDimensions.SafeMarginHorizontal,
-                    end = TvDimensions.SafeMarginHorizontal,
+                    start = sideMargin,
+                    end = sideMargin,
                     top = TvDimensions.ContentTop + 6.dp,
                 ),
-            horizontalArrangement = Arrangement.spacedBy(51.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compactSettings) 0.dp else 44.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(0.38f)
-                    .fillMaxHeight(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                TvAppMark(size = 112.dp)
-                Spacer(modifier = Modifier.height(20.dp))
-                AnimatedContent(
-                    targetState = blurb,
-                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
-                    label = "settingsBlurb",
-                ) { text ->
-                    Text(
-                        text = text,
-                        style = TvType.Callout,
-                        color = TvGlass.TextSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.widthIn(max = 296.dp),
-                    )
+            if (!compactSettings) {
+                Column(
+                    modifier = Modifier
+                        .weight(0.36f)
+                        .fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    TvAppMark(size = 112.dp)
+                    Spacer(modifier = Modifier.height(20.dp))
+                    AnimatedContent(
+                        targetState = blurb,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                        label = "settingsBlurb",
+                    ) { text ->
+                        Text(
+                            text = text,
+                            style = TvType.Callout,
+                            color = TvGlass.TextSecondary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 296.dp),
+                        )
+                    }
                 }
             }
 
-            ProvideTvComfortScrolling(top = 19.dp, bottom = 58.dp) {
+            ProvideTvComfortScrolling(top = 14.dp, bottom = bottomComfort) {
                 LazyColumn(
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 44.dp),
+                    state = listState,
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 68.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
-                        .weight(0.62f)
+                        .weight(if (compactSettings) 1f else 0.64f)
                         .fillMaxHeight(),
                 ) {
+                    if (compactSettings) {
+                        item(key = "compact_blurb") {
+                            Text(
+                                text = blurb,
+                                style = TvType.Caption,
+                                color = TvGlass.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                     item(key = "h_display") { TvListHeader("Display & Interface Zoom") }
                     item(key = "ui_scale") {
                         TvListRow(
@@ -429,6 +451,17 @@ internal fun TvSettings(
                             onFocused = { blurb = offsetSummary },
                             onClick = { tuneLyrics = true },
                             modifier = Modifier.focusRequester(syncFocus),
+                        )
+                    }
+                    item(key = "genius") {
+                        val geniusTitle = stringResource(R.string.settings_genius_title)
+                        val geniusDetail = stringResource(R.string.settings_genius_detail)
+                        TvListRow(
+                            title = geniusTitle,
+                            value = if (GeniusPref.on) "On" else "Off",
+                            leadingIcon = Icons.Rounded.Lightbulb,
+                            onFocused = { blurb = geniusDetail },
+                            onClick = { GeniusPref.set(context, !GeniusPref.on) },
                         )
                     }
                     item(key = "lyrics_romanize") {

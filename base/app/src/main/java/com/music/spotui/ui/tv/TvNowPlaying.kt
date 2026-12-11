@@ -1,31 +1,37 @@
 /*
- * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
- * tv/src/main/java/com/music/bitchord/ui/tv/player/TvNowPlayingScreen.kt and TvNowPlayingParts.kt.
- * Modified for Revera, 2026-11.
+ * Adapted directly from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
+ * tv/src/main/java/com/music/bitchord/ui/tv/TvNowPlayingScreen.kt,
+ * tv/src/main/java/com/music/bitchord/ui/tv/TvNowPlayingParts.kt,
+ * tv/src/main/java/com/music/bitchord/ui/tv/dialogs/TvSongActionsDialog.kt, and
+ * sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/icons/BitChordIcons.kt.
+ * Adapted to Revera's player state & lyrics engine, 2026-11.
  */
 package com.music.spotui.ui.tv
 
 import android.content.Context
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
-import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,6 +39,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,36 +47,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.ZoomIn
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalView
-import com.music.spotui.data.preferences.BitChordPlayerPrefs
-import com.music.spotui.data.preferences.EqualizerPref
-import com.music.spotui.di.NerdStats
-import com.music.spotui.ui.look.PreBlurredArtworkBackdrop
-import com.music.spotui.ui.screens.eqPresetLabel
-import kotlin.math.roundToInt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -83,39 +78,37 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -130,14 +123,13 @@ import androidx.navigation.compose.rememberNavController
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.AutoplayPref
 import com.music.spotui.data.preferences.TvLyricsOptimizedPref
-import com.music.spotui.di.LocalPlayer
+import com.music.spotui.di.Graph
+import com.music.spotui.di.NerdStats
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.extensions.ExtensionAudio
 import com.music.spotui.ui.components.ArtistChooser
 import com.music.spotui.ui.components.LYRICS_SIZE_PRESETS
 import com.music.spotui.ui.components.LyricsAppearancePrefs
 import com.music.spotui.ui.components.formatLyricsOffsetMs
-import com.music.spotui.ui.components.playingSourceLabel
 import com.music.spotui.ui.components.rememberLyricsAppearance
 import com.music.spotui.ui.immersive.lyrics.ImmersiveLyricsPanel
 import com.music.spotui.ui.immersive.lyrics.ImmersiveQueuePanel
@@ -151,40 +143,268 @@ import com.music.spotui.ui.look.rememberArtworkColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.text.DateFormat
-import java.util.Date
 
-private const val TRANSPORT_IDLE_MS = 5_000L
+private const val CONTROLS_HIDE_MS = 5_000L
 private const val SCRUB_STEP_MS = 10_000L
 private const val SCRUB_COMMIT_MS = 650L
+private val CoverShape = RoundedCornerShape(14.dp)
 
-private val CoverShape = RoundedCornerShape(11.dp)
-private val StageStartInset = 51.dp
-private val StageEndInset = 38.dp
-
-private val TransportScrim = Brush.verticalGradient(
-    0.0f to Color.Transparent,
-    0.34f to Color.Black.copy(alpha = 0.54f),
-    1.0f to Color.Black.copy(alpha = 0.88f),
+private val TV_LYRICS_COLOR_OPTIONS: List<Pair<Int, String>> = listOf(
+    0 to "White",
+    0xFFFDE68A.toInt() to "Gold",
+    0xFFA5F3FC.toInt() to "Ocean",
+    0xFFFBCFE8.toInt() to "Rose",
+    0xFFBBF7D0.toInt() to "Mint",
 )
 
 private fun readTvLyricsOptimized(context: Context): Boolean =
-    runCatching { TvLyricsOptimizedPref.on }
-        .getOrElse { context.getSharedPreferences("settings_prefs", Context.MODE_PRIVATE).getBoolean("tv_lyrics_optimized", true) }
+    runCatching { TvLyricsOptimizedPref.on }.getOrDefault(true)
 
 private fun setTvLyricsOptimized(context: Context, on: Boolean) {
     runCatching { TvLyricsOptimizedPref.set(context, on) }
-        .onFailure { context.getSharedPreferences("settings_prefs", Context.MODE_PRIVATE).edit().putBoolean("tv_lyrics_optimized", on).apply() }
+        .onFailure {
+            context.getSharedPreferences("settings_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("tv_lyrics_optimized", on)
+                .apply()
+        }
 }
 
-/**
- * BitChord's 10-foot TV Now Playing screen adapted for Revera: full-bleed mesh artwork backdrop,
- * animated album sleeve that glides from center to left when synced lyrics open, auto-hiding
- * bottom glass transport bar with lossless stream badge, frame-smooth D-pad scrubber, expandable
- * Up Next shelf, flash transport glyph, and D-pad-friendly Lyrics Appearance & Sync tuning.
- */
+// ─────────────────────────────────────────────────────────────────────────────
+// BitChord Icons (verbatim from BitChordIcons.kt & ic_player_*.xml)
+// ─────────────────────────────────────────────────────────────────────────────
+
+private object BitChordTvIcons {
+    private const val STROKE = 2.2f
+    private val stroke = SolidColor(Color.Black)
+
+    val Queue: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_queue", defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            path(stroke = stroke, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round) {
+                for (y in listOf(6f, 12f, 18f)) {
+                    moveTo(8f, y)
+                    lineTo(21f, y)
+                }
+            }
+            path(fill = stroke) {
+                for (y in listOf(6f, 12f, 18f)) {
+                    moveTo(4.35f, y)
+                    arcToRelative(1.25f, 1.25f, 0f, true, true, -2.5f, 0f)
+                    arcToRelative(1.25f, 1.25f, 0f, true, true, 2.5f, 0f)
+                    close()
+                }
+            }
+        }.build()
+    }
+
+    val LyricsQuote: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_lyrics_quote", defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke, strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(6f, 3.5f)
+                lineTo(18f, 3.5f)
+                quadTo(21f, 3.5f, 21f, 6.5f)
+                lineTo(21f, 15f)
+                quadTo(21f, 18f, 18f, 18f)
+                lineTo(10f, 18f)
+                lineTo(6f, 21f)
+                lineTo(6f, 18f)
+                quadTo(3f, 18f, 3f, 15f)
+                lineTo(3f, 6.5f)
+                quadTo(3f, 3.5f, 6f, 3.5f)
+                close()
+            }
+            path(fill = stroke) {
+                for (x in listOf(7.6f, 12.8f)) {
+                    moveTo(x, 8f)
+                    lineTo(x + 3f, 8f)
+                    lineTo(x + 3f, 11.1f)
+                    quadTo(x + 3f, 13.2f, x + 0.5f, 13.7f)
+                    lineTo(x + 0.5f, 12.3f)
+                    quadTo(x + 1.7f, 12f, x + 1.7f, 11f)
+                    lineTo(x, 11f)
+                    close()
+                }
+            }
+        }.build()
+    }
+
+    val Star: ImageVector by lazy { star("bc_star", filled = false) }
+    val StarFilled: ImageVector by lazy { star("bc_star_filled", filled = true) }
+
+    private fun star(name: String, filled: Boolean): ImageVector =
+        ImageVector.Builder(
+            name = name, defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke, strokeLineWidth = STROKE,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+                fill = if (filled) stroke else null,
+            ) {
+                moveTo(12f, 3.86f)
+                lineTo(14.33f, 9.66f)
+                lineTo(20.56f, 10.08f)
+                lineTo(15.77f, 14.08f)
+                lineTo(17.29f, 20.14f)
+                lineTo(12f, 16.82f)
+                lineTo(6.71f, 20.14f)
+                lineTo(8.23f, 14.08f)
+                lineTo(3.44f, 10.08f)
+                lineTo(9.67f, 9.66f)
+                close()
+            }
+        }.build()
+
+    val Shuffle: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_shuffle", defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke, strokeLineWidth = STROKE,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3.4f, 7.4f); lineTo(7f, 7.4f); lineTo(16.6f, 16.6f); lineTo(20.6f, 16.6f)
+                moveTo(18.1f, 14.1f); lineTo(20.6f, 16.6f); lineTo(18.1f, 19.1f)
+                moveTo(3.4f, 16.6f); lineTo(7f, 16.6f); lineTo(9.8f, 13.9f)
+                moveTo(13.9f, 10.1f); lineTo(16.6f, 7.4f); lineTo(20.6f, 7.4f)
+                moveTo(18.1f, 4.9f); lineTo(20.6f, 7.4f); lineTo(18.1f, 9.9f)
+            }
+        }.build()
+    }
+
+    val Repeat: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_repeat", defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke, strokeLineWidth = STROKE,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(8.6f, 7.6f)
+                lineTo(15.4f, 7.6f)
+                arcToRelative(4.4f, 4.4f, 0f, false, true, 0f, 8.8f)
+                lineTo(8.6f, 16.4f)
+                arcToRelative(4.4f, 4.4f, 0f, false, true, 0f, -8.8f)
+                close()
+                moveTo(13.5f, 5.7f); lineTo(15.4f, 7.6f); lineTo(13.5f, 9.5f)
+                moveTo(10.5f, 14.5f); lineTo(8.6f, 16.4f); lineTo(10.5f, 18.3f)
+            }
+        }.build()
+    }
+
+    val Infinity: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_infinity", defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = stroke, strokeLineWidth = STROKE,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 12f)
+                curveTo(10.1f, 9.1f, 8.7f, 8f, 7.1f, 8f)
+                arcToRelative(4f, 4f, 0f, false, false, 0f, 8f)
+                curveTo(8.7f, 16f, 10.1f, 14.9f, 12f, 12f)
+                curveTo(13.9f, 9.1f, 15.3f, 8f, 16.9f, 8f)
+                arcToRelative(4f, 4f, 0f, false, true, 0f, 8f)
+                curveTo(15.3f, 16f, 13.9f, 14.9f, 12f, 12f)
+            }
+        }.build()
+    }
+
+    val MusicNote: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "bc_music_note", defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f,
+        ).apply {
+            path(fill = stroke) {
+                moveTo(4.2f, 17.7f)
+                arcToRelative(2.9f, 2.5f, 0f, true, true, 5.8f, 0f)
+                arcToRelative(2.9f, 2.5f, 0f, true, true, -5.8f, 0f)
+                close()
+                moveTo(14.2f, 15.9f)
+                arcToRelative(2.9f, 2.5f, 0f, true, true, 5.8f, 0f)
+                arcToRelative(2.9f, 2.5f, 0f, true, true, -5.8f, 0f)
+                close()
+            }
+            path(
+                stroke = stroke, strokeLineWidth = STROKE,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(10f, 17.7f); lineTo(10f, 6.7f)
+                moveTo(20f, 15.9f); lineTo(20f, 4.9f)
+                moveTo(10f, 6.7f); lineTo(20f, 4.9f)
+            }
+        }.build()
+    }
+
+    val PlayerPlay: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ic_player_play", defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 960f, viewportHeight = 960f,
+        ).addPath(
+            pathData = addPathNodes("M406.6,242.0 L699.6,433.1 A56,56 0 0 1 699.6,526.9 L406.6,718.0 A56,56 0 0 1 320.0,671.0 L320.0,289.0 A56,56 0 0 1 406.6,242.0 Z"),
+            fill = stroke,
+        ).build()
+    }
+
+    val PlayerPause: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ic_player_pause", defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 960f, viewportHeight = 960f,
+        ).addPath(
+            pathData = addPathNodes("M325,240 L405,240 A40,40 0 0 1 445,280 L445,680 A40,40 0 0 1 405,720 L325,720 A40,40 0 0 1 285,680 L285,280 A40,40 0 0 1 325,240 Z M555,240 L635,240 A40,40 0 0 1 675,280 L675,680 A40,40 0 0 1 635,720 L555,720 A40,40 0 0 1 515,680 L515,280 A40,40 0 0 1 555,240 Z"),
+            fill = stroke,
+        ).build()
+    }
+
+    val PlayerNext: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ic_player_next", defaultWidth = 40.dp, defaultHeight = 40.dp,
+            viewportWidth = 960f, viewportHeight = 960f,
+        ).addPath(
+            pathData = addPathNodes("M144.5,207.9 L462.0,434.4 A56,56 0 0 1 462.0,525.6 L144.5,752.1 A56,56 0 0 1 55.9,706.5 L55.9,253.5 A56,56 0 0 1 144.5,207.9 Z M563.7,207.9 L881.3,434.4 A56,56 0 0 1 881.3,525.6 L563.7,752.1 A56,56 0 0 1 475.2,706.5 L475.2,253.5 A56,56 0 0 1 563.7,207.9 Z"),
+            fill = stroke,
+        ).build()
+    }
+
+    val PlayerPrevious: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ic_player_previous", defaultWidth = 40.dp, defaultHeight = 40.dp,
+            viewportWidth = 960f, viewportHeight = 960f,
+        ).addPath(
+            pathData = addPathNodes("M814.2,207.9 L496.7,434.4 A56,56 0 0 0 496.7,525.6 L814.2,752.1 A56,56 0 0 0 902.7,706.5 L902.7,253.5 A56,56 0 0 0 814.2,207.9 Z M398.3,207.9 L80.7,434.4 A56,56 0 0 0 80.7,525.6 L398.3,752.1 A56,56 0 0 0 486.8,706.5 L486.8,253.5 A56,56 0 0 0 398.3,207.9 Z"),
+            fill = stroke,
+        ).build()
+    }
+}
+
+private enum class FlashAction { Play, Pause, Next, Previous }
+private data class FlashEvent(val id: Int, val action: FlashAction)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TvNowPlaying entry point & TvPlayerScreen (BitChord TvNowPlayingScreen.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
 @Composable
-internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit, onBlackout: () -> Unit = {}) {
+internal fun TvNowPlaying(
+    active: Boolean = true,
+    onClose: (() -> Unit)? = null,
+    onArtist: (id: String, name: String) -> Unit,
+    onAlbum: ((id: String, name: String, coverUrl: String) -> Unit)? = null,
+    onBlackout: () -> Unit = {},
+) {
     val context = LocalContext.current
     val bridge = rememberImmersivePlayer(rememberNavController())
     val state = bridge.state
@@ -197,25 +417,38 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit, onBlacko
         Box(
             Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = !devices },
+                .focusProperties { canFocus = active && !devices }
+                .focusGroup(),
         ) {
-            TvPlayerScreen(
+            TvPlayerScreenContent(
                 state = state,
                 actions = bridge.actions,
                 palette = rememberArtworkColors(state.coverUrl.ifBlank { null }),
+                active = active && !devices,
+                onClose = onClose,
                 onArtist = {
                     scope.launch {
-                        val a = ArtistChooser.artistsOf(state.trackId, state.artist).firstOrNull { it.uri.isNotBlank() } ?: return@launch
+                        val a = ArtistChooser.artistsOf(state.trackId, state.artist)
+                            .firstOrNull { it.uri.isNotBlank() } ?: return@launch
                         val id = if (a.uri.startsWith("spotify:")) a.uri.substringAfterLast(':') else a.uri
                         onArtist(id, a.name)
                     }
+                },
+                onAlbum = onAlbum?.let { openAlbum ->
+                    val currentQueueSong = SongPlayer.engineQueue.value.current
+                    val albumId = currentQueueSong?.albumId.orEmpty()
+                    val albumName = state.album.ifBlank { Graph.currentSongState.album.value }
+                    if (albumId.isNotBlank()) {
+                        { openAlbum(albumId, albumName.ifBlank { state.title }, state.coverUrl) }
+                    } else null
                 },
                 onDevices = { devices = true },
                 onBlackout = onBlackout,
                 showLyricsTuneExternal = tuneLyrics,
                 onShowLyricsTuneChange = { tuneLyrics = it },
                 tvOptimized = tvOptimized,
-            ) { queue, modifier ->
+                showStandaloneLyricsTuneButton = false,
+            ) { queue, controlsVisible, modifier ->
                 if (queue) {
                     ImmersiveQueuePanel(modifier, PaddingValues(vertical = 8.dp))
                 } else {
@@ -223,8 +456,9 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit, onBlacko
                         modifier = modifier,
                         contentPadding = PaddingValues(vertical = 8.dp),
                         centerFocus = true,
-                        tvInteractive = true,
+                        tvInteractive = controlsVisible,
                         tvOptimized = tvOptimized,
+                        showOverlayControls = controlsVisible,
                         onAppearance = { tuneLyrics = true },
                     )
                 }
@@ -236,7 +470,7 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit, onBlacko
     }
 }
 
-/** The TV Now Playing stage drawn from plain state; [panel] renders synced lyrics or the full queue. */
+/** Standalone entry point kept for TvScreenshotTest. */
 @Composable
 internal fun TvPlayerScreen(
     state: ImmersivePlayerState,
@@ -250,429 +484,516 @@ internal fun TvPlayerScreen(
     tvOptimized: Boolean = true,
     panel: @Composable (queue: Boolean, Modifier) -> Unit,
 ) {
+    TvPlayerScreenContent(
+        state = state,
+        actions = actions,
+        palette = palette,
+        active = true,
+        onClose = null,
+        onArtist = onArtist,
+        onAlbum = null,
+        onDevices = onDevices,
+        onBlackout = onBlackout,
+        showLyricsTuneExternal = showLyricsTuneExternal,
+        onShowLyricsTuneChange = onShowLyricsTuneChange,
+        tvOptimized = tvOptimized,
+        showStandaloneLyricsTuneButton = true,
+    ) { queue, _, modifier ->
+        panel(queue, modifier)
+    }
+}
+
+@Composable
+private fun TvPlayerScreenContent(
+    state: ImmersivePlayerState,
+    actions: ImmersivePlayerActions,
+    palette: MeshPalette,
+    active: Boolean,
+    onClose: (() -> Unit)?,
+    onArtist: () -> Unit,
+    onAlbum: (() -> Unit)?,
+    onDevices: () -> Unit,
+    onBlackout: () -> Unit,
+    showLyricsTuneExternal: Boolean,
+    onShowLyricsTuneChange: ((Boolean) -> Unit)?,
+    tvOptimized: Boolean,
+    showStandaloneLyricsTuneButton: Boolean,
+    panel: @Composable (queue: Boolean, controlsVisible: Boolean, Modifier) -> Unit,
+) {
     val context = LocalContext.current
+    val display = rememberTvDisplayState()
+
     var internalLyricsTune by remember { mutableStateOf(false) }
     val lyricsTuneOpen = if (onShowLyricsTuneChange != null) showLyricsTuneExternal else internalLyricsTune
     val setLyricsTuneOpen: (Boolean) -> Unit = { open ->
         if (onShowLyricsTuneChange != null) onShowLyricsTuneChange(open) else internalLyricsTune = open
     }
+
+    var controlsVisible by remember { mutableStateOf(true) }
+    var interactionTick by remember { mutableIntStateOf(0) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(true) }
+    var showQueue by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
     var showEqDialog by remember { mutableStateOf(false) }
     var showZoomDialog by remember { mutableStateOf(false) }
-    var showLyrics by remember { mutableStateOf(true) }
-    var showUpNext by remember { mutableStateOf(false) }
-    var showFullQueue by remember { mutableStateOf(false) }
-    var scrubActive by remember { mutableStateOf(false) }
+    var flash by remember { mutableStateOf<FlashEvent?>(null) }
+
     val overlayOpen = lyricsTuneOpen || showMore || showEqDialog || showZoomDialog
 
-    val view = LocalView.current
-    DisposableEffect(view, state.playing) {
-        val prev = view.keepScreenOn
-        view.keepScreenOn = state.playing
-        onDispose { view.keepScreenOn = prev }
+    val lyricsBtnFocus = remember { FocusRequester() }
+    val scrubberFocus = remember { FocusRequester() }
+    val stageFocus = remember { FocusRequester() }
+    val upNextFirstFocus = remember { FocusRequester() }
+
+    fun bumpControls() {
+        controlsVisible = true
+        interactionTick++
     }
 
-    val openLyricsTune: () -> Unit = { setLyricsTuneOpen(true) }
-
-    var flashSeq by remember { mutableIntStateOf(0) }
-    var flashIconRes by remember { mutableIntStateOf(R.drawable.ic_bc_play) }
-    fun triggerFlash(@DrawableRes iconRes: Int) {
-        flashIconRes = iconRes
-        flashSeq++
+    fun triggerFlash(action: FlashAction) {
+        flash = FlashEvent((flash?.id ?: 0) + 1, action)
     }
 
-    val keepTransportUp = !state.playing || scrubActive || showUpNext || showFullQueue || overlayOpen
-    var transportVisible by remember { mutableStateOf(true) }
-    var wakeTick by remember { mutableIntStateOf(0) }
-    fun wakeTransport() {
-        wakeTick++
-        transportVisible = true
+    // Live playhead sampled smoothly on frame nanos while playing
+    var livePositionMs by remember(state.trackId) {
+        mutableLongStateOf(state.positionMs().coerceAtLeast(0L))
     }
-
-    LaunchedEffect(keepTransportUp, wakeTick) {
-        if (keepTransportUp) {
-            transportVisible = true
-            return@LaunchedEffect
+    LaunchedEffect(state.trackId, state.playing) {
+        livePositionMs = state.positionMs().coerceAtLeast(0L)
+        if (!state.playing) return@LaunchedEffect
+        while (isActive) {
+            withFrameNanos { }
+            livePositionMs = state.positionMs().coerceAtLeast(0L)
         }
-        delay(TRANSPORT_IDLE_MS)
-        transportVisible = false
     }
 
-    BackHandler(enabled = showUpNext || showFullQueue) {
-        if (showUpNext) showUpNext = false else showFullQueue = false
+    // Auto-hide transport after inactivity while playing (BitChord TvNowPlayingScreen.kt)
+    LaunchedEffect(controlsVisible, state.playing, showQueue, overlayOpen, scrubbing, interactionTick) {
+        if (controlsVisible && state.playing && !showQueue && !overlayOpen && !scrubbing) {
+            delay(CONTROLS_HIDE_MS)
+            controlsVisible = false
+        }
+    }
+
+    // Focus management between visible transport, Up Next, and hidden stage
+    LaunchedEffect(active, controlsVisible, showQueue, overlayOpen, state.title.isBlank()) {
+        if (!active || overlayOpen || state.title.isBlank()) return@LaunchedEffect
+        delay(20)
+        when {
+            showQueue -> runCatching { upNextFirstFocus.requestFocus() }
+            controlsVisible -> {
+                val ok = runCatching { lyricsBtnFocus.requestFocus() }.getOrDefault(false)
+                if (!ok) runCatching { scrubberFocus.requestFocus() }
+            }
+            else -> runCatching { stageFocus.requestFocus() }
+        }
+    }
+
+    // Back handler matching BitChord TvNowPlayingScreen.kt
+    BackHandler(enabled = active && !overlayOpen && (showQueue || (controlsVisible && state.playing) || onClose != null)) {
+        when {
+            showQueue -> {
+                showQueue = false
+                bumpControls()
+            }
+            controlsVisible && state.playing && onClose != null -> {
+                controlsVisible = false
+            }
+            else -> onClose?.invoke()
+        }
     }
 
     val transportAlpha by animateFloatAsState(
-        targetValue = if (transportVisible) 1f else 0f,
-        animationSpec = tween(if (transportVisible) 220 else 650, easing = FastOutSlowInEasing),
-        label = "tvTransportAlpha",
+        targetValue = if (controlsVisible && !showQueue) 1f else 0f,
+        animationSpec = tween(if (controlsVisible) 220 else 380, easing = FastOutSlowInEasing),
+        label = "transportAlpha",
     )
-
-    val playFocus = remember { FocusRequester() }
-    val scrubberFocus = remember { FocusRequester() }
-    val lyricsTuneFocus = remember { FocusRequester() }
-    val moreFocus = remember { FocusRequester() }
-    LaunchedEffect(state.title.isNotBlank()) {
-        if (state.title.isNotBlank()) {
-            runCatching { delay(80); playFocus.requestFocus() }
-        }
-    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(TvBg)
-            .onPreviewKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (e.key) {
-                    Key.MediaPlayPause -> {
-                        triggerFlash(if (state.playing) R.drawable.ic_bc_pause else R.drawable.ic_bc_play)
-                        actions.playPause()
-                        true
-                    }
-                    Key.MediaPlay -> {
-                        triggerFlash(R.drawable.ic_bc_play)
-                        if (!state.playing) actions.playPause()
-                        true
-                    }
-                    Key.MediaPause -> {
-                        triggerFlash(R.drawable.ic_bc_pause)
-                        if (state.playing) actions.playPause()
-                        true
-                    }
-                    Key.MediaNext -> {
-                        triggerFlash(R.drawable.ic_bc_next)
-                        actions.next()
-                        true
-                    }
-                    Key.MediaPrevious -> {
-                        triggerFlash(R.drawable.ic_bc_previous)
-                        actions.previous()
-                        true
-                    }
-                    else -> {
-                        if (!transportVisible) {
-                            when (e.key) {
-                                Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                                    triggerFlash(if (state.playing) R.drawable.ic_bc_pause else R.drawable.ic_bc_play)
-                                    actions.playPause()
-                                    true
-                                }
-                                Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight -> {
-                                    wakeTransport()
-                                    runCatching { playFocus.requestFocus() }
-                                    true
-                                }
-                                else -> false
+            .background(Color.Black)
+            .focusProperties {
+                canFocus = active
+                up = FocusRequester.Cancel
+            }
+            .focusGroup()
+            .onPreviewKeyEvent { event ->
+                if (!active || overlayOpen) return@onPreviewKeyEvent false
+                if (event.type == KeyEventType.KeyDown) {
+                    when (event.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                            triggerFlash(if (state.playing) FlashAction.Pause else FlashAction.Play)
+                            actions.playPause()
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                            if (!state.playing) {
+                                triggerFlash(FlashAction.Play)
+                                actions.playPause()
                             }
-                        } else {
-                            wakeTick++
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                            if (state.playing) {
+                                triggerFlash(FlashAction.Pause)
+                                actions.playPause()
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                            triggerFlash(FlashAction.Next)
+                            actions.next()
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                            triggerFlash(FlashAction.Previous)
+                            actions.previous()
+                            true
+                        }
+                        else -> {
+                            if (controlsVisible && event.nativeKeyEvent.keyCode != KeyEvent.KEYCODE_BACK) {
+                                interactionTick++
+                            }
                             false
                         }
                     }
+                } else {
+                    false
                 }
             },
     ) {
-        // ── BitChord TvPlayerBackground (Zero-RenderEffect Pre-Blurred Artwork Cache) ──
-        val displayState = rememberTvDisplayState()
-        val isPureBlack = displayState.playerBackdrop == TvPlayerBackdropStyle.OLED || LocalTvColors.current === TvOledPalette
-        if (isPureBlack) {
-            Box(Modifier.fillMaxSize().background(Color.Black))
-        } else if (state.coverUrl.isNotBlank()) {
-            PreBlurredArtworkBackdrop(
-                imageUrl = state.coverUrl,
-                fallbackPalette = palette,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            MeshGradientBackground(
-                palette = palette,
-                modifier = Modifier.fillMaxSize(),
-                animated = false,
-                blurRadius = 0.dp,
-                trackKey = state.title,
-            )
-        }
-        val stagePanelShown = showLyrics || showFullQueue
-        val veilAlpha by animateFloatAsState(
-            targetValue = when {
-                stagePanelShown && tvOptimized -> 0.36f
-                stagePanelShown -> 0.26f
-                else -> 0.22f
-            },
-            animationSpec = tween(420),
-            label = "tvVeilAlpha",
-        )
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = veilAlpha)))
-        if (stagePanelShown) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            0.0f to Color.Transparent,
-                            0.38f to Color.Black.copy(alpha = if (tvOptimized) 0.20f else 0.10f),
-                            1.0f to Color.Black.copy(alpha = if (tvOptimized) 0.48f else 0.28f),
-                        ),
-                    ),
-            )
+        // Backdrop: pure black OLED or artwork-coloured mesh backdrop
+        if (display.playerBackdrop != TvPlayerBackdropStyle.AMOLED) {
+            MeshGradientBackground(palette = palette, trackKey = state.coverUrl, animated = state.playing)
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)))
         }
 
         if (state.title.isBlank()) {
-            Text(
-                text = stringResource(R.string.immersive_shell_now_playing),
-                style = TvType.Title,
-                color = TvGlass.Secondary,
-                modifier = Modifier.align(Alignment.Center),
-            )
-            return@Box
-        }
-
-        // Top-left Stats for Nerds HUD (BitChord NerdStats)
-        val mobileNerdStats = runCatching { BitChordPlayerPrefs.showNerdStats }.getOrDefault(false)
-        if (displayState.showNerdStats || mobileNerdStats) {
-            val snap by NerdStats.current
-            Column(
+            TvNothingPlaying(onBack = onClose)
+        } else {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = StageStartInset, top = 16.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .border(1.dp, TvGlass.Hairline, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .fillMaxSize()
+                    .focusProperties { canFocus = active && !overlayOpen },
             ) {
-                Text(
-                    text = snap.compactLine(),
-                    style = TvType.Caption.copy(fontWeight = FontWeight.W600),
-                    color = Color.White,
+                TvNowPlayingStage(
+                    state = state,
+                    showLyrics = showLyrics && !showQueue,
+                    controlsVisible = controlsVisible,
+                    transportAlpha = transportAlpha,
+                    showStandaloneLyricsTuneButton = showStandaloneLyricsTuneButton && controlsVisible && showLyrics && !showQueue,
+                    onOpenLyricsTune = { setLyricsTuneOpen(true) },
+                    panel = panel,
+                )
+
+                // Hidden-controls stage focus catcher (verbatim BitChord TvNowPlayingScreen.kt)
+                if (!controlsVisible) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .focusRequester(stageFocus)
+                            .onKeyEvent { event ->
+                                if (!active || event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                when (event.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_CENTER,
+                                    KeyEvent.KEYCODE_ENTER,
+                                    KeyEvent.KEYCODE_DPAD_UP,
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        bumpControls()
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        triggerFlash(FlashAction.Previous)
+                                        actions.previous()
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        triggerFlash(FlashAction.Next)
+                                        actions.next()
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                            .focusable(),
+                    )
+                }
+
+                // BitChord TvTransport (bottom gradient, track info, 4 circular buttons, TvScrubber)
+                if (transportAlpha > 0.01f) {
+                    TvTransport(
+                        state = state,
+                        positionMs = livePositionMs,
+                        durationMs = state.durationMs,
+                        showNerdStats = display.showNerdStats,
+                        showLyrics = showLyrics,
+                        showQueue = showQueue,
+                        lyricsBtnFocus = lyricsBtnFocus,
+                        scrubberFocus = scrubberFocus,
+                        onToggleLike = {
+                            actions.toggleLike()
+                            bumpControls()
+                        },
+                        onToggleLyrics = {
+                            showQueue = false
+                            showLyrics = !showLyrics
+                            bumpControls()
+                        },
+                        onToggleQueue = {
+                            val opening = !showQueue
+                            showQueue = opening
+                            bumpControls()
+                        },
+                        onOpenMore = {
+                            bumpControls()
+                            showMore = true
+                        },
+                        onPlayPause = {
+                            triggerFlash(if (state.playing) FlashAction.Pause else FlashAction.Play)
+                            actions.playPause()
+                            bumpControls()
+                        },
+                        onSeekTo = { ms ->
+                            livePositionMs = ms
+                            actions.seekTo(ms)
+                            bumpControls()
+                        },
+                        onScrubbingChange = {
+                            scrubbing = it
+                            if (it) bumpControls()
+                        },
+                        onScrubberDown = {
+                            showQueue = true
+                            bumpControls()
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .graphicsLayer { alpha = transportAlpha }
+                            .focusProperties { canFocus = controlsVisible && !showQueue && !overlayOpen },
+                    )
+                }
+
+                // BitChord TvUpNext overlay sheet
+                AnimatedVisibility(
+                    visible = showQueue,
+                    enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 2 },
+                    exit = fadeOut(tween(180)) + slideOutVertically(tween(220)) { it / 2 },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                ) {
+                    TvUpNext(
+                        state = state,
+                        actions = actions,
+                        context = context,
+                        firstFocus = upNextFirstFocus,
+                        onDismiss = {
+                            showQueue = false
+                            bumpControls()
+                        },
+                    )
+                }
+
+                TvFlashGlyph(
+                    event = flash,
+                    modifier = Modifier.align(Alignment.Center),
                 )
             }
         }
 
-        // Top-right subtle status row (sleep timer & clock, fading with transport)
-        val sleepEndsAt by SongPlayer.sleepEndsAt
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(end = StageEndInset, top = 18.dp)
-                .graphicsLayer { alpha = transportAlpha },
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (sleepEndsAt != null) {
-                Text(
-                    text = tvSleepLabel(sleepEndsAt),
-                    style = TvType.Callout.copy(
-                        color = TvAccent,
-                        fontWeight = FontWeight.SemiBold,
-                        shadow = TvType.overImage,
-                    ),
-                )
-            }
-            TvClock(Modifier)
-        }
-
-        // ── BitChord TvNowPlayingStage ─────────────────────────────────────────────────
-        Box(Modifier.fillMaxSize().focusProperties { canFocus = !overlayOpen }) {
-            TvNowPlayingStage(
-                state = state,
-                showPanel = stagePanelShown,
-                showQueue = showFullQueue,
-                transportAlpha = transportAlpha,
-                panel = panel,
-            )
-
-            // ── BitChord TvTransport + TvScrubber + TvUpNext ───────────────────────────
-            TvBottomTransport(
+        if (showMore) {
+            TvNowPlayingActionMenuDialog(
                 state = state,
                 actions = actions,
-                transportVisible = transportVisible,
-                transportAlpha = transportAlpha,
-                showLyrics = showLyrics && !showFullQueue,
-                showUpNext = showUpNext,
-                showFullQueue = showFullQueue,
-                playFocus = playFocus,
-                scrubberFocus = scrubberFocus,
-                lyricsTuneFocus = lyricsTuneFocus,
-                moreFocus = moreFocus,
-                onScrubActiveChange = { scrubActive = it },
-                onToggleLyrics = {
-                    if (showFullQueue) {
-                        showFullQueue = false
-                        showLyrics = true
-                    } else {
-                        showLyrics = !showLyrics
+                tvOptimized = tvOptimized,
+                showNerdStats = display.showNerdStats,
+                onToggleTvOptimized = { setTvLyricsOptimized(context, !tvOptimized) },
+                onToggleNerdStats = { TvDisplayPrefs.setShowNerdStats(context, !display.showNerdStats) },
+                onOpenLyricsTune = {
+                    showMore = false
+                    setLyricsTuneOpen(true)
+                },
+                onOpenDevices = {
+                    showMore = false
+                    onDevices()
+                },
+                onOpenEqualizer = {
+                    showMore = false
+                    showEqDialog = true
+                },
+                onOpenZoom = {
+                    showMore = false
+                    showZoomDialog = true
+                },
+                onOpenArtist = {
+                    showMore = false
+                    onArtist()
+                },
+                onOpenAlbum = onAlbum?.let { goAlbum ->
+                    {
+                        showMore = false
+                        goAlbum()
                     }
                 },
-                onOpenLyricsTune = openLyricsTune,
-                onToggleUpNext = { showUpNext = !showUpNext },
-                onToggleFullQueue = {
-                    showUpNext = false
-                    showFullQueue = !showFullQueue
+                onBlackout = {
+                    showMore = false
+                    onBlackout()
                 },
-                onOpenDevices = onDevices,
-                onOpenMore = { showMore = true },
-                context = context,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        }
-
-        // ── BitChord TvFlashGlyph ──────────────────────────────────────────────────────
-        TvFlashGlyph(
-            seq = flashSeq,
-            iconRes = flashIconRes,
-            modifier = Modifier.align(Alignment.Center),
-        )
-
-        // ── In-window TV overlays (kept in single Compose window so D-pad/Keyboard focus stays intact)
-        if (showMore) {
-            TvNowPlayingMoreDialog(
-                state = state,
-                onArtist = { showMore = false; onArtist() },
-                onDevices = { showMore = false; onDevices() },
-                onLyricsTune = { showMore = false; openLyricsTune() },
-                onOpenEqualizer = { showMore = false; showEqDialog = true },
-                onOpenZoom = { showMore = false; showZoomDialog = true },
-                onBlackout = { showMore = false; onBlackout() },
                 onDismiss = {
                     showMore = false
-                    runCatching { moreFocus.requestFocus() }
+                    bumpControls()
                 },
             )
         }
+
         if (showEqDialog) {
             TvEqualizerDialog(
                 onDismiss = {
                     showEqDialog = false
-                    runCatching { moreFocus.requestFocus() }
+                    bumpControls()
                 },
             )
         }
+
         if (showZoomDialog) {
             TvUiScaleDialog(
-                currentScale = displayState.uiScale,
+                currentScale = display.uiScale,
                 onDismiss = {
                     showZoomDialog = false
-                    runCatching { moreFocus.requestFocus() }
+                    bumpControls()
                 },
             )
         }
+
         if (lyricsTuneOpen) {
             TvLyricsTuneDialog(
                 onDismiss = {
                     setLyricsTuneOpen(false)
-                    runCatching { lyricsTuneFocus.requestFocus() }
+                    bumpControls()
                 },
             )
         }
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Stage: Artwork & Lyrics (BitChord TvNowPlayingScreen.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TvNowPlayingStage(
     state: ImmersivePlayerState,
-    showPanel: Boolean,
-    showQueue: Boolean,
+    showLyrics: Boolean,
+    controlsVisible: Boolean,
     transportAlpha: Float,
-    panel: @Composable (queue: Boolean, Modifier) -> Unit,
+    showStandaloneLyricsTuneButton: Boolean,
+    onOpenLyricsTune: () -> Unit,
+    panel: @Composable (queue: Boolean, controlsVisible: Boolean, Modifier) -> Unit,
 ) {
     val density = LocalDensity.current
-    val splitProgress by animateFloatAsState(
-        targetValue = if (showPanel) 1f else 0f,
+    val split by animateFloatAsState(
+        targetValue = if (showLyrics) 1f else 0f,
         animationSpec = tween(420, easing = FastOutSlowInEasing),
-        label = "tvStageSplit",
+        label = "stageSplit",
     )
     val liftForTransport by animateFloatAsState(
         targetValue = if (transportAlpha > 0.5f) 1f else 0f,
         animationSpec = tween(380, easing = FastOutSlowInEasing),
-        label = "tvCoverLift",
+        label = "coverLift",
     )
     val idleCaptionAlpha by animateFloatAsState(
         targetValue = if (transportAlpha < 0.15f) 1f else 0f,
         animationSpec = tween(360, easing = FastOutSlowInEasing),
-        label = "tvIdleCaption",
+        label = "idleCaption",
     )
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val maxW = maxWidth
-        val maxH = maxHeight
-        val soloSize = min(maxH * 0.62f, 320.dp)
-        val sideSize = min(maxH * 0.54f, 272.dp)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val soloSize = min(maxHeight * 0.64f, 326.dp)
+        val sideSize = min(maxHeight * 0.56f, 278.dp)
 
-        val soloX = (maxW - soloSize) / 2f
-        val soloY = (maxH - soloSize) * (0.46f - 0.10f * liftForTransport)
-        val sideX = StageStartInset
-        val sideY = (maxH - sideSize) * (0.48f - 0.09f * liftForTransport)
+        val soloX = (maxWidth - soloSize) / 2
+        val soloY = (maxHeight - soloSize) * (0.46f - 0.10f * liftForTransport)
+        val sideX = 67.dp
+        val sideY = (maxHeight - sideSize) * (0.48f - 0.09f * liftForTransport)
 
-        val curX = soloX + (sideX - soloX) * splitProgress
-        val curY = soloY + (sideY - soloY) * splitProgress
-        val curScale = 1f + ((sideSize / soloSize) - 1f) * splitProgress
+        val x = soloX + (sideX - soloX) * split
+        val y = soloY + (sideY - soloY) * split
+        val scale = 1f + ((sideSize / soloSize) - 1f) * split
 
-        // Right-hand lyrics / queue stage with BitChord's soft bottom dissolve while transport shows
-        if (splitProgress > 0.01f) {
-            val panelStart = sideX + sideSize + 44.dp
+        if (split > 0.01f) {
+            val lyricsStart = sideX + sideSize + 48.dp
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = panelStart, end = StageEndInset)
+                    .padding(start = lyricsStart, end = 58.dp)
                     .graphicsLayer {
-                        alpha = splitProgress * (if (showQueue) transportAlpha.coerceAtLeast(0.85f) else 1f)
+                        alpha = split
                         compositingStrategy = CompositingStrategy.Offscreen
                     }
                     .drawWithContent {
                         drawContent()
                         if (transportAlpha > 0.01f) {
-                            val bottomClear = 1f - transportAlpha
+                            val clear = 1f - transportAlpha
                             drawRect(
                                 brush = Brush.verticalGradient(
                                     0.0f to Color.Black,
                                     0.56f to Color.Black,
-                                    0.78f to Color.Black.copy(alpha = bottomClear),
-                                    1.0f to Color.Black.copy(alpha = bottomClear),
+                                    0.78f to Color.Black.copy(alpha = clear),
+                                    1.0f to Color.Black.copy(alpha = clear),
                                 ),
                                 blendMode = BlendMode.DstIn,
                             )
                         }
                     },
             ) {
-                panel(showQueue, Modifier.fillMaxSize())
+                panel(false, controlsVisible, Modifier.fillMaxSize())
+
+                if (showStandaloneLyricsTuneButton) {
+                    TvTransportButton(
+                        icon = Icons.Rounded.FormatSize,
+                        contentDescription = stringResource(R.string.lyrics_appearance_title),
+                        onClick = onOpenLyricsTune,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 18.dp),
+                    )
+                }
             }
         }
 
-        // Animated rounded album sleeve
         Box(
             modifier = Modifier
                 .size(soloSize)
                 .graphicsLayer {
                     transformOrigin = TransformOrigin(0f, 0f)
-                    translationX = with(density) { curX.toPx() }
-                    translationY = with(density) { curY.toPx() }
-                    scaleX = curScale
-                    scaleY = curScale
+                    translationX = with(density) { x.toPx() }
+                    translationY = with(density) { y.toPx() }
+                    scaleX = scale
+                    scaleY = scale
                 },
         ) {
-            Crossfade(state.coverUrl, animationSpec = tween(650), label = "tvSleeve") { url ->
+            Crossfade(state.coverUrl, animationSpec = tween(650), label = "sleeve") { url ->
                 TvCover(
                     url = url,
+                    shape = CoverShape,
+                    seed = state.title,
                     modifier = Modifier
                         .fillMaxSize()
                         .shadow(29.dp, CoverShape),
-                    shape = CoverShape,
-                    seed = state.title,
                 )
             }
         }
 
-        // BitChord's quiet under-sleeve caption when transport hides so the viewer always knows the song
+        // Quiet title & artist caption under the sleeve when transport hides (BitChord TvNowPlayingScreen.kt)
         if (idleCaptionAlpha > 0.01f) {
-            val shownCoverSize = soloSize * curScale
-            val captionTop = (curY + shownCoverSize + 14.dp).coerceAtMost(maxH - 64.dp)
+            val coverSize = soloSize * scale
+            val captionTop = (y + coverSize + 13.dp).coerceAtMost(maxHeight - 54.dp)
             Column(
                 modifier = Modifier
-                    .width(shownCoverSize + 36.dp)
+                    .width(coverSize)
                     .graphicsLayer {
-                        translationX = with(density) { (curX - 18.dp).toPx() }
+                        translationX = with(density) { x.toPx() }
                         translationY = with(density) { captionTop.toPx() }
                         alpha = idleCaptionAlpha
                     },
@@ -680,573 +1001,484 @@ private fun TvNowPlayingStage(
             ) {
                 Text(
                     text = state.title,
-                    style = TvType.Headline.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, shadow = TvType.overImage),
-                    color = Color.White.copy(alpha = 0.92f),
+                    style = TvType.Body.copy(fontWeight = FontWeight.W600),
+                    color = TvGlass.TextPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().basicMarquee(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .basicMarquee(iterations = Int.MAX_VALUE),
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = state.artist,
-                    style = TvType.Callout.copy(shadow = TvType.overImage),
-                    color = TvGlass.Secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (state.artist.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = state.artist,
+                        style = TvType.Caption,
+                        color = TvGlass.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Transport & Scrubber (verbatim BitChord TvNowPlayingParts.kt)
+// ─────────────────────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TvBottomTransport(
+private fun TvTransport(
     state: ImmersivePlayerState,
-    actions: ImmersivePlayerActions,
-    transportVisible: Boolean,
-    transportAlpha: Float,
+    positionMs: Long,
+    durationMs: Long,
+    showNerdStats: Boolean,
     showLyrics: Boolean,
-    showUpNext: Boolean,
-    showFullQueue: Boolean,
-    playFocus: FocusRequester,
+    showQueue: Boolean,
+    lyricsBtnFocus: FocusRequester,
     scrubberFocus: FocusRequester,
-    lyricsTuneFocus: FocusRequester,
-    moreFocus: FocusRequester,
-    onScrubActiveChange: (Boolean) -> Unit,
+    onToggleLike: () -> Unit,
     onToggleLyrics: () -> Unit,
-    onOpenLyricsTune: () -> Unit,
-    onToggleUpNext: () -> Unit,
-    onToggleFullQueue: () -> Unit,
-    onOpenDevices: () -> Unit,
+    onToggleQueue: () -> Unit,
     onOpenMore: () -> Unit,
-    context: Context,
+    onPlayPause: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onScrubbingChange: (Boolean) -> Unit,
+    onScrubberDown: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val appearance = rememberLyricsAppearance()
-    val lyricsTuned = appearance.percent != 100 || appearance.offsetMs != 0 || appearance.argb != 0
-    val upNextFirstFocus = remember { FocusRequester() }
+    val downToScrubber = Modifier.focusProperties { down = scrubberFocus }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                alpha = transportAlpha
-                translationY = (1f - transportAlpha) * 24f
-            }
-            .background(TransportScrim)
-            .padding(top = 36.dp, bottom = 24.dp),
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f)),
+                ),
+            ),
     ) {
-        // Top row of transport: track credits + lossless pill on left, BitChord round glass platters on right
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = StageStartInset, end = StageEndInset),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                .padding(start = 67.dp, end = 67.dp, top = 36.dp, bottom = 31.dp),
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = state.title,
-                    style = TvType.Title.copy(
-                        fontSize = 20.sp,
-                        lineHeight = 25.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.25).sp,
-                        shadow = TvType.overImage,
-                    ),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().basicMarquee(),
-                )
-                val creditLine = buildString {
-                    append(state.artist)
-                    if (state.album.isNotBlank() && !state.album.equals(state.title, ignoreCase = true)) {
-                        append(" — ")
-                        append(state.album)
-                    }
-                    if (!state.deviceName.isNullOrBlank()) {
-                        append(" · ")
-                        append(state.deviceName)
-                    }
-                }
-                if (creditLine.isNotBlank()) {
-                    Spacer(Modifier.height(2.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(23.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = creditLine,
-                        style = TvType.Body.copy(fontSize = 14.sp, shadow = TvType.overImage),
-                        color = TvGlass.Secondary,
+                        text = state.title,
+                        style = TvType.Title.copy(fontSize = 19.sp, lineHeight = 23.sp),
+                        color = TvGlass.TextPrimary,
+                        maxLines = 1,
+                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = buildString {
+                            append(state.artist)
+                            val album = state.album.ifBlank { Graph.currentSongState.album.value }
+                            if (album.isNotBlank()) {
+                                append(" — ")
+                                append(album)
+                            }
+                        },
+                        style = TvType.Callout,
+                        color = TvGlass.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    TvQualityLine(showNerdStats = showNerdStats)
                 }
-                TvQualityLine(state = state, modifier = Modifier.padding(top = 5.dp))
-            }
 
-            if (transportVisible) {
-                val downToScrubber = Modifier.focusProperties { down = scrubberFocus }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TvTransportPlatter(
-                        painter = painterResource(if (state.playing) R.drawable.ic_bc_pause else R.drawable.ic_bc_play),
-                        label = stringResource(if (state.playing) R.string.immersive_player_pause else R.string.immersive_player_play),
-                        selected = false,
-                        prominent = true,
-                        modifier = downToScrubber.focusRequester(playFocus),
-                        onClick = actions.playPause,
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvTransportButton(
+                        icon = if (state.liked) BitChordTvIcons.StarFilled else BitChordTvIcons.Star,
+                        contentDescription = if (state.liked) "Unfavorite" else "Favorite",
+                        iconTint = if (state.liked) TvGlass.AppleRed else null,
+                        onClick = onToggleLike,
+                        modifier = downToScrubber.focusProperties { left = FocusRequester.Cancel },
                     )
-                    if (!state.isEpisode) {
-                        TvTransportPlatter(
-                            painter = rememberVectorPainter(if (state.liked) Icons.Rounded.Star else Icons.Rounded.StarOutline),
-                            label = stringResource(if (state.liked) R.string.immersive_player_unlike else R.string.immersive_player_like),
-                            selected = state.liked,
-                            activeTint = TvAccent,
-                            modifier = downToScrubber,
-                            onClick = actions.toggleLike,
-                        )
-                    }
-                    TvTransportPlatter(
-                        painter = rememberVectorPainter(Icons.Rounded.FormatQuote),
-                        label = stringResource(R.string.immersive_player_lyrics),
-                        selected = showLyrics,
-                        modifier = downToScrubber,
+                    TvTransportButton(
+                        icon = BitChordTvIcons.LyricsQuote,
+                        contentDescription = stringResource(R.string.immersive_player_lyrics),
+                        active = showLyrics && !showQueue,
                         onClick = onToggleLyrics,
+                        modifier = downToScrubber.focusRequester(lyricsBtnFocus),
                     )
-                    TvTransportPlatter(
-                        painter = rememberVectorPainter(Icons.Rounded.FormatSize),
-                        label = stringResource(R.string.lyrics_appearance_title),
-                        selected = lyricsTuned,
-                        activeTint = if (lyricsTuned) TvAccent else Color.White,
-                        modifier = downToScrubber.focusRequester(lyricsTuneFocus),
-                        onClick = onOpenLyricsTune,
-                    )
-                    TvTransportPlatter(
-                        painter = rememberVectorPainter(Icons.AutoMirrored.Rounded.QueueMusic),
-                        label = stringResource(R.string.immersive_player_queue),
-                        selected = showUpNext || showFullQueue,
+                    TvTransportButton(
+                        icon = BitChordTvIcons.Queue,
+                        contentDescription = stringResource(R.string.immersive_player_queue),
+                        active = showQueue,
+                        onClick = onToggleQueue,
                         modifier = downToScrubber,
-                        onClick = onToggleUpNext,
                     )
-                    TvTransportPlatter(
-                        painter = rememberVectorPainter(Icons.Rounded.Devices),
-                        label = stringResource(R.string.listen_on),
-                        selected = state.deviceName != null,
-                        activeTint = if (state.deviceName != null) TvAccent else Color.White,
-                        modifier = downToScrubber,
-                        onClick = onOpenDevices,
-                    )
-                    TvTransportPlatter(
-                        painter = rememberVectorPainter(Icons.Rounded.MoreHoriz),
-                        label = "More options",
-                        selected = false,
-                        modifier = downToScrubber.focusRequester(moreFocus),
+                    TvTransportButton(
+                        icon = Icons.Rounded.MoreHoriz,
+                        contentDescription = stringResource(R.string.immersive_player_more),
                         onClick = onOpenMore,
+                        modifier = downToScrubber.focusProperties { right = FocusRequester.Cancel },
                     )
                 }
             }
-        }
 
-        Spacer(Modifier.height(13.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-        // BitChord TvScrubber
-        TvScrubber(
-            state = state,
-            actions = actions,
-            enabled = transportVisible,
-            scrubberFocus = scrubberFocus,
-            upFocus = playFocus,
-            onOpenUpNext = {
-                if (!showUpNext) onToggleUpNext()
-                runCatching { upNextFirstFocus.requestFocus() }
-            },
-            onScrubActiveChange = onScrubActiveChange,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = StageStartInset, end = StageEndInset),
-        )
-
-        // BitChord TvUpNext expandable shelf
-        AnimatedVisibility(
-            visible = showUpNext && transportVisible,
-            enter = fadeIn(tween(220)) + expandVertically(tween(260, easing = FastOutSlowInEasing)),
-            exit = fadeOut(tween(180)) + shrinkVertically(tween(220, easing = FastOutSlowInEasing)),
-        ) {
-            TvUpNextShelf(
-                state = state,
-                actions = actions,
-                context = context,
-                firstFocus = upNextFirstFocus,
-                scrubberFocus = scrubberFocus,
-                showFullQueue = showFullQueue,
-                onToggleFullQueue = onToggleFullQueue,
+            TvScrubber(
+                positionMs = positionMs,
+                durationMs = durationMs,
+                focusRequester = scrubberFocus,
+                onUpFocus = lyricsBtnFocus,
+                onSeekTo = onSeekTo,
+                onPlayPause = onPlayPause,
+                onScrubbingChange = onScrubbingChange,
+                onDown = onScrubberDown,
             )
         }
     }
 }
 
 @Composable
-private fun TvQualityLine(state: ImmersivePlayerState, modifier: Modifier = Modifier) {
-    if (state.adPlaying) return
-    val shown = runCatching { com.music.spotui.data.preferences.PlayerSourceLinePref.shown }.getOrDefault(true)
-    if (!shown) return
+private fun TvQualityLine(showNerdStats: Boolean) {
+    val stats by NerdStats.current
+    val lossless = stats.isLossless
+    val detail = if (showNerdStats) stats.compactLine().ifBlank { null } else null
+    if (!lossless && detail == null) return
 
-    val answers = ExtensionAudio.answers.intValue
-    val localTrack = runCatching { if (LocalPlayer.active.value) LocalPlayer.current() else null }.getOrNull()
-    val stream = remember(localTrack, answers) {
-        localTrack?.uri?.takeIf { it.scheme == ExtensionAudio.SCHEME }?.lastPathSegment?.let(ExtensionAudio::streamOf)
-    }
-    val codec = stream?.codec.orEmpty()
-    val mime = stream?.mimeType.orEmpty()
-    val isLossless = stream?.manifest != null ||
-        codec.contains("flac", ignoreCase = true) ||
-        codec.contains("alac", ignoreCase = true) ||
-        mime.contains("flac", ignoreCase = true)
-    val hasRuntime = remember { runCatching { com.music.spotui.di.Graph.app }.isSuccess }
-    val sourceLabel = if (hasRuntime) playingSourceLabel() else ""
-    val badgeText = when {
-        isLossless -> stringResource(R.string.player_badge_lossless)
-        sourceLabel.isNotBlank() -> sourceLabel
-        state.contextName.isNotBlank() -> state.contextName
-        else -> ""
-    }
-    if (badgeText.isBlank()) return
-
+    Spacer(modifier = Modifier.height(6.dp))
     Row(
-        modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (isLossless) {
-            Icon(
-                painter = painterResource(R.drawable.ic_bc_lossless),
-                contentDescription = null,
-                tint = TvGlass.Secondary,
-                modifier = Modifier.height(11.dp),
+        if (lossless) TvNerdPill(stats.qualityBadge ?: "Lossless")
+        if (detail != null) {
+            Text(
+                text = detail,
+                style = TvType.Caption,
+                color = TvGlass.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+@Composable
+private fun TvNerdPill(label: String) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(TvGlass.FillStrong)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
         Text(
-            text = badgeText,
-            style = TvType.Caption.copy(fontWeight = FontWeight.Medium, letterSpacing = 0.25.sp),
-            color = TvGlass.Secondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            text = label,
+            style = TvType.Caption.copy(fontSize = 10.sp, fontWeight = FontWeight.W600),
+            color = TvGlass.TextPrimary,
         )
     }
 }
 
 @Composable
-private fun TvTransportPlatter(
-    painter: Painter,
-    label: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    prominent: Boolean = false,
-    activeTint: Color = Color.White,
+private fun TvTransportButton(
+    icon: ImageVector,
+    contentDescription: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    iconTint: Color? = null,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "platterFocus")
-    val discSize = if (prominent) 42.dp else 38.dp
-    val iconSize = if (prominent) 20.dp else 18.dp
-    val restFill = when {
-        prominent -> TvGlass.FillStrong
-        selected -> TvGlass.FillSelected
-        else -> TvGlass.Fill
-    }
-    val fill = lerp(restFill, TvGlass.Platter, f)
-    val tint = when {
-        focused -> if (selected && activeTint == TvAccent) TvAccent else TvGlass.OnPlatter
-        selected -> activeTint
-        else -> Color.White.copy(alpha = 0.88f)
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val resting = if (active) TvGlass.FillSelected else TvGlass.Fill
+    val tint = iconTint ?: when {
+        focused -> TvGlass.OnPlatter
+        else -> TvGlass.TextPrimary
     }
 
     Box(
-        contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(discSize)
-            .graphicsLayer {
-                val s = 1f + 0.10f * f
-                scaleX = s
-                scaleY = s
+            .size(37.dp)
+            .semantics {
+                this.contentDescription = contentDescription
+                this.selected = active
             }
-            .drawBehind {
-                if (f > 0f) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.16f * f),
-                        radius = size.minDimension / 2f + 5.dp.toPx(),
-                    )
-                }
-            }
-            .clip(CircleShape)
-            .background(fill)
-            .border(
-                width = if (selected && !focused) 1.dp else 0.dp,
-                color = if (selected && !focused) TvGlass.Hairline else Color.Transparent,
-                shape = CircleShape,
-            )
-            .semantics { contentDescription = label; this.selected = selected }
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
+            .tvLift(interaction, CircleShape, focusedScale = 1.12f, elevation = 13.dp)
+            .tvPlatter(interaction, resting = resting)
+            .tvClick(interaction, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
-            painter = painter,
+            imageVector = icon,
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(iconSize),
+            modifier = Modifier.size(17.dp),
         )
     }
 }
 
+/**
+ * BitChord's TvScrubber: the progress bar itself is focusable; Left/Right scrub in
+ * 10-second steps (committed after a short pause), Select toggles Play/Pause or
+ * commits an active scrub, and Down opens Up Next.
+ */
 @Composable
 private fun TvScrubber(
-    state: ImmersivePlayerState,
-    actions: ImmersivePlayerActions,
-    enabled: Boolean,
-    scrubberFocus: FocusRequester,
-    upFocus: FocusRequester,
-    onOpenUpNext: () -> Unit,
-    onScrubActiveChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
+    positionMs: Long,
+    durationMs: Long,
+    focusRequester: FocusRequester,
+    onUpFocus: FocusRequester,
+    onSeekTo: (Long) -> Unit,
+    onPlayPause: () -> Unit,
+    onScrubbingChange: (Boolean) -> Unit,
+    onDown: () -> Unit,
 ) {
-    var positionMs by remember { mutableLongStateOf(state.positionMs()) }
-    LaunchedEffect(state.positionMs) {
-        while (isActive) {
-            withFrameMillis { positionMs = state.positionMs() }
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+
+    var previewMs by remember { mutableStateOf<Long?>(null) }
+    var scrubBump by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(previewMs != null) { onScrubbingChange(previewMs != null) }
+
+    LaunchedEffect(scrubBump) {
+        val target = previewMs ?: return@LaunchedEffect
+        delay(SCRUB_COMMIT_MS)
+        onSeekTo(target)
+        previewMs = null
+    }
+
+    LaunchedEffect(focused) {
+        if (!focused && previewMs != null) {
+            onSeekTo(previewMs!!)
+            previewMs = null
         }
     }
-    val duration = state.durationMs.coerceAtLeast(1L)
-    var focused by remember { mutableStateOf(false) }
-    var scrubbing by remember(state.title) { mutableStateOf(false) }
-    var scrubMs by remember(state.title) { mutableLongStateOf(positionMs) }
-    var scrubCommitTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(focused, scrubbing) {
-        onScrubActiveChange(focused || scrubbing)
-    }
-    LaunchedEffect(scrubCommitTick) {
-        if (scrubCommitTick == 0 || !scrubbing) return@LaunchedEffect
-        delay(SCRUB_COMMIT_MS)
-        actions.seekTo(scrubMs)
-        positionMs = scrubMs
-        scrubbing = false
-    }
+    val shown = previewMs ?: positionMs
+    val progress = if (durationMs > 0L) (shown.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 
-    val focusAnim by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "tvScrubFocus")
-    val shownMs = if (scrubbing) scrubMs else positionMs
-    val progress = (positionMs.toFloat() / duration).coerceIn(0f, 1f)
-    val shownFraction = (shownMs.toFloat() / duration).coerceIn(0f, 1f)
-    val remainingMs = (state.durationMs - shownMs).coerceAtLeast(0L)
-
-    Column(modifier) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(22.dp)
-                .focusRequester(scrubberFocus)
-                .focusProperties { up = upFocus }
-                .semantics { contentDescription = "Seek bar" }
-                .onFocusChanged {
-                    if (it.isFocused && !focused && !scrubbing) scrubMs = positionMs
-                    focused = it.isFocused
+                .height(18.dp)
+                .focusRequester(focusRequester)
+                .focusProperties {
+                    up = onUpFocus
+                    left = FocusRequester.Cancel
+                    right = FocusRequester.Cancel
                 }
-                .onKeyEvent { e ->
-                    if (!enabled || e.type != KeyEventType.KeyDown) return@onKeyEvent false
-                    when (e.key) {
-                        Key.DirectionLeft -> {
-                            val base = if (scrubbing) scrubMs else positionMs
-                            scrubMs = (base - SCRUB_STEP_MS).coerceAtLeast(0L)
-                            scrubbing = true
-                            scrubCommitTick++
+                .semantics { contentDescription = "Seek bar" }
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    when (event.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (durationMs > 0L) {
+                                val base = previewMs ?: positionMs
+                                previewMs = (base - SCRUB_STEP_MS).coerceAtLeast(0L)
+                                scrubBump++
+                            }
                             true
                         }
-                        Key.DirectionRight -> {
-                            val base = if (scrubbing) scrubMs else positionMs
-                            scrubMs = (base + SCRUB_STEP_MS).coerceAtMost(duration)
-                            scrubbing = true
-                            scrubCommitTick++
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (durationMs > 0L) {
+                                val base = previewMs ?: positionMs
+                                previewMs = (base + SCRUB_STEP_MS).coerceAtMost(durationMs)
+                                scrubBump++
+                            }
                             true
                         }
-                        Key.DirectionDown -> {
-                            onOpenUpNext()
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            val pending = previewMs
+                            if (pending != null) {
+                                previewMs = null
+                                onSeekTo(pending)
+                            } else {
+                                onPlayPause()
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            onDown()
                             true
                         }
                         else -> false
                     }
                 }
-                .clickable(
-                    enabled = enabled,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {
-                    if (scrubbing) {
-                        actions.seekTo(scrubMs)
-                        positionMs = scrubMs
-                        scrubbing = false
-                    } else {
-                        actions.playPause()
-                    }
-                }
-                .drawBehind {
+                .focusable(interactionSource = interaction)
+                .drawWithContent {
+                    val trackHeight = if (focused) 6.dp.toPx() else 4.dp.toPx()
                     val y = size.height / 2f
-                    val trackStroke = (4f + 2f * focusAnim).dp.toPx()
-                    drawLine(
-                        color = TvGlass.FillStrong,
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = trackStroke,
-                        cap = StrokeCap.Round,
+                    val radius = CornerRadius(trackHeight / 2f)
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.24f),
+                        topLeft = Offset(0f, y - trackHeight / 2f),
+                        size = Size(size.width, trackHeight),
+                        cornerRadius = radius,
                     )
-                    drawLine(
-                        color = Color.White.copy(alpha = if (focused) 0.96f else 0.84f),
-                        start = Offset(0f, y),
-                        end = Offset(size.width * progress, y),
-                        strokeWidth = trackStroke,
-                        cap = StrokeCap.Round,
-                    )
-                    if (scrubbing) {
-                        drawLine(
-                            color = TvAccent.copy(alpha = 0.85f),
-                            start = Offset(0f, y),
-                            end = Offset(size.width * shownFraction, y),
-                            strokeWidth = trackStroke,
-                            cap = StrokeCap.Round,
+                    val fillWidth = size.width * progress
+                    if (fillWidth > 0f) {
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = if (focused) 1f else 0.88f),
+                            topLeft = Offset(0f, y - trackHeight / 2f),
+                            size = Size(fillWidth, trackHeight),
+                            cornerRadius = radius,
                         )
                     }
-                    if (focusAnim > 0.01f) {
-                        val knobX = size.width * shownFraction
-                        val knobRadius = (5.5f + 1.5f * focusAnim).dp.toPx()
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.28f * focusAnim),
-                            radius = knobRadius * 1.7f,
-                            center = Offset(knobX, y),
-                        )
+                    if (focused) {
                         drawCircle(
                             color = Color.White,
-                            radius = knobRadius,
-                            center = Offset(knobX, y),
+                            radius = 6.5.dp.toPx(),
+                            center = Offset(fillWidth.coerceIn(6.5.dp.toPx(), size.width - 6.5.dp.toPx()), y),
                         )
                     }
                 },
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = formatMs(shownMs),
-                style = TvType.Caption.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    shadow = TvType.overImage,
-                ),
-                color = if (focused || scrubbing) Color.White else TvGlass.Secondary,
-            )
-            Text(
-                text = "-${formatMs(remainingMs)}",
-                style = TvType.Caption.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    shadow = TvType.overImage,
-                ),
-                color = TvGlass.Secondary,
-            )
-        }
+
+        Spacer(modifier = Modifier.height(3.dp))
+        TvScrubTimes(
+            shownPositionMs = shown,
+            durationMs = durationMs,
+            scrubbing = previewMs != null,
+        )
     }
 }
 
 @Composable
-private fun TvUpNextShelf(
+private fun TvScrubTimes(
+    shownPositionMs: Long,
+    durationMs: Long,
+    scrubbing: Boolean,
+) {
+    val remaining = (durationMs - shownPositionMs).coerceAtLeast(0L)
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = formatTvPlayerTime(shownPositionMs),
+            style = TvType.Caption.copy(fontWeight = FontWeight.W500),
+            color = if (scrubbing) TvGlass.TextPrimary else TvGlass.TextSecondary,
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
+        Text(
+            text = if (durationMs > 0L) "-${formatTvPlayerTime(remaining)}" else "—:—",
+            style = TvType.Caption.copy(fontWeight = FontWeight.W500),
+            color = TvGlass.TextSecondary,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
+}
+
+private fun formatTvPlayerTime(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L)) / 1000L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) "%d:%02d:%02d".format(hours, minutes, seconds) else "%d:%02d".format(minutes, seconds)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Up Next Queue Sheet (verbatim BitChord TvNowPlayingParts.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun TvUpNext(
     state: ImmersivePlayerState,
     actions: ImmersivePlayerActions,
     context: Context,
     firstFocus: FocusRequester,
-    scrubberFocus: FocusRequester,
-    showFullQueue: Boolean,
-    onToggleFullQueue: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val queue by SongPlayer.engineQueue
-    val upcoming = remember(queue) { (queue.queued + queue.nextUp).take(20) }
+    val upcoming = remember(queue) { (queue.queued + queue.nextUp).take(24) }
     val autoplayOn = runCatching { AutoplayPref.on }.getOrDefault(true)
     val repeatOn = state.repeatMode != ImmersiveRepeat.OFF
-    val upToScrubber = Modifier.focusProperties { up = scrubberFocus }
+    val repeatOne = state.repeatMode == ImmersiveRepeat.ONE || state.repeatMode == ImmersiveRepeat.ONCE
+    val toggleRowFocus = remember { FocusRequester() }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 16.dp),
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f), Color.Black.copy(alpha = 0.94f)),
+                ),
+            )
+            .onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK) {
+                    onDismiss()
+                    true
+                } else {
+                    false
+                }
+            }
+            .padding(top = 42.dp, bottom = 31.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = StageStartInset, end = StageEndInset),
+                .focusRequester(toggleRowFocus)
+                .focusProperties { up = FocusRequester.Cancel }
+                .focusGroup()
+                .padding(horizontal = 67.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = stringResource(R.string.immersive_player_queue),
+                text = "Up Next",
                 style = TvType.Headline,
-                color = Color.White,
-                modifier = Modifier.padding(end = 6.dp),
+                color = TvGlass.TextPrimary,
+                modifier = Modifier.padding(end = 10.dp),
             )
-            TvUpNextModePill(
-                icon = Icons.Rounded.Shuffle,
-                label = stringResource(if (state.shuffle) R.string.immersive_player_shuffle_on else R.string.immersive_player_shuffle_off),
-                selected = state.shuffle,
-                modifier = upToScrubber.focusRequester(firstFocus),
+            TvPillToggle(
+                icon = BitChordTvIcons.Shuffle,
+                label = "Shuffle",
+                active = state.shuffle,
                 onClick = actions.toggleShuffle,
+                modifier = if (upcoming.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
             )
-            TvUpNextModePill(
-                icon = if (state.repeatMode == ImmersiveRepeat.ONE || state.repeatMode == ImmersiveRepeat.ONCE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                label = stringResource(
-                    when (state.repeatMode) {
-                        ImmersiveRepeat.ALL -> R.string.immersive_player_repeat_all
-                        ImmersiveRepeat.ONE -> R.string.immersive_player_repeat_one
-                        ImmersiveRepeat.ONCE -> R.string.immersive_player_repeat_once
-                        else -> R.string.immersive_player_repeat_off
-                    },
-                ),
-                selected = repeatOn,
-                modifier = upToScrubber,
+            TvPillToggle(
+                icon = BitChordTvIcons.Repeat,
+                label = if (repeatOne) "Repeat 1" else "Repeat",
+                active = repeatOn,
                 onClick = actions.cycleRepeat,
             )
-            TvUpNextModePill(
-                icon = Icons.Rounded.AutoAwesome,
-                label = stringResource(R.string.tv_settings_autoplay_title),
-                selected = autoplayOn,
-                modifier = upToScrubber,
+            TvPillToggle(
+                icon = BitChordTvIcons.Infinity,
+                label = "AutoPlay",
+                active = autoplayOn,
                 onClick = { runCatching { AutoplayPref.set(context, !AutoplayPref.on) } },
-            )
-            Spacer(Modifier.weight(1f))
-            TvUpNextModePill(
-                icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                label = if (showFullQueue) stringResource(R.string.immersive_player_lyrics) else stringResource(R.string.immersive_player_queue),
-                selected = showFullQueue,
-                modifier = upToScrubber,
-                onClick = onToggleFullQueue,
             )
         }
 
-        if (upcoming.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(17.dp))
+
+        if (upcoming.isEmpty()) {
+            Text(
+                text = "Nothing queued after this song.",
+                style = TvType.Callout,
+                color = TvGlass.TextSecondary,
+                modifier = Modifier.padding(horizontal = 67.dp, vertical = 26.dp),
+            )
+        } else {
             LazyRow(
-                contentPadding = PaddingValues(start = StageStartInset, end = StageEndInset),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(horizontal = 67.dp),
+                horizontalArrangement = Arrangement.spacedBy(17.dp),
+                modifier = Modifier.focusProperties { up = toggleRowFocus },
             ) {
-                items(upcoming, key = { it.uid.ifBlank { it.uri } }) { item ->
-                    TvUpNextCard(
+                itemsIndexed(upcoming, key = { idx, item -> "$idx:${item.uid.ifBlank { item.uri }}" }) { index, item ->
+                    TvQueueCard(
                         item = item,
-                        modifier = upToScrubber,
-                        onClick = { SongPlayer.skipTo(item) },
+                        onClick = {
+                            SongPlayer.skipTo(item)
+                            onDismiss()
+                        },
+                        modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier,
                     )
                 }
             }
@@ -1255,349 +1487,292 @@ private fun TvUpNextShelf(
 }
 
 @Composable
-private fun TvUpNextModePill(
+private fun TvPillToggle(
     icon: ImageVector,
     label: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
+    active: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val bg by animateColorAsState(
-        targetValue = when {
-            focused -> TvGlass.Platter
-            selected -> TvGlass.FillSelected
-            else -> TvGlass.Fill
-        },
-        animationSpec = tween(150),
-        label = "upNextPillBg",
-    )
-    val fg = when {
-        focused -> TvGlass.OnPlatter
-        selected -> Color.White
-        else -> TvGlass.Secondary
-    }
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val resting = if (active) TvGlass.FillSelected else TvGlass.Fill
+    val fg = if (focused) TvGlass.OnPlatter else TvGlass.TextPrimary
+
     Row(
+        modifier = modifier
+            .height(32.dp)
+            .tvLift(interaction, CircleShape, focusedScale = 1.06f, elevation = 10.dp)
+            .tvPlatter(interaction, resting = resting)
+            .tvClick(interaction, onClick = onClick)
+            .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = modifier
-            .height(34.dp)
-            .clip(CircleShape)
-            .background(bg)
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(horizontal = 14.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-        Text(label, style = TvType.Callout.copy(fontWeight = FontWeight.SemiBold), color = fg, maxLines = 1)
+        Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+        Text(text = label, style = TvType.Caption.copy(fontWeight = FontWeight.W600), color = fg)
     }
 }
 
 @Composable
-private fun TvUpNextCard(
+private fun TvQueueCard(
     item: SongPlayer.QueueItem,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(10.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+
     Column(
         modifier = modifier
-            .width(104.dp)
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+            .width(149.dp)
+            .tvClick(interaction, onClick = onClick),
     ) {
-        TvCover(
+        TvArtwork(
             url = item.song.coverUri,
-            modifier = Modifier
-                .size(99.dp)
-                .tvFocusLook(focused, shape, 10.dp, focusedScale = 1.05f),
-            shape = shape,
+            px = 400,
+            shape = RoundedCornerShape(11.dp),
             seed = item.song.title,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .tvLift(interaction, RoundedCornerShape(11.dp), focusedScale = 1.07f, elevation = 18.dp),
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = item.song.title,
-            style = TvType.Caption.copy(fontWeight = FontWeight.SemiBold),
-            color = if (focused) Color.White else Color.White.copy(alpha = 0.88f),
+            style = TvType.CardTitle,
+            color = if (focused) TvGlass.TextPrimary else TvGlass.TextPrimary.copy(alpha = 0.90f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = item.song.singer,
             style = TvType.Caption,
-            color = TvGlass.Secondary,
+            color = TvGlass.TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Nothing Playing & Flash Glyph (verbatim BitChord TvNowPlayingParts.kt)
+// ─────────────────────────────────────────────────────────────────────────────
+
 @Composable
-private fun TvFlashGlyph(
-    seq: Int,
-    @DrawableRes iconRes: Int,
-    modifier: Modifier = Modifier,
-) {
-    if (seq == 0) return
-    val alpha = remember { Animatable(0f) }
-    val scale = remember { Animatable(0.82f) }
-    LaunchedEffect(seq) {
-        alpha.snapTo(1f)
-        scale.snapTo(0.82f)
-        launch { scale.animateTo(1.06f, tween(420, easing = FastOutSlowInEasing)) }
-        delay(180)
-        alpha.animateTo(0f, tween(360, easing = FastOutSlowInEasing))
-    }
-    if (alpha.value <= 0.01f) return
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .size(94.dp)
-            .graphicsLayer {
-                this.alpha = alpha.value
-                scaleX = scale.value
-                scaleY = scale.value
-            }
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.56f))
-            .border(1.dp, TvGlass.Hairline, CircleShape),
+private fun TvNothingPlaying(onBack: (() -> Unit)?) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         Icon(
-            painter = painterResource(iconRes),
+            imageVector = BitChordTvIcons.MusicNote,
             contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(40.dp),
+            tint = TvGlass.TextTertiary,
+            modifier = Modifier.size(51.dp),
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(text = "Not Playing", style = TvType.Title, color = TvGlass.TextPrimary)
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(text = "Pick a song to start listening.", style = TvType.Callout, color = TvGlass.TextSecondary)
+        if (onBack != null) {
+            Spacer(modifier = Modifier.height(22.dp))
+            TvButton(text = "Back", onClick = onBack, modifier = Modifier.tvInitialFocus())
+        }
+    }
+}
+
+@Composable
+private fun TvFlashGlyph(event: FlashEvent?, modifier: Modifier = Modifier) {
+    var visible by remember { mutableStateOf(false) }
+    var action by remember { mutableStateOf(FlashAction.Play) }
+
+    LaunchedEffect(event?.id) {
+        if (event == null) return@LaunchedEffect
+        action = event.action
+        visible = true
+        delay(560)
+        visible = false
+    }
+
+    val alpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(if (visible) 90 else 280),
+        label = "flashAlpha",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (visible) 1f else 0.82f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        label = "flashScale",
+    )
+    if (alpha < 0.01f) return
+
+    Box(
+        modifier = modifier
+            .size(88.dp)
+            .graphicsLayer {
+                this.alpha = alpha
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.52f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val icon = when (action) {
+            FlashAction.Play -> BitChordTvIcons.PlayerPlay
+            FlashAction.Pause -> BitChordTvIcons.PlayerPause
+            FlashAction.Next -> BitChordTvIcons.PlayerNext
+            FlashAction.Previous -> BitChordTvIcons.PlayerPrevious
+        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = TvGlass.TextPrimary,
+            modifier = Modifier.size(38.dp),
         )
     }
 }
 
-/** The time of day, top right, in the TV's own format. */
-@Composable
-private fun TvClock(modifier: Modifier) {
-    var text by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        val fmt = DateFormat.getTimeInstance(DateFormat.SHORT)
-        while (isActive) {
-            text = fmt.format(Date())
-            delay(1_000)
-        }
-    }
-    Text(
-        text = text,
-        modifier = modifier,
-        style = TvType.Body.copy(color = Color(0xCCFFFFFF), shadow = TvType.overImage),
-    )
-}
+// ─────────────────────────────────────────────────────────────────────────────
+// Song Action Menu Dialog (BitChord TvSongActionMenuDialog, scrollable at any zoom)
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun TvNowPlayingMoreDialog(
+private fun TvNowPlayingActionMenuDialog(
     state: ImmersivePlayerState,
-    onArtist: () -> Unit,
-    onDevices: () -> Unit,
-    onLyricsTune: () -> Unit,
+    actions: ImmersivePlayerActions,
+    tvOptimized: Boolean,
+    showNerdStats: Boolean,
+    onToggleTvOptimized: () -> Unit,
+    onToggleNerdStats: () -> Unit,
+    onOpenLyricsTune: () -> Unit,
+    onOpenDevices: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenZoom: () -> Unit,
+    onOpenArtist: () -> Unit,
+    onOpenAlbum: (() -> Unit)?,
     onBlackout: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val firstFocus = remember { FocusRequester() }
     val sleepEndsAt by SongPlayer.sleepEndsAt
-    val tvOptimized = readTvLyricsOptimized(context)
-    val appearance = rememberLyricsAppearance()
-    val display = rememberTvDisplayState()
-    LaunchedEffect(Unit) { runCatching { delay(60); firstFocus.requestFocus() } }
 
-    BackHandler(onBack = onDismiss)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.45f))
-            .pointerInput(Unit) { detectTapGestures { onDismiss() } },
-        contentAlignment = Alignment.CenterEnd,
+    TvOverlayDialog(
+        onDismissRequest = onDismiss,
+        title = state.title,
+        message = state.artist.ifBlank { null },
+        width = 456.dp,
     ) {
-        Column(
+        TvArtwork(
+            url = state.coverUrl,
+            px = 320,
+            shape = RoundedCornerShape(8.dp),
+            seed = state.title,
             modifier = Modifier
-                .padding(end = StageEndInset)
-                .width(396.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xF216161A))
-                .border(1.dp, TvGlass.Hairline, RoundedCornerShape(22.dp))
-                .pointerInput(Unit) { detectTapGestures {} }
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(bottom = 16.dp)
+                .size(72.dp),
+        )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Text(
-                text = state.title,
-                style = TvType.Headline,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = state.artist,
-                style = TvType.Callout,
-                color = TvGlass.Secondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 4.dp),
-            )
-            TvSheetOptionRow(
-                icon = Icons.Rounded.Equalizer,
-                title = "Equalizer & Spatial Audio",
-                value = when {
-                    !EqualizerPref.enabled -> "Off"
-                    EqualizerPref.dynamicMode -> "Tone Pad"
-                    else -> stringResource(eqPresetLabel(EqualizerPref.preset))
+            TvListRow(
+                title = if (state.liked) "Unlove" else "Love",
+                trailingIcon = if (state.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                modifier = Modifier.tvInitialFocus(),
+                onClick = {
+                    actions.toggleLike()
+                    onDismiss()
                 },
-                modifier = Modifier.focusRequester(firstFocus),
+            )
+            TvListRow(
+                title = stringResource(R.string.lyrics_appearance_title),
+                trailingIcon = Icons.Rounded.FormatSize,
+                onClick = onOpenLyricsTune,
+            )
+            TvListRow(
+                title = stringResource(R.string.listen_on),
+                trailingIcon = Icons.Rounded.Devices,
+                onClick = onOpenDevices,
+            )
+            TvListRow(
+                title = "Equalizer & Audio",
+                trailingIcon = Icons.Rounded.Equalizer,
                 onClick = onOpenEqualizer,
             )
-            TvSheetOptionRow(
-                icon = Icons.Rounded.FormatSize,
-                title = stringResource(R.string.lyrics_appearance_title),
-                value = "${appearance.percent}% · ${formatLyricsOffsetMs(appearance.offsetMs)}",
-                onClick = onLyricsTune,
+            TvListRow(
+                title = "Go to Artist",
+                trailingIcon = Icons.Rounded.Person,
+                onClick = onOpenArtist,
             )
-            TvSheetOptionRow(
-                icon = Icons.Rounded.FormatQuote,
-                title = stringResource(R.string.tv_lyrics_optimize_title),
-                value = if (tvOptimized) "On" else "Off",
-                onClick = { setTvLyricsOptimized(context, !tvOptimized) },
-            )
-            TvSheetOptionRow(
-                icon = Icons.Rounded.ZoomIn,
-                title = "Interface Size (Zoom)",
-                value = "${(display.uiScale * 100).roundToInt()}%",
-                onClick = onOpenZoom,
-            )
-            TvSheetOptionRow(
-                icon = Icons.Rounded.Person,
-                title = state.artist.ifBlank { "Artist" },
-                value = "",
-                onClick = onArtist,
-            )
-            TvSheetOptionRow(
-                icon = Icons.Rounded.Devices,
-                title = stringResource(R.string.listen_on),
-                value = state.deviceName.orEmpty(),
-                onClick = onDevices,
-            )
-            TvSheetOptionRow(
-                icon = Icons.Rounded.Bedtime,
+            if (onOpenAlbum != null) {
+                TvListRow(
+                    title = "Go to Album",
+                    trailingIcon = Icons.Rounded.Album,
+                    onClick = onOpenAlbum,
+                )
+            }
+            TvListRow(
                 title = stringResource(R.string.tv_sleep_timer),
                 value = tvSleepLabel(sleepEndsAt),
+                trailingIcon = Icons.Rounded.Bedtime,
                 onClick = { cycleTvSleepTimer(sleepEndsAt) },
             )
-            TvSheetOptionRow(
-                icon = Icons.Rounded.BugReport,
-                title = "Stats for Nerds",
-                value = if (display.showNerdStats) "On" else "Off",
-                onClick = { TvDisplayPrefs.setShowNerdStats(context, !display.showNerdStats) },
+            TvListRow(
+                title = stringResource(R.string.tv_lyrics_optimize_title),
+                value = if (tvOptimized) "On" else "Off",
+                onClick = onToggleTvOptimized,
             )
-            TvSheetOptionRow(
-                icon = Icons.Rounded.DarkMode,
+            TvListRow(
+                title = "Stats for Nerds",
+                value = if (showNerdStats) "On" else "Off",
+                trailingIcon = Icons.Rounded.BugReport,
+                onClick = onToggleNerdStats,
+            )
+            TvListRow(
+                title = "Interface Size (Zoom)",
+                trailingIcon = Icons.Rounded.ZoomIn,
+                onClick = onOpenZoom,
+            )
+            TvListRow(
                 title = stringResource(R.string.tv_blackout_screen),
-                value = "",
+                trailingIcon = Icons.Rounded.DarkMode,
                 onClick = onBlackout,
             )
         }
     }
 }
 
-@Composable
-private fun TvSheetOptionRow(
-    icon: ImageVector,
-    title: String,
-    value: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val bg by animateColorAsState(if (focused) TvGlass.Platter else TvGlass.Fill, tween(140), label = "sheetRowBg")
-    val fg = if (focused) TvGlass.OnPlatter else Color.White
-    val sub = if (focused) TvGlass.OnPlatter.copy(alpha = 0.72f) else TvGlass.Secondary
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
-        Text(
-            text = title,
-            style = TvType.Body.copy(fontWeight = FontWeight.SemiBold),
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (value.isNotBlank()) {
-            Text(text = value, style = TvType.Caption.copy(fontWeight = FontWeight.SemiBold), color = sub, maxLines = 1)
-        }
-    }
-}
-
-private val TV_LYRICS_COLOR_OPTIONS = listOf(
-    0 to R.string.language_auto,
-    0xFF80CBC4.toInt() to R.string.color_green,
-    0xFF90CAF9.toInt() to R.string.color_blue,
-    0xFFF48FB1.toInt() to R.string.color_pink,
-    0xFFFFD54F.toInt() to 0,
-)
+// ─────────────────────────────────────────────────────────────────────────────
+// Lyrics Size, Color & Sync Tuning Dialog (scrollable via TvOverlayDialog)
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 internal fun TvLyricsTuneDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val appearance = rememberLyricsAppearance()
-    var tvOptState by remember { mutableStateOf(readTvLyricsOptimized(context)) }
-    val tvOptimized = runCatching { TvLyricsOptimizedPref.on }.getOrDefault(tvOptState)
+    val tvOptimized = readTvLyricsOptimized(context)
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { delay(60); firstFocus.requestFocus() } }
+    LaunchedEffect(Unit) { runCatching { delay(45); firstFocus.requestFocus() } }
 
-    BackHandler(onBack = onDismiss)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.35f))
-            .pointerInput(Unit) { detectTapGestures { onDismiss() } },
-        contentAlignment = Alignment.Center,
+    TvOverlayDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.lyrics_appearance_title),
+        width = 580.dp,
     ) {
         Column(
-            modifier = Modifier
-                .width(610.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xF216161A))
-                .border(1.dp, TvGlass.Hairline, RoundedCornerShape(24.dp))
-                .pointerInput(Unit) { detectTapGestures {} }
-                .padding(horizontal = 28.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(R.string.lyrics_appearance_title),
-                style = TvType.Title,
-                color = Color.White,
-            )
-
-            // TV Lyrics Optimization toggle
             TvDialogSwitchRow(
                 title = stringResource(R.string.tv_lyrics_optimize_title),
                 subtitle = stringResource(R.string.tv_lyrics_optimize_summary),
                 checked = tvOptimized,
-                onToggle = {
-                    val next = !tvOptimized
-                    tvOptState = next
-                    setTvLyricsOptimized(context, next)
-                },
+                onToggle = { setTvLyricsOptimized(context, !tvOptimized) },
             )
 
-            // Text Size (70% .. 200%)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1611,45 +1786,50 @@ internal fun TvLyricsTuneDialog(onDismiss: () -> Unit) {
                 Text(
                     text = "${appearance.percent}%",
                     style = TvType.Body.copy(fontWeight = FontWeight.Bold),
-                    color = TvAccent,
+                    color = TvGlass.AppleRed,
                 )
             }
             val defaultFocusIndex = LYRICS_SIZE_PRESETS.indexOf(appearance.percent).takeIf { it >= 0 } ?: 2
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 LYRICS_SIZE_PRESETS.forEachIndexed { idx, p ->
                     val chosen = appearance.percent == p
                     TvTuneChip(
                         label = "${p}%",
                         selected = chosen,
-                        modifier = if (idx == defaultFocusIndex) Modifier.weight(1f).focusRequester(firstFocus) else Modifier.weight(1f),
+                        modifier = if (idx == defaultFocusIndex) Modifier.width(68.dp).focusRequester(firstFocus) else Modifier.width(68.dp),
                         onClick = { LyricsAppearancePrefs.setPercent(context, p) },
                     )
                 }
             }
 
-            // Color presets
             Text(
                 text = stringResource(R.string.supporter_accent),
                 style = TvType.Body.copy(fontWeight = FontWeight.SemiBold),
                 color = Color(0xFFD5D5DC),
             )
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TV_LYRICS_COLOR_OPTIONS.forEach { (argb, labelRes) ->
-                    val label = if (labelRes != 0) stringResource(labelRes) else "Gold"
+                TV_LYRICS_COLOR_OPTIONS.forEach { (argb, label) ->
                     TvColorChip(
                         argb = argb,
                         label = label,
                         selected = appearance.argb == argb,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.width(96.dp),
                         onClick = { LyricsAppearancePrefs.setColor(context, argb) },
                     )
                 }
             }
 
-            // Lyrics Sync Offset (-250 .. +250 ms + Reset)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1663,15 +1843,20 @@ internal fun TvLyricsTuneDialog(onDismiss: () -> Unit) {
                 Text(
                     text = formatLyricsOffsetMs(appearance.offsetMs),
                     style = TvType.Body.copy(fontWeight = FontWeight.Bold),
-                    color = if (appearance.offsetMs == 0) TvGlass.Secondary else TvAccent,
+                    color = if (appearance.offsetMs == 0) TvGlass.TextSecondary else TvGlass.AppleRed,
                 )
             }
             Text(
                 text = stringResource(R.string.lyrics_offset_detail),
                 style = TvType.Caption,
-                color = TvGlass.Secondary,
+                color = TvGlass.TextSecondary,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 val steps = listOf(
                     -250 to "−250",
                     -100 to "−100",
@@ -1685,7 +1870,7 @@ internal fun TvLyricsTuneDialog(onDismiss: () -> Unit) {
                     TvTuneChip(
                         label = label,
                         selected = delta == 0 && appearance.offsetMs == 0,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.width(66.dp),
                         onClick = {
                             val next = if (delta == 0) 0 else appearance.offsetMs + delta
                             LyricsAppearancePrefs.setOffsetMs(context, next)
@@ -1716,12 +1901,12 @@ private fun TvDialogSwitchRow(
     var focused by remember { mutableStateOf(false) }
     val bg by animateColorAsState(if (focused) TvGlass.Platter else TvGlass.Fill, tween(140), label = "tvOptRowBg")
     val fg = if (focused) TvGlass.OnPlatter else Color.White
-    val sub = if (focused) TvGlass.OnPlatter.copy(alpha = 0.72f) else TvGlass.Secondary
+    val sub = if (focused) TvGlass.OnPlatter.copy(alpha = 0.72f) else TvGlass.TextSecondary
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .onFocusChanged { focused = it.isFocused }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onToggle)
@@ -1729,7 +1914,7 @@ private fun TvDialogSwitchRow(
     ) {
         Column(Modifier.weight(1f)) {
             Text(text = title, style = TvType.Body.copy(fontWeight = FontWeight.SemiBold), color = fg)
-            Text(text = subtitle, style = TvType.Caption, color = sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text = subtitle, style = TvType.Caption, color = sub, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(12.dp))
         Switch(
@@ -1737,7 +1922,7 @@ private fun TvDialogSwitchRow(
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = TvAccent,
+                checkedTrackColor = TvGlass.AppleRed,
                 uncheckedThumbColor = Color(0xFFB0B0B6),
                 uncheckedTrackColor = Color(0xFF3A3A3E),
             ),
@@ -1757,7 +1942,7 @@ private fun TvColorChip(
     val bg by animateColorAsState(
         targetValue = when {
             focused -> TvGlass.Platter
-            selected -> TvAccent.copy(alpha = 0.28f)
+            selected -> TvGlass.AppleRed.copy(alpha = 0.28f)
             else -> TvGlass.Fill
         },
         animationSpec = tween(140),
@@ -1777,7 +1962,7 @@ private fun TvColorChip(
             .background(bg)
             .border(
                 width = if (selected && !focused) 1.dp else 0.dp,
-                color = if (selected && !focused) TvAccent else Color.Transparent,
+                color = if (selected && !focused) TvGlass.AppleRed else Color.Transparent,
                 shape = RoundedCornerShape(12.dp),
             )
             .semantics { contentDescription = label; this.selected = selected }
@@ -1812,7 +1997,7 @@ private fun TvTuneChip(
     val bg by animateColorAsState(
         targetValue = when {
             focused -> TvGlass.Platter
-            selected -> TvAccent.copy(alpha = 0.28f)
+            selected -> TvGlass.AppleRed.copy(alpha = 0.28f)
             else -> TvGlass.FillStrong
         },
         animationSpec = tween(140),
@@ -1820,7 +2005,7 @@ private fun TvTuneChip(
     )
     val fg = when {
         focused -> TvGlass.OnPlatter
-        selected -> TvAccent
+        selected -> TvGlass.AppleRed
         else -> Color.White
     }
     Box(
