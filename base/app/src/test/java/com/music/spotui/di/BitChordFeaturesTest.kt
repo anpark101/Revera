@@ -26,8 +26,8 @@ class BitChordFeaturesTest {
     fun allEqPresetsHaveTenBandsInValidRange() {
         for (preset in EqPreset.entries) {
             if (preset == EqPreset.CUSTOM) continue
-            assertEquals(preset.name, EqualizerProcessor.BAND_COUNT, preset.bands.size)
-            assertTrue(preset.bands.all { it in -12f..12f })
+            assertEquals(preset.name, EqBands.COUNT, preset.gains.size)
+            assertTrue(preset.gains.all { it in EqBands.MIN_DB..EqBands.MAX_DB })
         }
         assertEquals(18, EqPreset.entries.size) // 17 named presets + CUSTOM
     }
@@ -35,17 +35,17 @@ class BitChordFeaturesTest {
     @Test
     fun dynamicTonePadProducesExpectedSpectralShapes() {
         val neutral = EqualizerPref.computeToneGains(0, 0, focused = false)
-        assertEquals(EqualizerProcessor.BAND_COUNT, neutral.size)
+        assertEquals(EqBands.COUNT, neutral.size)
         assertTrue(neutral.all { abs(it) < 0.01f })
 
-        val bright = EqualizerPref.computeToneGains(90, 0, focused = false)
+        val bright = EqualizerPref.computeToneGains(4, 0, focused = false)
         assertTrue("Bright pad should boost 16 kHz over 62 Hz", bright[9] > bright[1] + 2f)
 
-        val bassHeavy = EqualizerPref.computeToneGains(0, 95, focused = false)
-        assertTrue("Bass pad should boost 31/62 Hz over 1 kHz", bassHeavy[1] > bassHeavy[5] + 2f)
+        val scooped = EqualizerPref.computeToneGains(0, -4, focused = false)
+        assertTrue("Scooped pad should boost sub-bass over 1 kHz mids", scooped[0] > scooped[5] + 2f)
 
-        val focusedVocal = EqualizerPref.computeToneGains(20, -20, focused = true)
-        assertTrue("Focused mode should lift vocal midrange", focusedVocal[5] > focusedVocal[0])
+        val focusedVocal = EqualizerPref.computeToneGains(0, 4, focused = true)
+        assertTrue("Focused mid-forward mode should lift vocal midrange", focusedVocal[5] > focusedVocal[0] + 2f)
     }
 
     @Test

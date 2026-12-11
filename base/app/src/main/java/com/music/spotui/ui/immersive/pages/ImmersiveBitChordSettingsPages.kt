@@ -76,7 +76,7 @@ internal fun UiScalePage(back: () -> Unit) {
                 val pct = (step * 100f).roundToInt()
                 row {
                     ImmersiveChoiceRow(
-                        label = if (pct == 100) "100% (Default)" else "$pct%",
+                        title = if (pct == 100) "100% (Default)" else "$pct%",
                         selected = abs(step - current) < 0.02f,
                         onClick = { UiScalePref.set(ctx, step) },
                     )
@@ -114,7 +114,7 @@ internal fun ScrobblingPage(back: () -> Unit) {
         ) {
             row {
                 ImmersiveSwitchRow(
-                    label = "Enable ListenBrainz",
+                    title = "Enable ListenBrainz",
                     detail = if (ScrobblePrefs.listenBrainzUsername.isNotBlank()) "Connected as ${ScrobblePrefs.listenBrainzUsername}" else null,
                     checked = ScrobblePrefs.listenBrainzEnabled,
                     enabled = ScrobblePrefs.isListenBrainzConfigured,
@@ -152,7 +152,7 @@ internal fun ScrobblingPage(back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Primary Artist Only (ListenBrainz)",
+                    title = "Primary Artist Only (ListenBrainz)",
                     detail = "Strip featured artists when submitting to ListenBrainz.",
                     checked = ScrobblePrefs.listenBrainzPrimaryArtistOnly,
                     onChecked = { ScrobblePrefs.setListenBrainzPrimaryArtistOnly(ctx, it) },
@@ -167,7 +167,7 @@ internal fun ScrobblingPage(back: () -> Unit) {
         ) {
             row {
                 ImmersiveSwitchRow(
-                    label = "Enable Last.fm / Libre.fm",
+                    title = "Enable Last.fm / Libre.fm",
                     detail = if (ScrobblePrefs.isLastFmSignedIn) "Signed in as ${ScrobblePrefs.lastfmUsername}" else "Sign in below",
                     checked = ScrobblePrefs.lastfmEnabled,
                     enabled = ScrobblePrefs.isLastFmSignedIn,
@@ -225,14 +225,14 @@ internal fun ScrobblingPage(back: () -> Unit) {
             } else {
                 row {
                     ImmersiveSwitchRow(
-                        label = "Update Now Playing",
+                        title = "Update Now Playing",
                         checked = ScrobblePrefs.lastfmNowPlaying,
                         onChecked = { ScrobblePrefs.setLastFmNowPlaying(ctx, it) },
                     )
                 }
                 row {
                     ImmersiveSwitchRow(
-                        label = "Primary Artist Only",
+                        title = "Primary Artist Only",
                         checked = ScrobblePrefs.lastfmPrimaryArtistOnly,
                         onChecked = { ScrobblePrefs.setLastFmPrimaryArtistOnly(ctx, it) },
                     )
@@ -307,7 +307,7 @@ internal fun DiscordPage(back: () -> Unit) {
                     else -> "Verify your Discord token below"
                 }
                 ImmersiveSwitchRow(
-                    label = "Enable Rich Presence",
+                    title = "Enable Rich Presence",
                     detail = detail,
                     checked = DiscordPrefs.enabled,
                     enabled = DiscordPrefs.isSignedIn,
@@ -368,7 +368,7 @@ internal fun DiscordPage(back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Use Song Title as Activity Name",
+                    title = "Use Song Title as Activity Name",
                     detail = "Shows 'Listening to <Track Title>' instead of 'Listening to Revera'.",
                     checked = DiscordPrefs.useTrackAsStatus,
                     onChecked = { DiscordPrefs.setUseTrackAsStatus(ctx, it) },
@@ -376,7 +376,7 @@ internal fun DiscordPage(back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Show Audio Quality Badge",
+                    title = "Show Audio Quality Badge",
                     detail = "Appends Lossless / Hi-Res / codec details on the album hover tooltip.",
                     checked = DiscordPrefs.showAudioQuality,
                     onChecked = { DiscordPrefs.setShowAudioQuality(ctx, it) },
@@ -384,7 +384,7 @@ internal fun DiscordPage(back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Show Track Button",
+                    title = "Show Track Button",
                     detail = "Adds a clickable Listen link button to your Discord activity card.",
                     checked = DiscordPrefs.showButtons,
                     onChecked = { DiscordPrefs.setShowButtons(ctx, it) },

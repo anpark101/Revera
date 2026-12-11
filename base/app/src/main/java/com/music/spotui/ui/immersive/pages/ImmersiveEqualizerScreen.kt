@@ -69,7 +69,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
             immersiveGroup("presets") {
                 for (p in EqPreset.entries.filter { it != EqPreset.CUSTOM || pref.preset == EqPreset.CUSTOM }) row {
                     ImmersiveChoiceRow(
-                        label = stringResource(eqPresetLabel(p)),
+                        title = stringResource(eqPresetLabel(p)),
                         selected = !pref.dynamicMode && pref.preset == p,
                         onClick = { pref.setPreset(ctx, p); presets = false },
                     )
@@ -86,7 +86,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
         immersiveGroup("eq", footerRes = R.string.equalizer_enable_detail) {
             row {
                 ImmersiveSwitchRow(
-                    label = stringResource(R.string.equalizer_enable),
+                    title = stringResource(R.string.equalizer_enable),
                     checked = pref.enabled,
                     onChecked = { pref.setEnabled(ctx, it) },
                 )
@@ -102,7 +102,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
             if (!pref.dynamicMode) {
                 row {
                     ImmersiveGroupRow(
-                        label = stringResource(R.string.equalizer_preset),
+                        title = stringResource(R.string.equalizer_preset),
                         value = stringResource(eqPresetLabel(pref.preset)),
                         chevron = true,
                         enabled = pref.enabled,
@@ -128,7 +128,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
                 }
                 row {
                     ImmersiveSwitchRow(
-                        label = "Focused Curve Slope",
+                        title = "Focused Curve Slope",
                         detail = "Tighter midrange & presence Q instead of broad shelving.",
                         checked = pref.toneFocused,
                         onChecked = { pref.setTonePad(ctx, pref.toneX, pref.toneY, it) },
@@ -136,7 +136,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
                 }
                 row {
                     ImmersiveGroupRow(
-                        label = "Reset Tone Pad to Center",
+                        title = "Reset Tone Pad to Center",
                         enabled = pref.toneX != 0 || pref.toneY != 0,
                         onClick = { pref.setTonePad(ctx, 0, 0, pref.toneFocused) },
                     )
@@ -169,7 +169,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
                 }
                 row {
                     ImmersiveGroupRow(
-                        label = stringResource(R.string.equalizer_reset),
+                        title = stringResource(R.string.equalizer_reset),
                         enabled = pref.enabled,
                         onClick = { pref.setPreset(ctx, EqPreset.FLAT) },
                     )
@@ -180,7 +180,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
         immersiveGroup("sound_check") {
             row {
                 ImmersiveSwitchRow(
-                    label = "Sound Check",
+                    title = "Sound Check",
                     detail = "Smooth RMS loudness normalization (-14.5 LUFS target) with peak ceiling protection.",
                     checked = BitChordAudioPrefs.loudnessNormalization,
                     onChecked = { BitChordAudioPrefs.setLoudnessNormalization(ctx, it) },
@@ -188,7 +188,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Bypass on Built-in Speaker",
+                    title = "Bypass on Built-in Speaker",
                     detail = "Skip loudness leveling when playing through the phone speaker.",
                     checked = BitChordAudioPrefs.loudnessOffOnSpeaker,
                     onChecked = { BitChordAudioPrefs.setLoudnessOffOnSpeaker(ctx, it) },
@@ -204,7 +204,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
             if (abs(pref.balance) >= 0.02f) {
                 row {
                     ImmersiveGroupRow(
-                        label = "Center Stereo Balance",
+                        title = "Center Stereo Balance",
                         onClick = { pref.setBalance(ctx, 0f, save = true) },
                     )
                 }
@@ -214,7 +214,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
         immersiveGroup("spatial", headerRes = R.string.spatial_title, footerRes = R.string.spatial_detail) {
             row {
                 ImmersiveSwitchRow(
-                    label = stringResource(R.string.spatial_enable),
+                    title = stringResource(R.string.spatial_enable),
                     checked = pref.spatial,
                     onChecked = { pref.setSpatial(ctx, it) },
                 )
@@ -247,7 +247,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
         immersiveGroup("hi_res_output") {
             row {
                 ImmersiveSwitchRow(
-                    label = "32-bit Float PCM Engine",
+                    title = "32-bit Float PCM Engine",
                     detail = "Output high-headroom IEEE-754 floating-point PCM when DSP is active.",
                     checked = BitChordAudioPrefs.outputFloat32,
                     onChecked = { BitChordAudioPrefs.setOutputFloat32(ctx, it) },
@@ -256,7 +256,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
             row {
                 val dacName = UsbDacRouter.attachedUsbName
                 ImmersiveSwitchRow(
-                    label = "Prefer USB DAC",
+                    title = "Prefer USB DAC",
                     detail = if (dacName != null) "Connected: $dacName" else "Automatically route playback to external USB DACs and headsets.",
                     checked = BitChordAudioPrefs.preferUsbDac,
                     onChecked = { BitChordAudioPrefs.setPreferUsbDac(ctx, it) },
@@ -277,7 +277,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
         immersiveGroup("silences") {
             row {
                 ImmersiveSwitchRow(
-                    label = stringResource(R.string.equalizer_skip_silence),
+                    title = stringResource(R.string.equalizer_skip_silence),
                     checked = pref.skipSilence,
                     onChecked = { pref.setSkipSilence(ctx, it) },
                     detail = stringResource(R.string.equalizer_skip_silence_detail),

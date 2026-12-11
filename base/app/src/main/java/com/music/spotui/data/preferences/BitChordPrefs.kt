@@ -171,6 +171,9 @@ object BitChordPlayerPrefs {
     private const val KEY_REDUCE_MOTION = "reduce_motion_override"
     private const val KEY_HIGH_REFRESH = "high_performance_refresh"
     private const val KEY_REFRESH_HZ = "preferred_refresh_hz"
+    private const val KEY_KEEP_SCREEN_ON = "keep_player_screen_on"
+    private const val KEY_TAP_ARTWORK_PAUSE = "tap_artwork_pause"
+    private const val KEY_SWIPE_ARTWORK_SKIP = "swipe_artwork_skip"
 
     var showNerdStats by mutableStateOf(
         safeAppPrefs()?.getBoolean(KEY_NERD_STATS, false) ?: false,
@@ -210,6 +213,21 @@ object BitChordPlayerPrefs {
     /** 0 = highest supported mode; otherwise explicit Hz (50, 60, 90, 120). */
     var preferredRefreshRateHz by mutableIntStateOf(
         safeAppPrefs()?.getInt(KEY_REFRESH_HZ, 0) ?: 0,
+    )
+        private set
+
+    var keepScreenOn by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_KEEP_SCREEN_ON, false) ?: false,
+    )
+        private set
+
+    var tapArtworkToPause by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_TAP_ARTWORK_PAUSE, false) ?: false,
+    )
+        private set
+
+    var swipeArtworkToSkip by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_SWIPE_ARTWORK_SKIP, true) ?: true,
     )
         private set
 
@@ -253,6 +271,21 @@ object BitChordPlayerPrefs {
         bcPrefs(context).edit().putInt(KEY_REFRESH_HZ, preferredRefreshRateHz).apply()
     }
 
+    fun setKeepScreenOn(context: Context, on: Boolean) {
+        keepScreenOn = on
+        bcPrefs(context).edit().putBoolean(KEY_KEEP_SCREEN_ON, on).apply()
+    }
+
+    fun setTapArtworkToPause(context: Context, on: Boolean) {
+        tapArtworkToPause = on
+        bcPrefs(context).edit().putBoolean(KEY_TAP_ARTWORK_PAUSE, on).apply()
+    }
+
+    fun setSwipeArtworkToSkip(context: Context, on: Boolean) {
+        swipeArtworkToSkip = on
+        bcPrefs(context).edit().putBoolean(KEY_SWIPE_ARTWORK_SKIP, on).apply()
+    }
+
     fun reload(context: Context) {
         val p = bcPrefs(context)
         showNerdStats = p.getBoolean(KEY_NERD_STATS, false)
@@ -263,6 +296,9 @@ object BitChordPlayerPrefs {
         reduceMotionOverride = p.getBoolean(KEY_REDUCE_MOTION, false)
         highRefreshRate = p.getBoolean(KEY_HIGH_REFRESH, false)
         preferredRefreshRateHz = p.getInt(KEY_REFRESH_HZ, 0)
+        keepScreenOn = p.getBoolean(KEY_KEEP_SCREEN_ON, false)
+        tapArtworkToPause = p.getBoolean(KEY_TAP_ARTWORK_PAUSE, false)
+        swipeArtworkToSkip = p.getBoolean(KEY_SWIPE_ARTWORK_SKIP, true)
     }
 }
 

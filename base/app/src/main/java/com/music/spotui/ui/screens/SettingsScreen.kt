@@ -77,24 +77,35 @@ fun SettingsScreen(navController: NavController) {
     // A page inside Settings (Transitions and AutoMix's options): its own screen, back returns to the tab.
     var sub by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     androidx.activity.compose.BackHandler(enabled = sub != null) { sub = null }
+    val backupScope = androidx.compose.runtime.rememberCoroutineScope()
     val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         if (uri != null) {
-            val ok = com.music.spotui.data.preferences.ReveraBackup.exportTo(ctx, uri)
-            android.widget.Toast.makeText(ctx, if (ok) "Backup exported" else "Backup export failed", android.widget.Toast.LENGTH_SHORT).show()
+            backupScope.launch {
+                com.music.spotui.data.preferences.ReveraBackup.exportTo(ctx, uri)
+                    .onSuccess { count ->
+                        android.widget.Toast.makeText(ctx, "Exported $count settings", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { err ->
+                        android.widget.Toast.makeText(ctx, "Backup failed: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+            }
         }
     }
     val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            val count = com.music.spotui.data.preferences.ReveraBackup.importFrom(ctx, uri)
-            android.widget.Toast.makeText(
-                ctx,
-                if (count >= 0) "Restored $count setting entries" else "Invalid backup file",
-                android.widget.Toast.LENGTH_SHORT,
-            ).show()
+            backupScope.launch {
+                com.music.spotui.data.preferences.ReveraBackup.importFrom(ctx, uri)
+                    .onSuccess { summary ->
+                        android.widget.Toast.makeText(ctx, "Restored ${summary.settingsCount} settings", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { err ->
+                        android.widget.Toast.makeText(ctx, "Restore failed: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+            }
         }
     }
     when (sub) {
@@ -233,15 +244,15 @@ fun SettingsScreen(navController: NavController) {
                 OptionRow(
                     label = "Bypass Sound Check on Phone Speaker",
                     detail = "Preserve full loudness when listening on the built-in device speaker",
-                    checked = com.music.spotui.data.preferences.BitChordAudioPrefs.speakerBypass,
-                    onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setSpeakerBypass(ctx, it) },
+                    checked = com.music.spotui.data.preferences.BitChordAudioPrefs.loudnessOffOnSpeaker,
+                    onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setLoudnessOffOnSpeaker(ctx, it) },
                 )
             }
             OptionRow(
                 label = "32-bit Float Hi-Res PCM",
                 detail = "Keep 32-bit float audio headroom through ExoPlayer AudioSink",
-                checked = com.music.spotui.data.preferences.BitChordAudioPrefs.floatPcmOutput,
-                onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setFloatPcmOutput(ctx, it) },
+                checked = com.music.spotui.data.preferences.BitChordAudioPrefs.outputFloat32,
+                onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setOutputFloat32(ctx, it) },
             )
             OptionRow(
                 label = "Prefer USB DAC Direct Routing",
@@ -640,7 +651,7 @@ fun SettingsScreen(navController: NavController) {
             }
             Divider()
             Column(
-                Modifier.fillMaxWidth().clickable { exportLauncher.launch(com.music.spotui.data.preferences.ReveraBackup.suggestedFilename()) }
+                Modifier.fillMaxWidth().clickable { exportLauncher.launch(com.music.spotui.data.preferences.ReveraBackup.suggestedFileName()) }
                     .padding(horizontal = 20.dp, vertical = 10.dp),
             ) {
                 Text("Export Revera Settings Backup", color = AppText, fontSize = 16.sp)

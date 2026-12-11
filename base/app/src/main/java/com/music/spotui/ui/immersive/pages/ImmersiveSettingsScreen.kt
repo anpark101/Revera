@@ -473,7 +473,7 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Sound Check (Loudness Normalization)",
+                    title = "Sound Check (Loudness Normalization)",
                     detail = "Smooth RMS loudness leveling (-14.5 LUFS target) across extension & offline tracks.",
                     checked = BitChordAudioPrefs.loudnessNormalization,
                     onChecked = { BitChordAudioPrefs.setLoudnessNormalization(ctx, it) },
@@ -482,24 +482,24 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
             if (BitChordAudioPrefs.loudnessNormalization) {
                 row {
                     ImmersiveSwitchRow(
-                        label = "Bypass Sound Check on Phone Speaker",
+                        title = "Bypass Sound Check on Phone Speaker",
                         detail = "Preserve full loudness when listening on the built-in device speaker.",
-                        checked = BitChordAudioPrefs.speakerBypass,
-                        onChecked = { BitChordAudioPrefs.setSpeakerBypass(ctx, it) },
+                        checked = BitChordAudioPrefs.loudnessOffOnSpeaker,
+                        onChecked = { BitChordAudioPrefs.setLoudnessOffOnSpeaker(ctx, it) },
                     )
                 }
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "32-bit Float Hi-Res PCM",
+                    title = "32-bit Float Hi-Res PCM",
                     detail = "Keep 32-bit float audio headroom through ExoPlayer AudioSink.",
-                    checked = BitChordAudioPrefs.floatPcmOutput,
-                    onChecked = { BitChordAudioPrefs.setFloatPcmOutput(ctx, it) },
+                    checked = BitChordAudioPrefs.outputFloat32,
+                    onChecked = { BitChordAudioPrefs.setOutputFloat32(ctx, it) },
                 )
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Prefer USB DAC Direct Routing",
+                    title = "Prefer USB DAC Direct Routing",
                     detail = "Automatically route audio to external USB-C / USB Audio DACs when plugged in.",
                     checked = BitChordAudioPrefs.preferUsbDac,
                     onChecked = { BitChordAudioPrefs.setPreferUsbDac(ctx, it) },
@@ -507,7 +507,7 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Gentle Sleep Timer Fade-Out",
+                    title = "Gentle Sleep Timer Fade-Out",
                     detail = "Smoothly ramp volume down before pausing when the sleep timer finishes.",
                     checked = BitChordAudioPrefs.sleepTimerFadeOut,
                     onChecked = { BitChordAudioPrefs.setSleepTimerFadeOut(ctx, it) },
@@ -1119,7 +1119,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "High Refresh Rate (90 / 120 Hz)",
+                    title = "High Refresh Rate (90 / 120 Hz)",
                     detail = "Request maximum display smoothness on high-refresh-rate screens.",
                     checked = BitChordPlayerPrefs.highRefreshRate,
                     onChecked = { BitChordPlayerPrefs.setHighRefreshRate(ctx, it) },
@@ -1144,7 +1144,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Reduce Motion",
+                    title = "Reduce Motion",
                     detail = "Minimize spring transitions, mesh drift, and equalizer animations.",
                     checked = BitChordPlayerPrefs.reduceMotionOverride,
                     onChecked = { BitChordPlayerPrefs.setReduceMotionOverride(ctx, it) },
@@ -1167,7 +1167,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Full-Bleed Edge-to-Edge Artwork",
+                    title = "Full-Bleed Edge-to-Edge Artwork",
                     detail = "Expand album artwork edge-to-edge on the Now Playing screen.",
                     checked = BitChordPlayerPrefs.fullBleedArtwork,
                     onChecked = { BitChordPlayerPrefs.setFullBleedArtwork(ctx, it) },
@@ -1175,7 +1175,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Hide Player Volume Slider",
+                    title = "Hide Player Volume Slider",
                     detail = "Hide the bottom hardware volume slider on Now Playing.",
                     checked = BitChordPlayerPrefs.hideVolumeBar,
                     onChecked = { BitChordPlayerPrefs.setHideVolumeBar(ctx, it) },
@@ -1183,7 +1183,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Show Total Duration Instead of Remaining",
+                    title = "Show Total Duration Instead of Remaining",
                     detail = "Show track total length on the right side of the scrubber instead of countdown.",
                     checked = BitChordPlayerPrefs.showTotalDuration,
                     onChecked = { BitChordPlayerPrefs.setShowTotalDuration(ctx, it) },
@@ -1191,7 +1191,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Keep Screen Awake on Player & Lyrics",
+                    title = "Keep Screen Awake on Player & Lyrics",
                     detail = "Prevent screen timeout while viewing the Now Playing or Lyrics screen.",
                     checked = BitChordPlayerPrefs.keepScreenOn,
                     onChecked = { BitChordPlayerPrefs.setKeepScreenOn(ctx, it) },
@@ -1199,7 +1199,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Tap Artwork to Play / Pause",
+                    title = "Tap Artwork to Play / Pause",
                     detail = "Single-tap the album cover to toggle playback.",
                     checked = BitChordPlayerPrefs.tapArtworkToPause,
                     onChecked = { BitChordPlayerPrefs.setTapArtworkToPause(ctx, it) },
@@ -1207,7 +1207,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Swipe Artwork to Skip Tracks",
+                    title = "Swipe Artwork to Skip Tracks",
                     detail = "Swipe left or right across the album cover to skip tracks.",
                     checked = BitChordPlayerPrefs.swipeArtworkToSkip,
                     onChecked = { BitChordPlayerPrefs.setSwipeArtworkToSkip(ctx, it) },
@@ -1215,7 +1215,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    label = "Stats for Nerds Pill",
+                    title = "Stats for Nerds Pill",
                     detail = "Show live codec, bit depth, sample rate, and DSP pipeline pill on Now Playing.",
                     checked = BitChordPlayerPrefs.showNerdStats,
                     onChecked = { BitChordPlayerPrefs.setShowNerdStats(ctx, it) },
