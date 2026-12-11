@@ -23,9 +23,12 @@ class SettingsSearchTest {
 
     @Test fun everyPlaceIsReachable() {
         val pages = setOf("Root", "Playback", "Sources", "Lyrics", "StreamingWifi", "StreamingCell", "Crossfade", "Downloads", "DownloadQuality",
-            "Storage", "Data", "Display", "Look", "Rotation", "Language", "LyricsLanguage", "App", "Accounts", "Library")
+            "Storage", "Data", "Display", "Look", "Rotation", "Language", "LyricsLanguage", "App", "Accounts", "Library",
+            "Scrobbling", "Discord", "UiScale")
+        val classicSubs = setOf("transitions", "scrobbling", "discord", "uiscale")
+        assertEquals(com.music.spotui.ui.immersive.pages.SettingsPage.entries.map { it.name }.toSet(), pages)
         assertTrue(SettingsSearch.immersive.all { it.place in pages })
-        assertTrue(SettingsSearch.classic.all { it.place == "transitions" || it.place.toIntOrNull() in 0..7 })
+        assertTrue(SettingsSearch.classic.all { it.place in classicSubs || it.place.toIntOrNull() in 0..7 })
     }
 
     @Test fun musicDuringCallsIsIndexedUnderPlaybackInBothLooks() {
