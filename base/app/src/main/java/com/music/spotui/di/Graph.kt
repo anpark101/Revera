@@ -53,6 +53,10 @@ object Graph {
         com.music.spotui.radio.RadioFavoritesStore.init(application)
         // SponsorBlock for podcasts: idle until turned on in the settings.
         com.music.spotui.podcast.SponsorSkip.init()
+        // BitChord audio routing, Last.fm & ListenBrainz scrobbling, and Discord Rich Presence.
+        UsbDacRouter.init(application)
+        com.music.spotui.scrobble.PlaybackScrobbler.start(application)
+        com.music.spotui.discord.DiscordPresenceManager.start()
     }
 
     val api: Api by lazy { Api(app) }

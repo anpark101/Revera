@@ -97,13 +97,19 @@ object LocalPlayer {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private open class AudioRenderers : androidx.media3.exoplayer.DefaultRenderersFactory(Graph.app) {
         override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink {
+            val wantFloat = enableFloatOutput || com.music.spotui.data.preferences.BitChordAudioPrefs.outputFloat32
             val builder = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableFloatOutput(wantFloat)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioTrackBufferSizeProvider(PCM_BUFFER)
             val stage = com.music.spotui.automix.SegueProcessor()
             lastSegueStage = stage
-            return com.music.spotui.automix.SegueSink(builder.setAudioProcessors(arrayOf(stage, EqualizerProcessor(), SpatialProcessor())).build(), stage)
+            return com.music.spotui.automix.SegueSink(
+                builder.setAudioProcessors(
+                    arrayOf(stage, EqualizerProcessor(), SpatialProcessor(), LoudnessAndBalanceProcessor()),
+                ).build(),
+                stage,
+            )
         }
     }
     /**
@@ -158,15 +164,47 @@ object LocalPlayer {
         val on = LocalOffload.allowed(
             eqFlat = Equalizer.current?.flat ?: true, spatialWidth = Spatial.current, autoMix = com.music.spotui.automix.AutoMix.on,
             crossfadeSeconds = CrossfadePref.seconds, speed = rate(), skipSilence = pref.skipSilence,
+            loudnessNormalization = LoudnessSpeakerGate.effectiveNormalizationActive(),
+            balance = StereoBalance.current,
+            float32Output = com.music.spotui.data.preferences.BitChordAudioPrefs.outputFloat32,
         )
         val mode = if (on) androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
             else androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
-        if (p.trackSelectionParameters.audioOffloadPreferences.audioOffloadMode == mode) return
+        if (p.trackSelectionParameters.audioOffloadPreferences.audioOffloadMode == mode) {
+            publishNerdStats(p)
+            return
+        }
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setAudioOffloadPreferences(androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.Builder()
                 .setAudioOffloadMode(mode).setIsGaplessSupportRequired(true).build())
             .build()
+        publishNerdStats(p)
         log("audio offload ${if (on) "allowed" else "off"}")
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun publishNerdStats(p: ExoPlayer) {
+        val cur = current()
+        val source = when {
+            cur == null -> ""
+            cur.isRadio -> "Live Radio"
+            cur.uri.startsWith("file:") || cur.uri.startsWith("content:") -> "Local File"
+            else -> com.music.spotui.extensions.ExtensionAudio.activeName.value ?: "Downloaded / Local"
+        }
+        val offloadOn = p.trackSelectionParameters.audioOffloadPreferences.audioOffloadMode ==
+            androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+        NerdStats.updateFromExo(p.audioFormat, source, offloadOn, cur?.uri.orEmpty())
+    }
+
+    /** Re-routes active ExoPlayer instances when USB DAC preference or plugged state changes. */
+    fun applyUsbRouting() {
+        exo?.let { UsbDacRouter.applyTo(it) }
+        outgoing?.let { UsbDacRouter.applyTo(it) }
+    }
+
+    /** Re-applies offload and audio format reporting when 32-bit float PCM output toggles. */
+    fun rebuildForOutputMode() {
+        applyOffload()
     }
 
     /** A setting that decides the offload changed (equalizer, spatial, crossfade, AutoMix): the players follow. */
@@ -203,6 +241,8 @@ object LocalPlayer {
     private fun player(): ExoPlayer = exo ?: build(true).also { p ->
             mainListener = listenerFor(p).also(p::addListener)
             exo = p
+            UsbDacRouter.applyTo(p)
+            TvSpatialAudioEngine.attachSession(p.audioSessionId, com.music.spotui.data.preferences.EqualizerPref.spatial)
             deckEq = if (com.music.spotui.automix.AutoMix.on && com.music.spotui.automix.AutoMix.djEq) com.music.spotui.automix.DeckEq.attach(p.audioSessionId) else null
             // A new local session takes the repeat the player shows (it started off).
             setRepeatMode(SongPlayer.repeatMode.value)
@@ -211,12 +251,19 @@ object LocalPlayer {
     /** The main player's listener: it moves to the deck that takes over at an AutoMix (see [takeOver]). */
     private var mainListener: Player.Listener? = null
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun listenerFor(p: ExoPlayer): Player.Listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             if (exo === p && mix == null && p.playbackParameters.speed != rate()) tune(p)
             publish()
         }
+        override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+            if (exo === p) publishNerdStats(p)
+        }
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            if (exo === p) {
+                TvSpatialAudioEngine.attachSession(audioSessionId, com.music.spotui.data.preferences.EqualizerPref.spatial)
+            }
             if (exo !== p || !com.music.spotui.automix.AutoMix.on || !com.music.spotui.automix.AutoMix.djEq) return
             deckEq?.release()
             deckEq = com.music.spotui.automix.DeckEq.attach(audioSessionId)
@@ -228,7 +275,10 @@ object LocalPlayer {
             log("state ${stateName(state)} at ${p.currentPosition} ms, item ${p.currentMediaItemIndex + 1}/${p.mediaItemCount}")
             // Casting: this player keeps the queue only, stopped; the song plays on the device.
             if (CastPlayback.active && state != Player.STATE_IDLE) { p.stop(); return }
-            if (state == Player.STATE_READY) checkLength(p)
+            if (state == Player.STATE_READY) {
+                checkLength(p)
+                if (exo === p) publishNerdStats(p)
+            }
             // A station's server that closes the stream: a drop like any other, never "the end".
             val station = current()?.takeIf { it.isRadio }
             if (state == Player.STATE_ENDED && station != null) { reconnectRadio(p, station); return }

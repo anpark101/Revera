@@ -14,15 +14,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,10 +83,13 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import com.music.spotui.data.preferences.PinnedPlaylistsPref
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -182,27 +184,58 @@ internal fun Modifier.tvCanvas(artworkUrl: String?): Modifier {
 @Composable
 fun TvApp() {
     BitChordTvTheme {
+        val display = rememberTvDisplayState()
         val chrome = remember { TvChrome() }
         val stateHolder = rememberSaveableStateHolder()
         var currentTab by remember { mutableStateOf(TvTab.Home) }
         var showNowPlaying by remember { mutableStateOf(false) }
         var blackout by remember { mutableStateOf(false) }
         var songMenu by remember { mutableStateOf<SongsModel?>(null) }
+        var pinUnlocked by remember { mutableStateOf(display.profilePin.length != 4) }
+        val pinLocked = display.profilePin.length == 4 && !pinUnlocked
 
         val detailStack = remember { mutableStateListOf<TvPage>() }
         val focusBeforePush = remember { mutableStateListOf<FocusRequester?>() }
         var focusToRestore by remember { mutableStateOf<FocusRequester?>(null) }
+        var focusBeforePlayer by remember { mutableStateOf<FocusRequester?>(null) }
+        var wasShowingNowPlaying by remember { mutableStateOf(false) }
+        var enterContentTick by remember { mutableIntStateOf(0) }
 
         val tabFocus = remember { FocusRequester() }
         val contentFocus = remember { FocusRequester() }
+        val homeFirstFocus = remember { FocusRequester() }
+        val exploreFirstFocus = remember { FocusRequester() }
+        val libraryFirstFocus = remember { FocusRequester() }
+        val searchFieldFocus = remember { FocusRequester() }
+        val settingsFirstFocus = remember { FocusRequester() }
         var tabHasFocus by remember { mutableStateOf(false) }
 
         val currentCover by Graph.currentSongState.coverUri
+        val currentTitle by Graph.currentSongState.title
+        val isPlaying by Graph.currentSongState.playingState
         val labels = rememberTvTabLabels()
 
-        fun selectTab(tab: TvTab) {
-            if (tab == TvTab.NowPlaying) {
+        fun openNowPlaying() {
+            if (!showNowPlaying) {
+                focusBeforePlayer = chrome.lastFocused
                 showNowPlaying = true
+            }
+        }
+
+        fun hoverSelectTab(tab: TvTab) {
+            if (tab == TvTab.NowPlaying) return
+            if (currentTab != tab) {
+                detailStack.clear()
+                focusBeforePush.clear()
+                currentTab = tab
+                chrome.contentScrolled = false
+                chrome.epoch++
+            }
+        }
+
+        fun activateTab(tab: TvTab) {
+            if (tab == TvTab.NowPlaying) {
+                openNowPlaying()
                 return
             }
             showNowPlaying = false
@@ -213,6 +246,7 @@ fun TvApp() {
                 chrome.contentScrolled = false
                 chrome.epoch++
             }
+            enterContentTick++
         }
 
         val pushDetail: (TvPage) -> Unit = { page ->
@@ -222,14 +256,63 @@ fun TvApp() {
             chrome.epoch++
         }
 
-        val onPlayed: () -> Unit = { showNowPlaying = true }
+        val onPlayed: () -> Unit = { openNowPlaying() }
         val openSongMenu: (SongsModel) -> Unit = { song -> songMenu = song }
+
+        // Initial launch focus on the floating top capsule bar
+        LaunchedEffect(pinLocked) {
+            if (!pinLocked) {
+                delay(60)
+                runCatching { tabFocus.requestFocus() }
+            }
+        }
+
+        // Move focus into the active tab's primary control when activated from TvTopBar
+        LaunchedEffect(enterContentTick) {
+            if (enterContentTick == 0) return@LaunchedEffect
+            delay(50)
+            val target = when (currentTab) {
+                TvTab.Home -> homeFirstFocus
+                TvTab.Explore -> exploreFirstFocus
+                TvTab.Library -> libraryFirstFocus
+                TvTab.Search -> searchFieldFocus
+                TvTab.Settings -> settingsFirstFocus
+                else -> contentFocus
+            }
+            val moved = runCatching { target.requestFocus() }.getOrDefault(false)
+            if (!moved) runCatching { contentFocus.requestFocus() }
+        }
+
+        // Restore previous focus (or top bar) deterministically whenever Now Playing exits
+        LaunchedEffect(showNowPlaying) {
+            if (showNowPlaying) {
+                wasShowingNowPlaying = true
+            } else if (wasShowingNowPlaying) {
+                wasShowingNowPlaying = false
+                delay(45)
+                val prev = focusBeforePlayer
+                focusBeforePlayer = null
+                val restored = if (prev != null) {
+                    runCatching { prev.requestFocus() }.getOrDefault(false)
+                } else {
+                    false
+                }
+                if (!restored) {
+                    chrome.contentScrolled = false
+                    runCatching { tabFocus.requestFocus() }
+                }
+            }
+        }
 
         LaunchedEffect(focusToRestore) {
             val target = focusToRestore ?: return@LaunchedEffect
             focusToRestore = null
             delay(50)
-            runCatching { target.requestFocus() }
+            val ok = runCatching { target.requestFocus() }.getOrDefault(false)
+            if (!ok) {
+                chrome.contentScrolled = false
+                runCatching { tabFocus.requestFocus() }
+            }
         }
 
         BackHandler(enabled = blackout) { blackout = false }
@@ -250,32 +333,95 @@ fun TvApp() {
         ) {
             if (!tabHasFocus) {
                 chrome.scrollToTopRequests++
+                chrome.contentScrolled = false
                 runCatching { tabFocus.requestFocus() }
             } else {
-                selectTab(TvTab.Home)
+                hoverSelectTab(TvTab.Home)
             }
         }
 
-        val barVisible = !showNowPlaying && !chrome.contentScrolled
-        val modalOpen = songMenu != null || blackout
+        val covered = showNowPlaying || blackout || pinLocked
+        val modalOpen = songMenu != null || blackout || pinLocked
+        val barVisible = !covered && (!chrome.contentScrolled || tabHasFocus)
+        val barProgress by animateFloatAsState(
+            targetValue = if (barVisible) 1f else 0f,
+            animationSpec = if (barVisible) TvMotion.FocusEnter else TvMotion.FocusExit,
+            label = "tvTopBarProgress",
+        )
 
-        CompositionLocalProvider(
-            LocalTvChrome provides chrome,
-            com.music.spotui.ui.look.LocalReduceMotion provides com.music.spotui.ui.look.rememberReduceMotion(),
-        ) {
+        val activeTabDownFocus = when {
+            detailStack.isNotEmpty() -> contentFocus
+            currentTab == TvTab.Home -> homeFirstFocus
+            currentTab == TvTab.Explore -> exploreFirstFocus
+            currentTab == TvTab.Library -> libraryFirstFocus
+            currentTab == TvTab.Search -> searchFieldFocus
+            currentTab == TvTab.Settings -> settingsFirstFocus
+            else -> contentFocus
+        }
+
+        CompositionLocalProvider(LocalTvChrome provides chrome) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .tvCanvas(artworkUrl = currentCover),
             ) {
+                val activeDetail = detailStack.lastOrNull()
+
+                // Keep active tab mounted behind detailStack & Now Playing so scroll/focus state never resets
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .focusRequester(contentFocus)
-                        .focusProperties { canFocus = !modalOpen && !showNowPlaying },
+                        .graphicsLayer { alpha = if (!covered && activeDetail == null) 1f else 0f }
+                        .focusProperties {
+                            canFocus = !covered && !modalOpen && activeDetail == null
+                            onEnter = { if (covered || modalOpen || activeDetail != null) cancelFocusChange() }
+                        },
                 ) {
-                    val activeDetail = detailStack.lastOrNull()
-                    if (activeDetail != null) {
+                    stateHolder.SaveableStateProvider(currentTab.name) {
+                        when (currentTab) {
+                            TvTab.Home -> TvHome(
+                                onOpen = pushDetail,
+                                firstFocus = homeFirstFocus,
+                                onLongPressSong = openSongMenu,
+                            )
+                            TvTab.Explore -> TvExplore(
+                                onOpen = pushDetail,
+                                firstFocus = exploreFirstFocus,
+                            )
+                            TvTab.Library -> TvLibrary(
+                                onOpen = pushDetail,
+                                onPlayed = onPlayed,
+                                firstFocus = libraryFirstFocus,
+                                onLongPressSong = openSongMenu,
+                            )
+                            TvTab.Extensions -> TvExtensions()
+                            TvTab.Search -> TvSearch(
+                                onOpen = pushDetail,
+                                onPlayed = onPlayed,
+                                fieldFocus = searchFieldFocus,
+                                onLongPressSong = openSongMenu,
+                            )
+                            TvTab.Settings -> TvSettings(
+                                onBlackout = { blackout = true },
+                                contentFocus = settingsFirstFocus,
+                            )
+                            TvTab.NowPlaying -> Unit
+                        }
+                    }
+                }
+
+                // Detail page layer
+                if (activeDetail != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = if (covered) 0f else 1f }
+                            .focusProperties {
+                                canFocus = !covered && !modalOpen
+                                onEnter = { if (covered || modalOpen) cancelFocusChange() }
+                            },
+                    ) {
                         when (activeDetail) {
                             is TvPage.Songs -> TvSongs(
                                 entry = activeDetail.entry,
@@ -290,29 +436,10 @@ fun TvApp() {
                             )
                             is TvPage.Show -> TvShow(page = activeDetail, onPlayed = onPlayed)
                         }
-                    } else {
-                        stateHolder.SaveableStateProvider(currentTab.name) {
-                            when (currentTab) {
-                                TvTab.Home -> TvHome(onOpen = pushDetail, onLongPressSong = openSongMenu)
-                                TvTab.Explore -> TvExplore(onOpen = pushDetail)
-                                TvTab.Library -> TvLibrary(
-                                    onOpen = pushDetail,
-                                    onPlayed = onPlayed,
-                                    onLongPressSong = openSongMenu,
-                                )
-                                TvTab.Extensions -> TvExtensions()
-                                TvTab.Search -> TvSearch(
-                                    onOpen = pushDetail,
-                                    onPlayed = onPlayed,
-                                    onLongPressSong = openSongMenu,
-                                )
-                                TvTab.Settings -> TvSettings(onBlackout = { blackout = true })
-                                TvTab.NowPlaying -> Unit
-                            }
-                        }
                     }
                 }
 
+                // Now Playing overlay
                 AnimatedVisibility(
                     visible = showNowPlaying,
                     enter = fadeIn(TvMotion.ScreenEnter),
@@ -335,26 +462,35 @@ fun TvApp() {
                     }
                 }
 
-                AnimatedVisibility(
-                    visible = barVisible,
-                    enter = fadeIn(TvMotion.FocusEnter) + slideInVertically(TvMotion.SlideIn) { -it / 2 },
-                    exit = fadeOut(TvMotion.FocusExit) + slideOutVertically(TvMotion.SlideOut) { -it / 2 },
-                    modifier = Modifier.align(Alignment.TopCenter),
-                ) {
-                    TvTopBar(
-                        selected = currentTab,
-                        labels = labels,
-                        onSelect = ::selectTab,
-                        tabFocus = tabFocus,
-                        contentFocus = contentFocus,
-                        avatarUrl = ProfileCache.imageUrl,
-                        autoSwitchTabs = detailStack.isEmpty(),
-                        onOpenAccount = { selectTab(TvTab.Settings) },
-                        modifier = Modifier
-                            .focusProperties { canFocus = !modalOpen && !showNowPlaying }
-                            .onFocusChanged { tabHasFocus = it.hasFocus },
-                    )
-                }
+                // Permanently mounted TvTopBar (never unmounts, so tabFocus & focus memory never break!)
+                TvTopBar(
+                    selected = currentTab,
+                    labels = labels,
+                    onSelect = ::activateTab,
+                    onHoverSelect = ::hoverSelectTab,
+                    tabFocus = tabFocus,
+                    contentFocus = activeTabDownFocus,
+                    avatarUrl = ProfileCache.imageUrl,
+                    autoSwitchTabs = detailStack.isEmpty(),
+                    nowPlayingTitle = currentTitle.takeIf { it.isNotBlank() },
+                    nowPlayingCoverUrl = currentCover.takeIf { it.isNotBlank() },
+                    nowPlayingIsPlaying = isPlaying,
+                    onOpenAccount = { activateTab(TvTab.Settings) },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer {
+                            alpha = barProgress
+                            translationY = -(1f - barProgress) * 64.dp.toPx()
+                        }
+                        .focusProperties {
+                            canFocus = !covered && !modalOpen
+                            onEnter = { if (covered || modalOpen) cancelFocusChange() }
+                        }
+                        .onFocusChanged {
+                            tabHasFocus = it.hasFocus
+                            if (it.hasFocus) chrome.contentScrolled = false
+                        },
+                )
 
                 val activeSongMenu = songMenu
                 if (activeSongMenu != null) {
@@ -363,7 +499,7 @@ fun TvApp() {
                         onDismiss = { songMenu = null },
                         onPlayNow = {
                             playTvSong(activeSongMenu, null, listOf(activeSongMenu))
-                            showNowPlaying = true
+                            openNowPlaying()
                         },
                         onAddToQueue = {
                             val trackId = activeSongMenu.spotifyTrackId.ifBlank {
@@ -397,6 +533,15 @@ fun TvApp() {
                     )
                 }
 
+                if (pinLocked) {
+                    TvPinDialog(
+                        expectedPin = display.profilePin,
+                        title = "Enter Profile PIN",
+                        subtitle = "Enter your 4-digit PIN to unlock Revera",
+                        onSuccess = { pinUnlocked = true },
+                    )
+                }
+
                 if (blackout) {
                     val wakeFocus = remember { FocusRequester() }
                     LaunchedEffect(Unit) { runCatching { delay(50); wakeFocus.requestFocus() } }
@@ -404,8 +549,7 @@ fun TvApp() {
                         Modifier
                             .fillMaxSize()
                             .background(Color.Black)
-                            .focusRequester(wakeFocus)
-                            .focusable()
+                            .pointerInput(Unit) { detectTapGestures { blackout = false } }
                             .onPreviewKeyEvent { e ->
                                 if (e.type == KeyEventType.KeyDown) {
                                     blackout = false
@@ -413,10 +557,8 @@ fun TvApp() {
                                 }
                                 false
                             }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { blackout = false },
+                            .focusRequester(wakeFocus)
+                            .focusable(),
                     )
                 }
             }
@@ -462,6 +604,7 @@ internal fun TvFrame(tab: TvTab, onSelect: (TvTab) -> Unit, page: @Composable ()
 @Composable
 private fun TvHome(
     onOpen: (TvPage) -> Unit,
+    firstFocus: FocusRequester = remember { FocusRequester() },
     @Suppress("UNUSED_PARAMETER") onLongPressSong: ((SongsModel) -> Unit)? = null,
 ) {
     val vm: HomeViewModel = viewModel()
@@ -470,7 +613,13 @@ private fun TvHome(
     when {
         feed == null && home is Response.Loading -> TvShelvesLoading()
         feed == null -> TvErrorState(message = stringResource(R.string.home_error), onRetry = { vm.retry() })
-        else -> TvHomeShelves(feed.greeting, feed.sections, onOpen)
+        else -> TvHomeShelves(
+            greeting = feed.greeting,
+            feedSections = feed.sections,
+            firstFocus = firstFocus,
+            autoFocusContent = false,
+            onOpen = onOpen,
+        )
     }
 }
 
@@ -478,6 +627,8 @@ private fun TvHome(
 internal fun TvHomeShelves(
     greeting: String,
     feedSections: List<HomeSection>,
+    firstFocus: FocusRequester = remember { FocusRequester() },
+    autoFocusContent: Boolean = true,
     onOpen: (TvPage) -> Unit,
 ) {
     val likedName = stringResource(R.string.collection_liked_songs_title)
@@ -489,7 +640,6 @@ internal fun TvHomeShelves(
     }
     val state = rememberLazyListState()
     TvChromeScrollEffect(state)
-    val firstFocus = remember { FocusRequester() }
 
     ProvideTvFeedScrolling(anchor = TvDimensions.ContentTop + 6.dp) {
         LazyColumn(
@@ -550,8 +700,10 @@ internal fun TvHomeShelves(
         }
     }
 
-    LaunchedEffect(sections.isNotEmpty()) {
-        if (sections.isNotEmpty()) runCatching { delay(80); firstFocus.requestFocus() }
+    if (autoFocusContent) {
+        LaunchedEffect(sections.isNotEmpty()) {
+            if (sections.isNotEmpty()) runCatching { delay(80); firstFocus.requestFocus() }
+        }
     }
 }
 
@@ -584,7 +736,10 @@ private fun HomeItem.subtitleText(): String = when (this) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun TvExplore(onOpen: (TvPage) -> Unit) {
+private fun TvExplore(
+    onOpen: (TvPage) -> Unit,
+    firstFocus: FocusRequester = remember { FocusRequester() },
+) {
     val tiles = rememberBrowseTiles()
     var selectedTile by remember { mutableStateOf<BrowseTile?>(null) }
     BackHandler(enabled = selectedTile != null) { selectedTile = null }
@@ -602,7 +757,6 @@ private fun TvExplore(onOpen: (TvPage) -> Unit) {
 
     val gridState = rememberLazyGridState()
     TvChromeScrollEffect(gridState)
-    val firstFocus = remember { FocusRequester() }
 
     ProvideTvComfortScrolling(top = 64.dp, bottom = 58.dp) {
         LazyVerticalGrid(
@@ -632,10 +786,6 @@ private fun TvExplore(onOpen: (TvPage) -> Unit) {
                 )
             }
         }
-    }
-
-    LaunchedEffect(tiles.isNotEmpty()) {
-        if (tiles.isNotEmpty()) runCatching { delay(80); firstFocus.requestFocus() }
     }
 }
 
@@ -757,6 +907,7 @@ private data class TvLibNavItem(val category: TvLibCategory, val label: String, 
 private fun TvLibrary(
     onOpen: (TvPage) -> Unit,
     onPlayed: () -> Unit,
+    firstFocus: FocusRequester = remember { FocusRequester() },
     onLongPressSong: ((SongsModel) -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -768,6 +919,7 @@ private fun TvLibrary(
     var likedPage by remember { mutableStateOf<ContextPageModel?>(null) }
     var failed by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
+    val pinnedUris = PinnedPlaylistsPref.ids
 
     val offlineTracks by remember {
         derivedStateOf { OfflineStore.tracks.values.sortedByDescending { it.addedAt } }
@@ -861,6 +1013,7 @@ private fun TvLibrary(
                         folder = null
                         category = item.category
                     },
+                    modifier = if (selected) Modifier.focusRequester(firstFocus) else Modifier,
                 )
             }
         }
@@ -923,8 +1076,8 @@ private fun TvLibrary(
                     transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
                     label = "tvLibPane",
                 ) { (cat, activeFolder) ->
-                    val filtered = remember(all, cat, activeFolder) {
-                        when (cat) {
+                    val filtered = remember(all, cat, activeFolder, pinnedUris) {
+                        val base = when (cat) {
                             TvLibCategory.All -> all
                             TvLibCategory.Playlists -> all.filter { it.isPlaylist || ":playlist:" in it.uri || it.folderUri.isNotEmpty() }
                             TvLibCategory.Artists -> all.filter { ":artist:" in it.uri }
@@ -932,6 +1085,7 @@ private fun TvLibrary(
                             TvLibCategory.Podcasts -> all.filter { ":show:" in it.uri || ":audiobook:" in it.uri }
                             else -> all
                         }
+                        PinnedPlaylistsPref.sortPinnedFirst(base, pinnedUris) { it.uri }
                     }
                     if (filtered.isEmpty()) {
                         TvEmptyState(
@@ -963,9 +1117,17 @@ private fun TvLibrary(
                                         row.forEach { e ->
                                             val isFolder = e.folderUri.isNotEmpty()
                                             val isArtist = ":artist:" in e.uri
+                                            val isPinned = e.uri.isNotBlank() && e.uri in pinnedUris
+                                            val baseSubtitle = e.subtitle.ifBlank { if (isFolder) "Folder" else "" }
+                                            val subtitleText = when {
+                                                isPinned && baseSubtitle.isNotBlank() -> "Pinned · $baseSubtitle"
+                                                isPinned -> "Pinned"
+                                                baseSubtitle.isNotBlank() -> baseSubtitle
+                                                else -> null
+                                            }
                                             TvLockup(
                                                 title = e.name,
-                                                subtitle = e.subtitle.ifBlank { if (isFolder) "Folder" else null },
+                                                subtitle = subtitleText,
                                                 artworkUrl = e.coverUri,
                                                 circle = isArtist,
                                                 width = Dp.Unspecified,
@@ -1125,6 +1287,7 @@ internal enum class TvSearchFilter(val label: String) {
 private fun TvSearch(
     onOpen: (TvPage) -> Unit,
     onPlayed: () -> Unit,
+    fieldFocus: FocusRequester = remember { FocusRequester() },
     onLongPressSong: ((SongsModel) -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -1136,7 +1299,6 @@ private fun TvSearch(
     var found by remember { mutableStateOf<SearchResults?>(null) }
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    val fieldFocus = remember { FocusRequester() }
 
     LaunchedEffect(query) {
         val trimmed = query.trim()
@@ -1179,8 +1341,6 @@ private fun TvSearch(
             if (found == null) failed = true
         }
     }
-
-    LaunchedEffect(Unit) { runCatching { delay(80); fieldFocus.requestFocus() } }
 
     val submitSearch = {
         val trimmed = query.trim()

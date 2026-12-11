@@ -90,6 +90,13 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_section_storage, 0, "Storage"),
         SettingsEntry(R.string.settings_section_app, 0, "App"),
         SettingsEntry(R.string.supporter_accent, 0, "Display"),
+        SettingsEntry(R.string.settings_scrobbling_title, R.string.settings_scrobbling_detail, "Scrobbling"),
+        SettingsEntry(R.string.settings_discord_rpc_title, R.string.settings_discord_rpc_detail, "Discord"),
+        SettingsEntry(R.string.settings_ui_scale_title, R.string.settings_ui_scale_detail, "UiScale"),
+        SettingsEntry(R.string.settings_sound_check_title, R.string.settings_sound_check_detail, "Playback"),
+        SettingsEntry(R.string.settings_usb_dac_title, R.string.settings_usb_dac_detail, "Playback"),
+        SettingsEntry(R.string.settings_backdrop_title, R.string.settings_backdrop_detail, "Display"),
+        SettingsEntry(R.string.settings_backup_title, R.string.settings_backup_detail, "App"),
     )
 
     val classic: List<SettingsEntry> = listOf(
@@ -157,6 +164,12 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_automix_show, R.string.settings_automix_show_detail, "transitions"),
         SettingsEntry(R.string.settings_automix_mobile_data, R.string.settings_automix_mobile_data_detail, "transitions"),
         SettingsEntry(R.string.settings_automix_cache, 0, "transitions"),
+        SettingsEntry(R.string.settings_scrobbling_title, R.string.settings_scrobbling_detail, "scrobbling"),
+        SettingsEntry(R.string.settings_discord_rpc_title, R.string.settings_discord_rpc_detail, "discord"),
+        SettingsEntry(R.string.settings_ui_scale_title, R.string.settings_ui_scale_detail, "uiscale"),
+        SettingsEntry(R.string.settings_sound_check_title, R.string.settings_sound_check_detail, "0"),
+        SettingsEntry(R.string.settings_usb_dac_title, R.string.settings_usb_dac_detail, "0"),
+        SettingsEntry(R.string.settings_backup_title, R.string.settings_backup_detail, "5"),
     )
 
     /** Lower case, without accents, so "lecture" finds "Lecture" and "ecran" finds "écran". */

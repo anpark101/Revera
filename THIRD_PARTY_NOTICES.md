@@ -55,12 +55,25 @@ adapted from BitChord's `app/src/main/java/com/music/bitchord/playback/Equalizer
 stays under the GPL-3.0-or-later and says so in its header.
 
 BitChord's Android TV UI (`tv/.../ui/tv/TvApp.kt`, `components/TvKit.kt`, `TvComponents.kt`,
-`TvMiniEqualizer.kt`, `TvSongActionsDialog.kt`, `screens/TvHomeScreen.kt`, `TvExploreScreen.kt`,
+`TvMiniEqualizer.kt`, `TvSongActionsDialog.kt`, `TvEqualizerDialog.kt`, `screens/TvHomeScreen.kt`, `TvExploreScreen.kt`,
 `TvLibraryScreen.kt`, `TvSearchScreen.kt`, `TvDetailScreen.kt`, `TvDetailParts.kt`,
 `TvArtistPage.kt`, `TvSettingsScreen.kt`, `player/TvNowPlayingScreen.kt`, `TvNowPlayingParts.kt`,
 `theme/TvTheme.kt`, `TvMotion.kt`) and SF Pro Display font scale (`app/.../ui/theme/Theme.kt`,
 `app/src/main/res/font/sf_pro_display_*.otf`) are adapted in `ui/tv/` (`TvApp.kt`, `TvParts.kt`,
-`TvPages.kt`, `TvSettings.kt`, `TvNowPlaying.kt`, `TvTheme.kt`) and `ui/theme/Type.kt`.
+`TvEqualizerDialog.kt`, `TvPages.kt`, `TvSettings.kt`, `TvNowPlaying.kt`, `TvTheme.kt`) and `ui/theme/Type.kt`.
+
+Additional audio, integration, and UX adaptations from BitChord (all GPL-3.0-or-later):
+- `di/BitChordAudioEngine.kt`, `data/preferences/EqualizerPref.kt`, and `data/preferences/BitChordPrefs.kt`,
+  adapted from BitChord's audio DSP (`LoudnessNormalizerProcessor`, stereo balance, 2D Dynamic Tone Pad,
+  17 EQ presets, USB DAC routing, TV Spatial Virtualizer, Stats for Nerds, UI density scale, and JSON settings backup).
+- `scrobble/BitChordScrobbling.kt`, adapted from BitChord's `shared/.../scrobble/` Last.fm / Libre.fm / ListenBrainz
+  scrobbling and persistent offline outbox.
+- `ui/immersive/pages/ImmersiveEqualizerScreen.kt`, `ui/immersive/pages/ImmersiveBitChordSettingsPages.kt`,
+  `ui/look/MeshGradient.kt` (`PreBlurredArtworkBackdrop` & LRU palette cache), `ui/components/LyricsShare.kt`
+  (Apple Music-style lyric quote share card), and `data/api/LyricsApi.kt` (SimpMusic & BetterLyrics `qq/getLyrics` fallback).
+
+Note: `discord/ReveraDiscordRpc.kt` is an original clean-room implementation against the public Discord Gateway v10
+and HTTP APIs over OkHttp WebSocket (it does not incorporate `KizzyRPC`).
 
 Code that BitChord itself carries from other projects, kept with its own header:
 - `shell/FloatingTabBar.kt`: compose-floating-tab-bar by Elyes Mansour

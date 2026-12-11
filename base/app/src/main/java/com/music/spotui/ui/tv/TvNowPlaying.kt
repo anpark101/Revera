@@ -47,9 +47,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -59,6 +61,15 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
+import com.music.spotui.data.preferences.BitChordPlayerPrefs
+import com.music.spotui.data.preferences.EqualizerPref
+import com.music.spotui.di.NerdStats
+import com.music.spotui.ui.look.PreBlurredArtworkBackdrop
+import com.music.spotui.ui.screens.eqPresetLabel
+import kotlin.math.roundToInt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -246,11 +257,20 @@ internal fun TvPlayerScreen(
         if (onShowLyricsTuneChange != null) onShowLyricsTuneChange(open) else internalLyricsTune = open
     }
     var showMore by remember { mutableStateOf(false) }
+    var showEqDialog by remember { mutableStateOf(false) }
+    var showZoomDialog by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(true) }
     var showUpNext by remember { mutableStateOf(false) }
     var showFullQueue by remember { mutableStateOf(false) }
     var scrubActive by remember { mutableStateOf(false) }
-    val overlayOpen = lyricsTuneOpen || showMore
+    val overlayOpen = lyricsTuneOpen || showMore || showEqDialog || showZoomDialog
+
+    val view = LocalView.current
+    DisposableEffect(view, state.playing) {
+        val prev = view.keepScreenOn
+        view.keepScreenOn = state.playing
+        onDispose { view.keepScreenOn = prev }
+    }
 
     val openLyricsTune: () -> Unit = { setLyricsTuneOpen(true) }
 
@@ -353,13 +373,25 @@ internal fun TvPlayerScreen(
                 }
             },
     ) {
-        // ── BitChord TvPlayerBackground ────────────────────────────────────────────────
+        // ── BitChord TvPlayerBackground (Zero-RenderEffect Pre-Blurred Artwork Cache) ──
         val displayState = rememberTvDisplayState()
         val isPureBlack = displayState.playerBackdrop == TvPlayerBackdropStyle.OLED || LocalTvColors.current === TvOledPalette
         if (isPureBlack) {
             Box(Modifier.fillMaxSize().background(Color.Black))
+        } else if (state.coverUrl.isNotBlank()) {
+            PreBlurredArtworkBackdrop(
+                imageUrl = state.coverUrl,
+                fallbackPalette = palette,
+                modifier = Modifier.fillMaxSize(),
+            )
         } else {
-            MeshGradientBackground(palette, Modifier.fillMaxSize(), trackKey = state.title)
+            MeshGradientBackground(
+                palette = palette,
+                modifier = Modifier.fillMaxSize(),
+                animated = false,
+                blurRadius = 0.dp,
+                trackKey = state.title,
+            )
         }
         val stagePanelShown = showLyrics || showFullQueue
         val veilAlpha by animateFloatAsState(
@@ -394,6 +426,27 @@ internal fun TvPlayerScreen(
                 modifier = Modifier.align(Alignment.Center),
             )
             return@Box
+        }
+
+        // Top-left Stats for Nerds HUD (BitChord NerdStats)
+        val mobileNerdStats = runCatching { BitChordPlayerPrefs.showNerdStats }.getOrDefault(false)
+        if (displayState.showNerdStats || mobileNerdStats) {
+            val snap by NerdStats.current
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = StageStartInset, top = 16.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .border(1.dp, TvGlass.Hairline, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = snap.compactLine(),
+                    style = TvType.Caption.copy(fontWeight = FontWeight.W600),
+                    color = Color.White,
+                )
+            }
         }
 
         // Top-right subtle status row (sleep timer & clock, fading with transport)
@@ -478,9 +531,28 @@ internal fun TvPlayerScreen(
                 onArtist = { showMore = false; onArtist() },
                 onDevices = { showMore = false; onDevices() },
                 onLyricsTune = { showMore = false; openLyricsTune() },
+                onOpenEqualizer = { showMore = false; showEqDialog = true },
+                onOpenZoom = { showMore = false; showZoomDialog = true },
                 onBlackout = { showMore = false; onBlackout() },
                 onDismiss = {
                     showMore = false
+                    runCatching { moreFocus.requestFocus() }
+                },
+            )
+        }
+        if (showEqDialog) {
+            TvEqualizerDialog(
+                onDismiss = {
+                    showEqDialog = false
+                    runCatching { moreFocus.requestFocus() }
+                },
+            )
+        }
+        if (showZoomDialog) {
+            TvUiScaleDialog(
+                currentScale = displayState.uiScale,
+                onDismiss = {
+                    showZoomDialog = false
                     runCatching { moreFocus.requestFocus() }
                 },
             )
@@ -1324,6 +1396,8 @@ private fun TvNowPlayingMoreDialog(
     onArtist: () -> Unit,
     onDevices: () -> Unit,
     onLyricsTune: () -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onOpenZoom: () -> Unit,
     onBlackout: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1332,6 +1406,7 @@ private fun TvNowPlayingMoreDialog(
     val sleepEndsAt by SongPlayer.sleepEndsAt
     val tvOptimized = readTvLyricsOptimized(context)
     val appearance = rememberLyricsAppearance()
+    val display = rememberTvDisplayState()
     LaunchedEffect(Unit) { runCatching { delay(60); firstFocus.requestFocus() } }
 
     BackHandler(onBack = onDismiss)
@@ -1345,13 +1420,13 @@ private fun TvNowPlayingMoreDialog(
         Column(
             modifier = Modifier
                 .padding(end = StageEndInset)
-                .width(380.dp)
+                .width(396.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(Color(0xF216161A))
                 .border(1.dp, TvGlass.Hairline, RoundedCornerShape(22.dp))
                 .pointerInput(Unit) { detectTapGestures {} }
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = state.title,
@@ -1366,13 +1441,23 @@ private fun TvNowPlayingMoreDialog(
                 color = TvGlass.Secondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 6.dp),
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            TvSheetOptionRow(
+                icon = Icons.Rounded.Equalizer,
+                title = "Equalizer & Spatial Audio",
+                value = when {
+                    !EqualizerPref.enabled -> "Off"
+                    EqualizerPref.dynamicMode -> "Tone Pad"
+                    else -> stringResource(eqPresetLabel(EqualizerPref.preset))
+                },
+                modifier = Modifier.focusRequester(firstFocus),
+                onClick = onOpenEqualizer,
             )
             TvSheetOptionRow(
                 icon = Icons.Rounded.FormatSize,
                 title = stringResource(R.string.lyrics_appearance_title),
                 value = "${appearance.percent}% · ${formatLyricsOffsetMs(appearance.offsetMs)}",
-                modifier = Modifier.focusRequester(firstFocus),
                 onClick = onLyricsTune,
             )
             TvSheetOptionRow(
@@ -1380,6 +1465,12 @@ private fun TvNowPlayingMoreDialog(
                 title = stringResource(R.string.tv_lyrics_optimize_title),
                 value = if (tvOptimized) "On" else "Off",
                 onClick = { setTvLyricsOptimized(context, !tvOptimized) },
+            )
+            TvSheetOptionRow(
+                icon = Icons.Rounded.ZoomIn,
+                title = "Interface Size (Zoom)",
+                value = "${(display.uiScale * 100).roundToInt()}%",
+                onClick = onOpenZoom,
             )
             TvSheetOptionRow(
                 icon = Icons.Rounded.Person,
@@ -1398,6 +1489,12 @@ private fun TvNowPlayingMoreDialog(
                 title = stringResource(R.string.tv_sleep_timer),
                 value = tvSleepLabel(sleepEndsAt),
                 onClick = { cycleTvSleepTimer(sleepEndsAt) },
+            )
+            TvSheetOptionRow(
+                icon = Icons.Rounded.BugReport,
+                title = "Stats for Nerds",
+                value = if (display.showNerdStats) "On" else "Off",
+                onClick = { TvDisplayPrefs.setShowNerdStats(context, !display.showNerdStats) },
             )
             TvSheetOptionRow(
                 icon = Icons.Rounded.DarkMode,

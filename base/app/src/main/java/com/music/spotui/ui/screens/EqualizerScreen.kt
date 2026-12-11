@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import app.myspoti.engine.R
+import com.music.spotui.data.preferences.BitChordAudioPrefs
 import com.music.spotui.data.preferences.EqPreset
 import com.music.spotui.data.preferences.EqualizerPref
 import com.music.spotui.di.EqBands
@@ -117,6 +118,47 @@ fun EqualizerScreen(navController: NavController) {
                 checked = pref.skipSilence,
                 onChecked = { pref.setSkipSilence(ctx, it) },
             )
+            OptionRow(
+                label = "Sound Check (Loudness Normalization)",
+                detail = "Smooth RMS loudness leveling (-14.5 LUFS target) with peak ceiling protection.",
+                checked = BitChordAudioPrefs.loudnessNormalization,
+                onChecked = { BitChordAudioPrefs.setLoudnessNormalization(ctx, it) },
+            )
+            OptionRow(
+                label = "Bypass Sound Check on Phone Speaker",
+                detail = "Skip loudness leveling when playing through the built-in speaker.",
+                checked = BitChordAudioPrefs.loudnessOffOnSpeaker,
+                onChecked = { BitChordAudioPrefs.setLoudnessOffOnSpeaker(ctx, it) },
+            )
+            OptionRow(
+                label = "32-bit Float PCM Output",
+                detail = "Request high-headroom IEEE-754 floating-point PCM at the audio output track.",
+                checked = BitChordAudioPrefs.outputFloat32,
+                onChecked = { BitChordAudioPrefs.setOutputFloat32(ctx, it) },
+            )
+            OptionRow(
+                label = "Prefer USB DAC",
+                detail = "Automatically route local playback to an attached USB DAC or USB headset.",
+                checked = BitChordAudioPrefs.preferUsbDac,
+                onChecked = { BitChordAudioPrefs.setPreferUsbDac(ctx, it) },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                Text("Balance", color = AppText, fontSize = 13.sp, modifier = Modifier.width(64.dp))
+                Slider(
+                    value = pref.balance,
+                    onValueChange = { pref.setBalance(ctx, it, save = false) },
+                    onValueChangeFinished = { pref.setBalance(ctx, pref.balance, save = true) },
+                    valueRange = -1f..1f,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(thumbColor = AppAccent, activeTrackColor = AppAccent, inactiveTrackColor = tone(0xFF3A3A3A)),
+                )
+                val balLabel = when {
+                    kotlin.math.abs(pref.balance) < 0.03f -> "Center"
+                    pref.balance < 0f -> "L ${(kotlin.math.abs(pref.balance) * 100).toInt()}%"
+                    else -> "R ${(pref.balance * 100).toInt()}%"
+                }
+                Text(balLabel, color = AppMuted, fontSize = 12.sp, modifier = Modifier.width(64.dp).padding(start = 8.dp))
+            }
         }
     }
 }
@@ -198,5 +240,8 @@ internal fun eqPresetLabel(p: EqPreset): Int = when (p) {
     EqPreset.HIP_HOP -> R.string.eq_preset_hip_hop
     EqPreset.ACOUSTIC -> R.string.eq_preset_acoustic
     EqPreset.SPOKEN_WORD -> R.string.eq_preset_spoken_word
+    EqPreset.LOUDNESS -> R.string.eq_preset_loudness
+    EqPreset.SMALL_SPEAKERS -> R.string.eq_preset_small_speakers
+    EqPreset.LATE_NIGHT -> R.string.eq_preset_late_night
     EqPreset.CUSTOM -> R.string.eq_preset_custom
 }

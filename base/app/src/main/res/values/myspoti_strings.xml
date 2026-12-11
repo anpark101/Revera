@@ -703,6 +703,9 @@
     <string name="eq_preset_hip_hop">Hip-hop</string>
     <string name="eq_preset_acoustic">Acoustic</string>
     <string name="eq_preset_spoken_word">Spoken word</string>
+    <string name="eq_preset_loudness">Loudness</string>
+    <string name="eq_preset_small_speakers">Small speakers</string>
+    <string name="eq_preset_late_night">Late night</string>
     <string name="eq_preset_custom">Custom</string>
     <string name="equalizer_section_playback">Speed and silences</string>
     <string name="equalizer_speed">Speed</string>
@@ -904,4 +907,18 @@
     <string name="lyrics_hide_translation">Hide translation</string>
     <string name="lyrics_show_translate_button">Show translation button</string>
     <string name="lyrics_button_detail">On the lyrics screen</string>
+    <string name="settings_scrobbling_title">Music Scrobbling</string>
+    <string name="settings_scrobbling_detail">Last.fm, Libre.fm, and ListenBrainz scrobbling with offline outbox</string>
+    <string name="settings_discord_rpc_title">Discord Rich Presence</string>
+    <string name="settings_discord_rpc_detail">Broadcast live listening status, artwork, and progress on Discord</string>
+    <string name="settings_ui_scale_title">Interface Size (Zoom)</string>
+    <string name="settings_ui_scale_detail">Scale text, artwork, and controls from 80% up to 150%</string>
+    <string name="settings_sound_check_title">Sound Check (Loudness Normalization)</string>
+    <string name="settings_sound_check_detail">Smooth RMS loudness leveling across tracks with optional speaker bypass</string>
+    <string name="settings_usb_dac_title">Prefer USB DAC &amp; 32-bit Float PCM</string>
+    <string name="settings_usb_dac_detail">Hi-Res 32-bit float audio headroom and direct USB-C DAC routing</string>
+    <string name="settings_backdrop_title">Now Playing Backdrop &amp; Stats for Nerds</string>
+    <string name="settings_backdrop_detail">Mesh gradient, fast cached artwork blur, pure black OLED, and live audio HUD</string>
+    <string name="settings_backup_title">Export &amp; Import Revera Settings Backup</string>
+    <string name="settings_backup_detail">Save or restore preferences, EQ, Tone Pad, pinned playlists, and integrations</string>
 </resources>

@@ -539,6 +539,8 @@ private fun ScrubTimes(
     state: ImmersivePlayerState,
 ) {
     frame.value
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val showTotal = com.music.spotui.data.preferences.BitChordPlayerPrefs.showTotalDuration
     val shown = scrub.shown(state.positionMs(), state.durationMs)
     val duration = state.durationMs.coerceAtLeast(0L)
     val elapsed = (shown * duration).toLong()
@@ -549,9 +551,12 @@ private fun ScrubTimes(
             color = LocalPlayerTint.current.copy(alpha = 0.72f),
         )
         Text(
-            text = "-" + formatTime(duration - elapsed),
+            text = if (showTotal) formatTime(duration) else "-" + formatTime((duration - elapsed).coerceAtLeast(0L)),
             style = Immersive.Caption,
             color = LocalPlayerTint.current.copy(alpha = 0.72f),
+            modifier = Modifier.clickable {
+                com.music.spotui.data.preferences.BitChordPlayerPrefs.setShowTotalDuration(ctx, !showTotal)
+            },
         )
     }
 }

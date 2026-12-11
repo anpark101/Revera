@@ -645,8 +645,15 @@ fun LibraryItemSheet(entry: LibraryEntry, onDismiss: () -> Unit, onChanged: () -
                         com.music.spotui.di.CollectionQueue.queue(entry.uri, next = false); onDismiss()
                     }
                 }
-                SheetRow(Icons.Outlined.PushPin, stringResource(if (entry.pinned) R.string.library_unpin else R.string.library_pin)) {
-                    act(LibraryEdits.Pin(entry.uri, !entry.pinned)) { if (entry.pinned) api.library.unpin(entry.uri) else api.library.pin(entry.uri) }
+                val isPinned = entry.pinned || com.music.spotui.data.preferences.PinnedPlaylistsPref.isPinned(entry.spotifyId)
+                SheetRow(Icons.Outlined.PushPin, stringResource(if (isPinned) R.string.library_unpin else R.string.library_pin)) {
+                    if (isPinned != com.music.spotui.data.preferences.PinnedPlaylistsPref.isPinned(entry.spotifyId)) {
+                        // Sync local pin state before toggling
+                        if (!isPinned) com.music.spotui.data.preferences.PinnedPlaylistsPref.toggle(context, entry.spotifyId)
+                    } else {
+                        com.music.spotui.data.preferences.PinnedPlaylistsPref.toggle(context, entry.spotifyId)
+                    }
+                    act(LibraryEdits.Pin(entry.uri, !isPinned)) { if (isPinned) api.library.unpin(entry.uri) else api.library.pin(entry.uri) }
                 }
                 if (entry.isPlaylist || entry.isFolder) SheetRow(Icons.Outlined.DriveFileMove, stringResource(R.string.library_move_to_folder)) { moving = true }
                 // A saved playlist or album: all its songs into another playlist of yours.

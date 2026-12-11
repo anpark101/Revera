@@ -3420,7 +3420,9 @@ object SongPlayer {
             else -> {
                 _sleepEndsAt.value = SystemClock.elapsedRealtime() + minutes * 60_000L
                 main.postDelayed(sleepRunnable, minutes * 60_000L)
-                main.postDelayed(sleepFadeRunnable, (minutes * 60_000L - SLEEP_FADE_MS).coerceAtLeast(0L))
+                if (com.music.spotui.data.preferences.BitChordAudioPrefs.sleepTimerFadeOut) {
+                    main.postDelayed(sleepFadeRunnable, (minutes * 60_000L - SLEEP_FADE_MS).coerceAtLeast(0L))
+                }
             }
         }
     }

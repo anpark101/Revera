@@ -76,8 +76,20 @@ import com.music.spotui.ui.screens.installedRoute
 import com.music.spotui.ui.screens.shareDiagnosticReport
 import kotlinx.coroutines.launch
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.ZoomIn
+import com.music.spotui.data.preferences.BitChordAudioPrefs
+import com.music.spotui.data.preferences.BitChordPlayerPrefs
+import com.music.spotui.data.preferences.PlayerBackdropStyle
+import com.music.spotui.data.preferences.ReveraBackup
+import com.music.spotui.data.preferences.UiScalePref
+import com.music.spotui.discord.DiscordPrefs
+import com.music.spotui.scrobble.ScrobblePrefs
+
 /** Where the Immersive Settings are: the list of categories, one category, or a choice inside it. */
-internal enum class SettingsPage { Root, Playback, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library }
+internal enum class SettingsPage { Root, Playback, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library, Scrobbling, Discord, UiScale }
 
 private val StreamingChoices = listOf(
     Triple(StreamingQuality.AUTO, R.string.quality_streaming_auto, R.string.quality_streaming_auto_detail),
@@ -154,6 +166,9 @@ fun ImmersiveSettingsScreen(navController: NavController) {
             SettingsPage.App -> AppPage(navController, back)
             SettingsPage.Accounts -> AccountsPage(back)
             SettingsPage.Library -> LibraryPage(navController, back)
+            SettingsPage.Scrobbling -> ScrobblingPage(back)
+            SettingsPage.Discord -> DiscordPage(back)
+            SettingsPage.UiScale -> UiScalePage(back)
         }
     }
 }
@@ -215,6 +230,32 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
             row {
                 ImmersiveGroupRow(stringResource(R.string.settings_sources_tab), icon = Icons.Rounded.Extension, chevron = true,
                     detail = audioLine ?: stringResource(R.string.settings_sources_detail), onClick = { open(SettingsPage.Sources) })
+            }
+            row {
+                val scrobbleSummary = when {
+                    ScrobblePrefs.lastfmEnabled && ScrobblePrefs.listenBrainzEnabled -> "Last.fm + ListenBrainz"
+                    ScrobblePrefs.listenBrainzEnabled -> "ListenBrainz"
+                    ScrobblePrefs.lastfmEnabled -> "Last.fm"
+                    else -> null
+                }
+                ImmersiveGroupRow(
+                    title = "Music Scrobbling",
+                    detail = "ListenBrainz, Last.fm, Libre.fm & offline outbox",
+                    value = scrobbleSummary,
+                    icon = Icons.Rounded.CastConnected,
+                    chevron = true,
+                    onClick = { open(SettingsPage.Scrobbling) },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = "Discord Rich Presence",
+                    detail = "Live artwork, timestamps & lossless badge on Discord",
+                    value = if (DiscordPrefs.gatewayConnected) "Live" else if (DiscordPrefs.enabled) "On" else null,
+                    icon = Icons.Rounded.CastConnected,
+                    chevron = true,
+                    onClick = { open(SettingsPage.Discord) },
+                )
             }
         }
         immersiveGroup("root") {
@@ -419,10 +460,57 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
             }
             // The local player's equalizer, speed and silence skipping (never Spotify's own songs).
             row {
+                val eqVal = when {
+                    !com.music.spotui.data.preferences.EqualizerPref.enabled -> null
+                    com.music.spotui.data.preferences.EqualizerPref.dynamicMode -> "Tone Pad"
+                    else -> stringResource(com.music.spotui.ui.screens.eqPresetLabel(com.music.spotui.data.preferences.EqualizerPref.preset))
+                }
                 ImmersiveGroupRow(
                     stringResource(R.string.equalizer_title), detail = stringResource(R.string.equalizer_settings_detail),
-                    value = if (com.music.spotui.data.preferences.EqualizerPref.enabled) stringResource(com.music.spotui.ui.screens.eqPresetLabel(com.music.spotui.data.preferences.EqualizerPref.preset)) else null,
+                    value = eqVal,
                     chevron = true, onClick = { navController.navigate(Routes.Equalizer.route) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Sound Check (Loudness Normalization)",
+                    detail = "Smooth RMS loudness leveling (-14.5 LUFS target) across extension & offline tracks.",
+                    checked = BitChordAudioPrefs.loudnessNormalization,
+                    onChecked = { BitChordAudioPrefs.setLoudnessNormalization(ctx, it) },
+                )
+            }
+            if (BitChordAudioPrefs.loudnessNormalization) {
+                row {
+                    ImmersiveSwitchRow(
+                        label = "Bypass Sound Check on Phone Speaker",
+                        detail = "Preserve full loudness when listening on the built-in device speaker.",
+                        checked = BitChordAudioPrefs.speakerBypass,
+                        onChecked = { BitChordAudioPrefs.setSpeakerBypass(ctx, it) },
+                    )
+                }
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "32-bit Float Hi-Res PCM",
+                    detail = "Keep 32-bit float audio headroom through ExoPlayer AudioSink.",
+                    checked = BitChordAudioPrefs.floatPcmOutput,
+                    onChecked = { BitChordAudioPrefs.setFloatPcmOutput(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Prefer USB DAC Direct Routing",
+                    detail = "Automatically route audio to external USB-C / USB Audio DACs when plugged in.",
+                    checked = BitChordAudioPrefs.preferUsbDac,
+                    onChecked = { BitChordAudioPrefs.setPreferUsbDac(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Gentle Sleep Timer Fade-Out",
+                    detail = "Smoothly ramp volume down before pausing when the sleep timer finishes.",
+                    checked = BitChordAudioPrefs.sleepTimerFadeOut,
+                    onChecked = { BitChordAudioPrefs.setSleepTimerFadeOut(ctx, it) },
                 )
             }
         }
@@ -1009,6 +1097,16 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     chevron = true, onClick = { open(SettingsPage.Look) },
                 )
             }
+            row {
+                ImmersiveGroupRow(
+                    title = "Interface Size (Zoom)",
+                    detail = "Scale text, artwork, and controls from 80% up to 150%",
+                    value = "${UiScalePref.percent}%",
+                    icon = Icons.Rounded.ZoomIn,
+                    chevron = true,
+                    onClick = { open(SettingsPage.UiScale) },
+                )
+            }
             row { AccentRow(com.music.spotui.data.preferences.Look.IMMERSIVE) }
             // Material You is the Classic look's: this look's colours come from the playing cover.
             if (look == com.music.spotui.data.preferences.Look.CLASSIC && com.music.spotui.data.preferences.DynamicColorPref.available) row {
@@ -1018,6 +1116,110 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_system_font_title), checked = com.music.spotui.data.preferences.AppFontPref.system,
                     onChecked = { com.music.spotui.data.preferences.AppFontPref.set(ctx, it) }, detail = stringResource(R.string.settings_system_font_detail))
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "High Refresh Rate (90 / 120 Hz)",
+                    detail = "Request maximum display smoothness on high-refresh-rate screens.",
+                    checked = BitChordPlayerPrefs.highRefreshRate,
+                    onChecked = { BitChordPlayerPrefs.setHighRefreshRate(ctx, it) },
+                )
+            }
+            if (BitChordPlayerPrefs.highRefreshRate) {
+                row {
+                    val hzChoices = listOf(0 to "Max Available", 60 to "60 Hz", 90 to "90 Hz", 120 to "120 Hz")
+                    val curHz = BitChordPlayerPrefs.preferredRefreshRateHz
+                    val hzLabel = hzChoices.firstOrNull { it.first == curHz }?.second ?: "${curHz} Hz"
+                    ImmersiveGroupRow(
+                        title = "Target Refresh Rate Cap",
+                        detail = "Tap to cycle preferred refresh rate ceiling",
+                        value = hzLabel,
+                        onClick = {
+                            val idx = hzChoices.indexOfFirst { it.first == curHz }.coerceAtLeast(0)
+                            val next = hzChoices[(idx + 1) % hzChoices.size].first
+                            BitChordPlayerPrefs.setPreferredRefreshRateHz(ctx, next)
+                        },
+                    )
+                }
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Reduce Motion",
+                    detail = "Minimize spring transitions, mesh drift, and equalizer animations.",
+                    checked = BitChordPlayerPrefs.reduceMotionOverride,
+                    onChecked = { BitChordPlayerPrefs.setReduceMotionOverride(ctx, it) },
+                )
+            }
+        }
+        immersiveGroup("player_style", header = "Now Playing Backdrop & HUD") {
+            row {
+                val style = BitChordPlayerPrefs.playerBackdropStyle
+                ImmersiveGroupRow(
+                    title = "Now Playing Backdrop",
+                    detail = "Tap to cycle Mesh Gradient, fast cached Artwork Blur, or Pure Black OLED",
+                    value = style.label,
+                    onClick = {
+                        val all = PlayerBackdropStyle.entries
+                        val next = all[(all.indexOf(style) + 1) % all.size]
+                        BitChordPlayerPrefs.setPlayerBackdropStyle(ctx, next)
+                    },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Full-Bleed Edge-to-Edge Artwork",
+                    detail = "Expand album artwork edge-to-edge on the Now Playing screen.",
+                    checked = BitChordPlayerPrefs.fullBleedArtwork,
+                    onChecked = { BitChordPlayerPrefs.setFullBleedArtwork(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Hide Player Volume Slider",
+                    detail = "Hide the bottom hardware volume slider on Now Playing.",
+                    checked = BitChordPlayerPrefs.hideVolumeBar,
+                    onChecked = { BitChordPlayerPrefs.setHideVolumeBar(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Show Total Duration Instead of Remaining",
+                    detail = "Show track total length on the right side of the scrubber instead of countdown.",
+                    checked = BitChordPlayerPrefs.showTotalDuration,
+                    onChecked = { BitChordPlayerPrefs.setShowTotalDuration(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Keep Screen Awake on Player & Lyrics",
+                    detail = "Prevent screen timeout while viewing the Now Playing or Lyrics screen.",
+                    checked = BitChordPlayerPrefs.keepScreenOn,
+                    onChecked = { BitChordPlayerPrefs.setKeepScreenOn(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Tap Artwork to Play / Pause",
+                    detail = "Single-tap the album cover to toggle playback.",
+                    checked = BitChordPlayerPrefs.tapArtworkToPause,
+                    onChecked = { BitChordPlayerPrefs.setTapArtworkToPause(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Swipe Artwork to Skip Tracks",
+                    detail = "Swipe left or right across the album cover to skip tracks.",
+                    checked = BitChordPlayerPrefs.swipeArtworkToSkip,
+                    onChecked = { BitChordPlayerPrefs.setSwipeArtworkToSkip(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    label = "Stats for Nerds Pill",
+                    detail = "Show live codec, bit depth, sample rate, and DSP pipeline pill on Now Playing.",
+                    checked = BitChordPlayerPrefs.showNerdStats,
+                    onChecked = { BitChordPlayerPrefs.setShowNerdStats(ctx, it) },
+                )
             }
         }
         immersiveGroup("display") {
@@ -1253,7 +1455,49 @@ private fun AppPage(navController: NavController, back: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val check = com.music.spotui.data.api.rememberUpdateCheckState(ctx)
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                ReveraBackup.exportTo(ctx, uri).onSuccess { count ->
+                    android.widget.Toast.makeText(ctx, "Exported $count settings", android.widget.Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    android.widget.Toast.makeText(ctx, "Backup failed: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                ReveraBackup.importFrom(ctx, uri).onSuccess { summary ->
+                    android.widget.Toast.makeText(ctx, "Restored ${summary.settingsCount} settings", android.widget.Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    android.widget.Toast.makeText(ctx, "Restore failed: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
     ImmersivePage(title = stringResource(R.string.settings_section_app), onBack = back) {
+        immersiveGroup("backup", header = "Backup & Restore", footer = "Exports equalizer curves, interface zoom, lyrics tuning, and pinned playlists to JSON. Account passwords and tokens are never included.") {
+            row {
+                ImmersiveGroupRow(
+                    title = "Export Settings Backup",
+                    detail = "Save settings to a portable JSON file",
+                    onClick = { exportLauncher.launch(ReveraBackup.suggestedFileName()) },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = "Restore Settings Backup",
+                    detail = "Import a Revera or BitChord JSON backup file",
+                    onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
+                )
+            }
+        }
         immersiveGroup("updates") {
             row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_auto_update_title), checked = com.music.spotui.data.preferences.AutoUpdateCheckPref.on,

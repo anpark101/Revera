@@ -6,7 +6,16 @@
  */
 package com.music.spotui.ui.tv
 
+import android.graphics.Bitmap
+import android.util.LruCache
 import android.view.KeyEvent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalContext
+import com.bumptech.glide.Glide
+import com.music.spotui.ui.look.LocalReduceMotion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -120,7 +129,6 @@ import app.myspoti.engine.R
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.ui.look.rememberArtworkColors
 import kotlinx.coroutines.delay
 import kotlin.math.floor
 
@@ -427,7 +435,7 @@ internal fun <T> TvRow(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Animated 3-Bar Equalizer (TvMiniEqualizer.kt)
+// Animated 3-Bar Equalizer (TvMiniEqualizer.kt) — Draw-only Canvas (zero layout invalidation)
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
@@ -439,34 +447,52 @@ internal fun TvMiniEqualizer(
     barWidth: Dp = 2.dp,
     barSpacing: Dp = 2.dp,
 ) {
+    val reduceMotion = LocalReduceMotion.current
+    val totalWidth = barWidth * 3 + barSpacing * 2
+    if (!isPlaying || reduceMotion) {
+        Canvas(modifier = modifier.size(width = totalWidth, height = maxHeight)) {
+            val w = barWidth.toPx()
+            val gap = barSpacing.toPx()
+            val r = CornerRadius(w * 0.5f, w * 0.5f)
+            val paused = floatArrayOf(0.40f, 0.72f, 0.45f)
+            for (i in 0 until 3) {
+                val h = size.height * paused[i]
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset(i * (w + gap), size.height - h),
+                    size = Size(w, h),
+                    cornerRadius = r,
+                )
+            }
+        }
+        return
+    }
     val transition = rememberInfiniteTransition(label = "miniEqTransition")
-    val bar1 by transition.animateFloat(
+    val bar1 = transition.animateFloat(
         initialValue = 0.35f, targetValue = 0.95f,
         animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse), label = "bar1",
     )
-    val bar2 by transition.animateFloat(
+    val bar2 = transition.animateFloat(
         initialValue = 0.85f, targetValue = 0.25f,
         animationSpec = infiniteRepeatable(tween(350, easing = LinearEasing), RepeatMode.Reverse), label = "bar2",
     )
-    val bar3 by transition.animateFloat(
+    val bar3 = transition.animateFloat(
         initialValue = 0.40f, targetValue = 1.0f,
         animationSpec = infiniteRepeatable(tween(480, easing = LinearEasing), RepeatMode.Reverse), label = "bar3",
     )
-    val heights = if (isPlaying) listOf(bar1, bar2, bar3) else listOf(0.40f, 0.70f, 0.40f)
-    Row(
-        modifier = modifier.height(maxHeight),
-        horizontalArrangement = Arrangement.spacedBy(barSpacing),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        heights.forEach { fraction ->
-            Box(
-                modifier = Modifier
-                    .width(barWidth)
-                    .height(maxHeight * fraction)
-                    .clip(RoundedCornerShape(1.5.dp))
-                    .background(barColor),
-            )
-        }
+    Canvas(modifier = modifier.size(width = totalWidth, height = maxHeight)) {
+        val w = barWidth.toPx()
+        val gap = barSpacing.toPx()
+        val r = CornerRadius(w * 0.5f, w * 0.5f)
+        val f0 = bar1.value
+        val f1 = bar2.value
+        val f2 = bar3.value
+        val h0 = size.height * f0
+        val h1 = size.height * f1
+        val h2 = size.height * f2
+        drawRoundRect(barColor, Offset(0f, size.height - h0), Size(w, h0), r)
+        drawRoundRect(barColor, Offset(w + gap, size.height - h1), Size(w, h1), r)
+        drawRoundRect(barColor, Offset(2f * (w + gap), size.height - h2), Size(w, h2), r)
     }
 }
 
@@ -474,25 +500,92 @@ internal fun TvMiniEqualizer(
 // Artwork, Dominant Color, Cards & Lockups (TvComponents.kt & TvKit.kt)
 // ─────────────────────────────────────────────────────────────────────────────
 
+private val dominantCardCache = LruCache<String, Color>(300)
+
+private fun tintCardColor(raw: Color): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(raw.toArgb(), hsv)
+    hsv[1] = (hsv[1] * 1.3f).coerceIn(0.30f, 0.80f)
+    hsv[2] = 0.38f
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+private fun sampleDominantCardColor(bitmap: Bitmap, fallback: Color): Color {
+    val src = if (bitmap.config == Bitmap.Config.HARDWARE) {
+        bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return fallback
+    } else {
+        bitmap
+    }
+    val w = src.width
+    val h = src.height
+    if (w <= 0 || h <= 0) return fallback
+    val pixels = IntArray(w * h)
+    src.getPixels(pixels, 0, w, 0, 0, w, h)
+    if (src !== bitmap) src.recycle()
+
+    var rSum = 0.0
+    var gSum = 0.0
+    var bSum = 0.0
+    var weightSum = 0.0
+    for (px in pixels) {
+        val a = (px ushr 24) and 0xFF
+        if (a < 128) continue
+        val r = (px ushr 16) and 0xFF
+        val g = (px ushr 8) and 0xFF
+        val b = px and 0xFF
+        val maxC = maxOf(r, g, b)
+        val minC = minOf(r, g, b)
+        if (maxC < 24 || minC > 240) continue
+        val chroma = (maxC - minC) / 255.0
+        val wgt = 0.25 + chroma * 1.75
+        rSum += r * wgt
+        gSum += g * wgt
+        bSum += b * wgt
+        weightSum += wgt
+    }
+    if (weightSum <= 0.0) return fallback
+    val rAvg = (rSum / weightSum).toInt().coerceIn(0, 255)
+    val gAvg = (gSum / weightSum).toInt().coerceIn(0, 255)
+    val bAvg = (bSum / weightSum).toInt().coerceIn(0, 255)
+    return tintCardColor(Color(android.graphics.Color.rgb(rAvg, gAvg, bAvg)))
+}
+
 @Composable
 internal fun rememberDominantCardColor(
     artworkUrl: String?,
     seed: String = "",
     defaultColor: Color = Color(0xFF2C2D31),
 ): Color {
-    val palette = rememberArtworkColors(artworkUrl?.takeIf { it.isNotBlank() })
-    return remember(artworkUrl, seed, palette) {
-        val raw = when {
-            !artworkUrl.isNullOrBlank() -> palette.colors.firstOrNull() ?: defaultColor
-            seed.isNotBlank() -> tvSeedColors(seed).first
-            else -> return@remember defaultColor
-        }
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(raw.toArgb(), hsv)
-        hsv[1] = (hsv[1] * 1.3f).coerceIn(0.30f, 0.80f)
-        hsv[2] = 0.38f
-        Color(android.graphics.Color.HSVToColor(hsv))
+    val cleanUrl = artworkUrl?.takeIf { it.isNotBlank() }
+    val seedFallback = remember(seed, defaultColor) {
+        if (seed.isNotBlank()) tintCardColor(tvSeedColors(seed).first) else defaultColor
     }
+    if (cleanUrl == null) return seedFallback
+
+    val context = LocalContext.current
+    var color by remember(cleanUrl) {
+        mutableStateOf(dominantCardCache.get(cleanUrl) ?: seedFallback)
+    }
+    LaunchedEffect(cleanUrl) {
+        dominantCardCache.get(cleanUrl)?.let { cached ->
+            color = cached
+            return@LaunchedEffect
+        }
+        val appContext = context.applicationContext
+        val computed = withContext(Dispatchers.Default) {
+            val bmp = withContext(Dispatchers.IO) {
+                runCatching {
+                    Glide.with(appContext).asBitmap().load(cleanUrl).override(24, 24).submit().get()
+                }.getOrNull()
+            } ?: return@withContext null
+            runCatching { sampleDominantCardColor(bmp, seedFallback) }.getOrNull()
+        }
+        if (computed != null) {
+            dominantCardCache.put(cleanUrl, computed)
+            color = computed
+        }
+    }
+    return color
 }
 
 @OptIn(ExperimentalGlideComposeApi::class)
@@ -503,6 +596,7 @@ internal fun TvArtwork(
     shape: Shape = RoundedCornerShape(10.dp),
     glyph: ImageVector = Icons.Rounded.MusicNote,
     seed: String = "",
+    px: Int = 384,
 ) {
     val blank = url.isNullOrBlank()
     Box(
@@ -522,6 +616,7 @@ internal fun TvArtwork(
                 model = url,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                requestBuilderTransform = { it.override(px, px) },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -535,8 +630,9 @@ internal fun TvCover(
     modifier: Modifier,
     shape: RoundedCornerShape = RoundedCornerShape(10.dp),
     seed: String = "",
+    px: Int = 512,
 ) {
-    TvArtwork(url = url, modifier = modifier, shape = shape, seed = seed)
+    TvArtwork(url = url, modifier = modifier, shape = shape, seed = seed, px = px)
 }
 
 /**
@@ -855,10 +951,11 @@ internal fun TvSegmented(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val reduceTransparency = LocalTvReduceTransparency.current
     Row(
         modifier = modifier
             .clip(CircleShape)
-            .background(TvGlass.Bar)
+            .background(if (reduceTransparency) TvGlass.BarSolid else TvGlass.Bar)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1001,6 +1098,7 @@ internal fun TvSongRow(
                     url = song.coverUri,
                     shape = RoundedCornerShape(5.dp),
                     seed = song.title,
+                    px = 160,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (isCurrent) {
@@ -1443,7 +1541,7 @@ private fun TvAvatarButton(
                 modifier = Modifier.size(18.dp),
             )
         } else {
-            TvArtwork(url = imageUrl, shape = CircleShape, modifier = Modifier.fillMaxSize())
+            TvArtwork(url = imageUrl, shape = CircleShape, px = 160, modifier = Modifier.fillMaxSize())
         }
     }
 }
@@ -1460,12 +1558,17 @@ internal fun TvTopBar(
     labels: Map<TvTab, String>,
     onSelect: (TvTab) -> Unit,
     modifier: Modifier = Modifier,
+    onHoverSelect: ((TvTab) -> Unit)? = null,
     tabFocus: FocusRequester? = null,
     contentFocus: FocusRequester? = null,
     avatarUrl: String? = null,
     autoSwitchTabs: Boolean = false,
+    nowPlayingTitle: String? = null,
+    nowPlayingCoverUrl: String? = null,
+    nowPlayingIsPlaying: Boolean = false,
     onOpenAccount: (() -> Unit)? = null,
 ) {
+    val reduceTransparency = LocalTvReduceTransparency.current
     val downToContent = if (contentFocus != null) {
         Modifier.focusProperties { down = contentFocus }
     } else {
@@ -1496,21 +1599,21 @@ internal fun TvTopBar(
             modifier = Modifier
                 .align(Alignment.Center)
                 .clip(CircleShape)
-                .background(TvGlass.Bar)
+                .background(if (reduceTransparency) TvGlass.BarSolid else TvGlass.Bar)
                 .padding(4.dp)
                 .then(if (tabFocus != null) Modifier.focusRestorer { tabFocus } else Modifier)
                 .focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf(TvTab.Home, TvTab.Explore, TvTab.Library).forEach { tab ->
+            listOf(TvTab.Home, TvTab.Explore, TvTab.Library, TvTab.Extensions).forEach { tab ->
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
                 if (autoSwitchTabs) {
                     LaunchedEffect(focused) {
                         if (focused && selected != tab) {
-                            delay(140)
-                            onSelect(tab)
+                            delay(150)
+                            (onHoverSelect ?: onSelect)(tab)
                         }
                     }
                 }
@@ -1524,18 +1627,40 @@ internal fun TvTopBar(
                     ),
                 )
             }
-            TvTabPill(
-                label = labels[TvTab.Extensions] ?: "Extensions",
-                selected = selected == TvTab.Extensions,
-                onClick = { onSelect(TvTab.Extensions) },
-                modifier = downToContent.then(
-                    if (tabFocus != null && selected == TvTab.Extensions) Modifier.focusRequester(tabFocus) else Modifier,
-                ),
-            )
+
+            val npInteraction = remember { MutableInteractionSource() }
+            val npFocused by npInteraction.collectIsFocusedAsState()
+            val hasNowPlaying = !nowPlayingTitle.isNullOrBlank() || !nowPlayingCoverUrl.isNullOrBlank()
             TvTabPill(
                 label = labels[TvTab.NowPlaying] ?: "Now Playing",
                 selected = selected == TvTab.NowPlaying,
+                interactionSource = npInteraction,
                 onClick = { onSelect(TvTab.NowPlaying) },
+                leading = if (hasNowPlaying) {
+                    {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (!nowPlayingCoverUrl.isNullOrBlank()) {
+                                TvArtwork(
+                                    url = nowPlayingCoverUrl,
+                                    shape = RoundedCornerShape(4.dp),
+                                    seed = nowPlayingTitle.orEmpty(),
+                                    px = 96,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            TvMiniEqualizer(
+                                isPlaying = nowPlayingIsPlaying,
+                                barColor = if (npFocused) TvGlass.OnPlatter else TvGlass.AppleRed,
+                                maxHeight = 9.dp,
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
                 modifier = downToContent.then(
                     if (tabFocus != null && selected == TvTab.NowPlaying) Modifier.focusRequester(tabFocus) else Modifier,
                 ),

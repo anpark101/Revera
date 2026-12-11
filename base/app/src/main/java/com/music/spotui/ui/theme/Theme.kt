@@ -70,10 +70,25 @@ fun SpotuiTheme(
     // Dark only, like Spotify: a saved choice from the withdrawn light palette is ignored.
     val visualScheme: ColorScheme = spotifyColorScheme(AppAccent)
     val view = LocalView.current
+    val isTv = androidx.compose.runtime.remember(view.context) { com.music.spotui.ui.tv.Tv.isTv(view.context) }
+    val highRefresh = com.music.spotui.data.preferences.BitChordPlayerPrefs.highRefreshRate
+    val preferredHz = com.music.spotui.data.preferences.BitChordPlayerPrefs.preferredRefreshRateHz
+    val tvRefreshHz = com.music.spotui.ui.tv.TvDisplayPrefs.preferredRefreshHzState.intValue
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as Activity).window
-            window.attributes = window.attributes.apply { preferredRefreshRate = policy.displayRefreshCap }
+            val activity = view.context as? Activity ?: return@SideEffect
+            val window = activity.window
+            val wantedHz = when {
+                isTv -> tvRefreshHz.toFloat()
+                highRefresh -> if (preferredHz > 0) preferredHz.toFloat() else 120f
+                else -> 0f
+            }
+            com.music.spotui.data.preferences.RefreshRateController.applyToWindow(
+                window = window,
+                activity = activity,
+                targetHz = wantedHz,
+                energyCapHz = policy.displayRefreshCap,
+            )
             window.statusBarColor = Color.Transparent.toArgb()
             // White icons on the dark palette.
             WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
@@ -96,12 +111,15 @@ fun SpotuiTheme(
         // Bare Text() uses LocalTextStyle, which MaterialTheme does NOT derive
         // from the typography — so provide Montserrat as the global default so
         // every screen picks it up without touching each Text call.
-        // An extension's look may make the text a little smaller or larger (ui.styles.text.scale).
+        // An extension's look may make the text a little smaller or larger (ui.styles.text.scale),
+        // and BitChord's Interface Size (UiScalePref) zooms the entire mobile/tablet interface.
         val density = androidx.compose.ui.platform.LocalDensity.current
         val scale = com.music.spotui.extensions.ExtensionLook.textScale
+        val uiScale = if (isTv) 1f else com.music.spotui.data.preferences.UiScalePref.scale
         androidx.compose.runtime.CompositionLocalProvider(
             androidx.compose.ui.platform.LocalDensity provides
-                if (scale == 1f) density else androidx.compose.ui.unit.Density(density.density, density.fontScale * scale),
+                if (scale == 1f && uiScale == 1f) density
+                else androidx.compose.ui.unit.Density(density.density * uiScale, density.fontScale * scale),
         ) {
             androidx.compose.material3.ProvideTextStyle(
                 value = androidx.compose.material3.LocalTextStyle.current.copy(

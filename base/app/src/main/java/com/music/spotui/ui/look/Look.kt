@@ -34,11 +34,13 @@ val ImmersiveDisplay: FontFamily get() = if (com.music.spotui.data.preferences.A
 val LocalReduceMotion = compositionLocalOf<Boolean?> { null }
 
 /**
- * True when the phone asks for no animation ("Remove animations": the animator duration
- * scale is 0). Read once per composition; the setting rarely changes while a screen is up.
+ * True when the user enabled Reduce Motion in Revera or the system animator duration
+ * scale is 0 ("Remove animations").
  */
 @Composable
-fun rememberReduceMotion(): Boolean = LocalReduceMotion.current ?: rememberReduceMotionSetting()
+fun rememberReduceMotion(): Boolean =
+    com.music.spotui.data.preferences.BitChordPlayerPrefs.reduceMotionOverride ||
+        (LocalReduceMotion.current ?: rememberReduceMotionSetting())
 
 @Composable
 private fun rememberReduceMotionSetting(): Boolean {

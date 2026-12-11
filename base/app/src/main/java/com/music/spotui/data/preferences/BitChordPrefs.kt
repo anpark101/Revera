@@ -1,0 +1,548 @@
+/*
+ * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
+ * app/src/main/java/com/music/bitchord/data/settings/AppSettings.kt and data/stats/Backup.kt.
+ * Integrated for Revera, 2026-11.
+ */
+package com.music.spotui.data.preferences
+
+import android.app.Activity
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.view.Window
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private const val BC_PREF = "bitchord_revera_prefs"
+
+private fun bcPrefs(context: Context) = context.getSharedPreferences(BC_PREF, Context.MODE_PRIVATE)
+
+private fun safeAppPrefs() = runCatching { bcPrefs(com.music.spotui.di.Graph.app) }.getOrNull()
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Interface Zoom / UI Scale (Mobile, Tablet & Foldable; TV uses TvDisplayPrefs)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Scales [androidx.compose.ui.platform.LocalDensity] across the entire application so cards,
+ * typography, controls, bars, and sheets zoom uniformly from 80% up to 150%.
+ */
+object UiScalePref {
+    private const val KEY = "ui_scale"
+    val STEPS: List<Float> = listOf(0.80f, 0.90f, 0.95f, 1.00f, 1.05f, 1.10f, 1.15f, 1.25f, 1.35f, 1.50f)
+
+    var scale by mutableFloatStateOf(
+        safeAppPrefs()?.getFloat(KEY, 1.0f)?.coerceIn(0.80f, 1.50f) ?: 1.0f,
+    )
+        private set
+
+    val percent: Int get() = (scale * 100f).roundToInt()
+
+    fun set(context: Context, value: Float) {
+        val clamped = value.coerceIn(0.80f, 1.50f)
+        scale = clamped
+        bcPrefs(context).edit().putFloat(KEY, clamped).apply()
+    }
+
+    fun step(context: Context, delta: Int) {
+        val idx = STEPS.indexOfFirst { abs(it - scale) < 0.03f }.let { if (it < 0) 3 else it }
+        val next = STEPS[(idx + delta).coerceIn(0, STEPS.lastIndex)]
+        set(context, next)
+    }
+
+    fun reload(context: Context) {
+        scale = bcPrefs(context).getFloat(KEY, 1.0f).coerceIn(0.80f, 1.50f)
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Audio Pipeline & DSP Preferences (Sound Check, 32-bit Float, USB DAC, Sleep Fade)
+// ─────────────────────────────────────────────────────────────────────────────
+
+object BitChordAudioPrefs {
+    private const val KEY_LOUDNESS = "loudness_normalization"
+    private const val KEY_LOUDNESS_SPEAKER_OFF = "loudness_off_on_speaker"
+    private const val KEY_FLOAT_32 = "output_pcm_float32"
+    private const val KEY_PREFER_USB_DAC = "prefer_usb_dac"
+    private const val KEY_SLEEP_FADE = "sleep_timer_fade_out"
+
+    /** BitChord's Sound Check: levels tracks toward a consistent perceived loudness with peak limiting. */
+    var loudnessNormalization by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_LOUDNESS, true) ?: true,
+    )
+        private set
+
+    /** Skips loudness normalization when playing through the phone's built-in speaker. */
+    var loudnessOffOnSpeaker by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_LOUDNESS_SPEAKER_OFF, true) ?: true,
+    )
+        private set
+
+    /** Requests 32-bit IEEE-754 floating-point PCM at the Media3 AudioTrack boundary instead of 16-bit PCM. */
+    var outputFloat32 by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_FLOAT_32, false) ?: false,
+    )
+        private set
+
+    /** Automatically routes local playback to an attached USB DAC / USB headset when connected. */
+    var preferUsbDac by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_PREFER_USB_DAC, false) ?: false,
+    )
+        private set
+
+    /** Smoothly ramps volume down before pausing when the Sleep Timer finishes. */
+    var sleepTimerFadeOut by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_SLEEP_FADE, true) ?: true,
+    )
+        private set
+
+    fun setLoudnessNormalization(context: Context, on: Boolean) {
+        loudnessNormalization = on
+        bcPrefs(context).edit().putBoolean(KEY_LOUDNESS, on).apply()
+        runCatching { com.music.spotui.di.LocalPlayer.applyOffload() }
+    }
+
+    fun setLoudnessOffOnSpeaker(context: Context, on: Boolean) {
+        loudnessOffOnSpeaker = on
+        bcPrefs(context).edit().putBoolean(KEY_LOUDNESS_SPEAKER_OFF, on).apply()
+        runCatching { com.music.spotui.di.LocalPlayer.applyOffload() }
+    }
+
+    fun setOutputFloat32(context: Context, on: Boolean) {
+        if (outputFloat32 == on) return
+        outputFloat32 = on
+        bcPrefs(context).edit().putBoolean(KEY_FLOAT_32, on).apply()
+        runCatching { com.music.spotui.di.LocalPlayer.rebuildForOutputMode() }
+    }
+
+    fun setPreferUsbDac(context: Context, on: Boolean) {
+        preferUsbDac = on
+        bcPrefs(context).edit().putBoolean(KEY_PREFER_USB_DAC, on).apply()
+        runCatching { com.music.spotui.di.UsbDacRouter.refresh() }
+    }
+
+    fun setSleepTimerFadeOut(context: Context, on: Boolean) {
+        sleepTimerFadeOut = on
+        bcPrefs(context).edit().putBoolean(KEY_SLEEP_FADE, on).apply()
+    }
+
+    fun reload(context: Context) {
+        val p = bcPrefs(context)
+        loudnessNormalization = p.getBoolean(KEY_LOUDNESS, true)
+        loudnessOffOnSpeaker = p.getBoolean(KEY_LOUDNESS_SPEAKER_OFF, true)
+        outputFloat32 = p.getBoolean(KEY_FLOAT_32, false)
+        preferUsbDac = p.getBoolean(KEY_PREFER_USB_DAC, false)
+        sleepTimerFadeOut = p.getBoolean(KEY_SLEEP_FADE, true)
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Now Playing, Display & Performance Preferences
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum class PlayerBackdropStyle(val id: String, val label: String) {
+    MESH("mesh", "Mesh Gradient"),
+    BLURRED_COVER("blurred_cover", "Artwork Blur"),
+    AMOLED_BLACK("amoled", "Pure Black (OLED)");
+
+    companion object {
+        fun fromId(id: String?): PlayerBackdropStyle = entries.firstOrNull { it.id == id } ?: MESH
+    }
+}
+
+object BitChordPlayerPrefs {
+    private const val KEY_NERD_STATS = "show_nerd_stats"
+    private const val KEY_BACKDROP_STYLE = "player_backdrop_style"
+    private const val KEY_SHOW_TOTAL_DURATION = "show_total_duration"
+    private const val KEY_HIDE_VOLUME_BAR = "hide_volume_bar"
+    private const val KEY_FULL_BLEED_ARTWORK = "full_bleed_artwork"
+    private const val KEY_REDUCE_MOTION = "reduce_motion_override"
+    private const val KEY_HIGH_REFRESH = "high_performance_refresh"
+    private const val KEY_REFRESH_HZ = "preferred_refresh_hz"
+
+    var showNerdStats by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_NERD_STATS, false) ?: false,
+    )
+        private set
+
+    var playerBackdropStyle by mutableStateOf(
+        PlayerBackdropStyle.fromId(safeAppPrefs()?.getString(KEY_BACKDROP_STYLE, null)),
+    )
+        private set
+
+    var showTotalDuration by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_SHOW_TOTAL_DURATION, false) ?: false,
+    )
+        private set
+
+    var hideVolumeBar by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_HIDE_VOLUME_BAR, false) ?: false,
+    )
+        private set
+
+    var fullBleedArtwork by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_FULL_BLEED_ARTWORK, false) ?: false,
+    )
+        private set
+
+    var reduceMotionOverride by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_REDUCE_MOTION, false) ?: false,
+    )
+        private set
+
+    var highRefreshRate by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_HIGH_REFRESH, false) ?: false,
+    )
+        private set
+
+    /** 0 = highest supported mode; otherwise explicit Hz (50, 60, 90, 120). */
+    var preferredRefreshRateHz by mutableIntStateOf(
+        safeAppPrefs()?.getInt(KEY_REFRESH_HZ, 0) ?: 0,
+    )
+        private set
+
+    fun setShowNerdStats(context: Context, on: Boolean) {
+        showNerdStats = on
+        bcPrefs(context).edit().putBoolean(KEY_NERD_STATS, on).apply()
+    }
+
+    fun setPlayerBackdropStyle(context: Context, style: PlayerBackdropStyle) {
+        playerBackdropStyle = style
+        bcPrefs(context).edit().putString(KEY_BACKDROP_STYLE, style.id).apply()
+    }
+
+    fun setShowTotalDuration(context: Context, on: Boolean) {
+        showTotalDuration = on
+        bcPrefs(context).edit().putBoolean(KEY_SHOW_TOTAL_DURATION, on).apply()
+    }
+
+    fun setHideVolumeBar(context: Context, on: Boolean) {
+        hideVolumeBar = on
+        bcPrefs(context).edit().putBoolean(KEY_HIDE_VOLUME_BAR, on).apply()
+    }
+
+    fun setFullBleedArtwork(context: Context, on: Boolean) {
+        fullBleedArtwork = on
+        bcPrefs(context).edit().putBoolean(KEY_FULL_BLEED_ARTWORK, on).apply()
+    }
+
+    fun setReduceMotionOverride(context: Context, on: Boolean) {
+        reduceMotionOverride = on
+        bcPrefs(context).edit().putBoolean(KEY_REDUCE_MOTION, on).apply()
+    }
+
+    fun setHighRefreshRate(context: Context, on: Boolean) {
+        highRefreshRate = on
+        bcPrefs(context).edit().putBoolean(KEY_HIGH_REFRESH, on).apply()
+    }
+
+    fun setPreferredRefreshRateHz(context: Context, hz: Int) {
+        preferredRefreshRateHz = hz.coerceAtLeast(0)
+        bcPrefs(context).edit().putInt(KEY_REFRESH_HZ, preferredRefreshRateHz).apply()
+    }
+
+    fun reload(context: Context) {
+        val p = bcPrefs(context)
+        showNerdStats = p.getBoolean(KEY_NERD_STATS, false)
+        playerBackdropStyle = PlayerBackdropStyle.fromId(p.getString(KEY_BACKDROP_STYLE, null))
+        showTotalDuration = p.getBoolean(KEY_SHOW_TOTAL_DURATION, false)
+        hideVolumeBar = p.getBoolean(KEY_HIDE_VOLUME_BAR, false)
+        fullBleedArtwork = p.getBoolean(KEY_FULL_BLEED_ARTWORK, false)
+        reduceMotionOverride = p.getBoolean(KEY_REDUCE_MOTION, false)
+        highRefreshRate = p.getBoolean(KEY_HIGH_REFRESH, false)
+        preferredRefreshRateHz = p.getInt(KEY_REFRESH_HZ, 0)
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Display Refresh Rate Controller (Mobile High Refresh + Android TV Match Hz)
+// ─────────────────────────────────────────────────────────────────────────────
+
+object RefreshRateController {
+    fun supportedRatesHz(activity: Activity): List<Int> {
+        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { activity.display }.getOrNull()
+        } else {
+            @Suppress("DEPRECATION")
+            activity.windowManager.defaultDisplay
+        } ?: return listOf(60)
+        val rates = display.supportedModes
+            .map { it.refreshRate.roundToInt() }
+            .filter { it >= 24 }
+            .distinct()
+            .sorted()
+        return rates.ifEmpty { listOf(60) }
+    }
+
+    fun applyToWindow(window: Window, activity: Activity, targetHz: Float, energyCapHz: Float) {
+        val params = window.attributes
+        val effectiveHz = when {
+            energyCapHz > 0f && targetHz > 0f -> minOf(targetHz, energyCapHz)
+            energyCapHz > 0f -> energyCapHz
+            else -> targetHz
+        }
+        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { activity.display }.getOrNull()
+        } else {
+            @Suppress("DEPRECATION")
+            activity.windowManager.defaultDisplay
+        }
+        var chosenModeId = 0
+        if (effectiveHz > 0f && display != null) {
+            val active = display.mode
+            val sameResModes = display.supportedModes.filter {
+                it.physicalWidth == active.physicalWidth && it.physicalHeight == active.physicalHeight
+            }
+            val match = sameResModes.minByOrNull { abs(it.refreshRate - effectiveHz) }
+            if (match != null && abs(match.refreshRate - effectiveHz) <= 2.5f) {
+                chosenModeId = match.modeId
+            }
+        }
+        if (params.preferredRefreshRate != effectiveHz || params.preferredDisplayModeId != chosenModeId) {
+            params.preferredRefreshRate = effectiveHz
+            params.preferredDisplayModeId = chosenModeId
+            window.attributes = params
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Pinned Playlists & Per-Collection Song Sort (BitChord Library & Detail Pages)
+// ─────────────────────────────────────────────────────────────────────────────
+
+object PinnedPlaylistsPref {
+    private const val KEY = "pinned_playlists"
+    const val MAX_PINNED = 5
+
+    var ids by mutableStateOf(readInitial())
+        private set
+
+    private fun readInitial(): List<String> {
+        val raw = safeAppPrefs()?.getString(KEY, null) ?: return emptyList()
+        return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_PINNED)
+    }
+
+    fun isPinned(id: String): Boolean = id.isNotBlank() && id in ids
+
+    fun <T> sortPinnedFirst(items: List<T>, pinnedIds: List<String> = ids, keyOf: (T) -> String): List<T> {
+        if (pinnedIds.isEmpty() || items.isEmpty()) return items
+        val order = pinnedIds.withIndex().associate { (i, id) -> id to i }
+        val (pinned, rest) = items.partition { keyOf(it) in order }
+        if (pinned.isEmpty()) return items
+        return pinned.sortedBy { order[keyOf(it)] ?: Int.MAX_VALUE } + rest
+    }
+
+    fun toggle(context: Context, id: String): Boolean {
+        if (id.isBlank()) return false
+        val next = ids.toMutableList()
+        val nowPinned = if (id in next) {
+            next.remove(id)
+            false
+        } else {
+            if (next.size >= MAX_PINNED) next.removeAt(0)
+            next.add(id)
+            true
+        }
+        ids = next
+        bcPrefs(context).edit().putString(KEY, next.joinToString("\n")).apply()
+        return nowPinned
+    }
+
+    fun reload(context: Context) {
+        val raw = bcPrefs(context).getString(KEY, null).orEmpty()
+        ids = raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_PINNED)
+    }
+}
+
+enum class SongSortOption(val id: String, val label: String) {
+    DEFAULT("default", "Default Order"),
+    TITLE_ASC("title_asc", "Title (A–Z)"),
+    TITLE_DESC("title_desc", "Title (Z–A)"),
+    ARTIST_ASC("artist_asc", "Artist (A–Z)"),
+    DURATION_DESC("duration_desc", "Longest First"),
+    ADDED_NEWEST("added_newest", "Recently Added");
+
+    companion object {
+        fun fromId(id: String?): SongSortOption = entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
+object DetailSongSortPref {
+    private const val KEY = "detail_song_sorts"
+    var map by mutableStateOf(readInitial())
+        private set
+
+    private fun readInitial(): Map<String, SongSortOption> {
+        val raw = safeAppPrefs()?.getString(KEY, null) ?: return emptyMap()
+        return parse(raw)
+    }
+
+    private fun parse(raw: String): Map<String, SongSortOption> = runCatching {
+        val obj = JSONObject(raw)
+        buildMap {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                put(k, SongSortOption.fromId(obj.optString(k)))
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    fun forCollection(collectionId: String): SongSortOption =
+        map[collectionId] ?: SongSortOption.DEFAULT
+
+    fun set(context: Context, collectionId: String, sort: SongSortOption) {
+        if (collectionId.isBlank()) return
+        val updated = map.toMutableMap()
+        if (sort == SongSortOption.DEFAULT) updated.remove(collectionId) else updated[collectionId] = sort
+        map = updated
+        val json = JSONObject().apply { updated.forEach { (k, v) -> put(k, v.id) } }
+        bcPrefs(context).edit().putString(KEY, json.toString()).apply()
+    }
+
+    fun sortSongs(songs: List<com.music.spotui.data.entity.SongsModel>, option: SongSortOption): List<com.music.spotui.data.entity.SongsModel> =
+        when (option) {
+            SongSortOption.DEFAULT -> songs
+            SongSortOption.TITLE_ASC -> songs.sortedBy { it.title.lowercase() }
+            SongSortOption.TITLE_DESC -> songs.sortedByDescending { it.title.lowercase() }
+            SongSortOption.ARTIST_ASC -> songs.sortedBy { it.singer.lowercase() }
+            SongSortOption.DURATION_DESC -> songs.sortedByDescending { it.durationMs }
+            SongSortOption.ADDED_NEWEST -> songs.asReversed()
+        }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Portable Settings Backup & Restore (Typed JSON, Secret-Safe)
+// ─────────────────────────────────────────────────────────────────────────────
+
+object ReveraBackup {
+    private const val APP_TAG = "revera"
+    private const val SCHEMA_VERSION = 1
+
+    private val BACKED_UP_FILES = listOf(
+        "settings_prefs",
+        "equalizer_prefs",
+        "lyrics_appearance_prefs",
+        "tv_display_prefs",
+        BC_PREF,
+        "scrobble_prefs",
+        "discord_rpc_prefs",
+    )
+
+    private val SECRET_KEYS = setOf(
+        "lastfm_session_key",
+        "lastfm_secret",
+        "lastfm_password",
+        "listenbrainz_token",
+        "discord_token",
+    )
+
+    data class Summary(val settingsCount: Int, val exportedAt: String)
+
+    fun suggestedFileName(): String {
+        val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        return "revera-backup-$stamp.json"
+    }
+
+    suspend fun exportTo(context: Context, target: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = JSONObject()
+            root.put("app", APP_TAG)
+            root.put("version", SCHEMA_VERSION)
+            root.put("exportedAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date()))
+            val filesObj = JSONObject()
+            var count = 0
+            for (fileName in BACKED_UP_FILES) {
+                val prefs = context.getSharedPreferences(fileName, Context.MODE_PRIVATE)
+                val entries = JSONObject()
+                for ((key, value) in prefs.all) {
+                    if (key in SECRET_KEYS || value == null) continue
+                    val typed = encodeTyped(value) ?: continue
+                    entries.put(key, typed)
+                    count++
+                }
+                filesObj.put(fileName, entries)
+            }
+            root.put("preferences", filesObj)
+            val bytes = root.toString(2).toByteArray(Charsets.UTF_8)
+            context.contentResolver.openOutputStream(target, "wt")?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: error("Could not open backup destination")
+            count
+        }
+    }
+
+    suspend fun importFrom(context: Context, source: Uri): Result<Summary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val text = context.contentResolver.openInputStream(source)?.use {
+                it.readBytes().toString(Charsets.UTF_8)
+            } ?: error("Could not read backup file")
+            val root = JSONObject(text)
+            val app = root.optString("app")
+            require(app == APP_TAG || app == "bitchord") { "Not a valid Revera backup file" }
+            require(root.optInt("version", 1) <= SCHEMA_VERSION) { "Backup came from a newer version" }
+            val filesObj = root.optJSONObject("preferences") ?: JSONObject()
+            var applied = 0
+            for (fileName in BACKED_UP_FILES) {
+                val entries = filesObj.optJSONObject(fileName) ?: continue
+                val editor = context.getSharedPreferences(fileName, Context.MODE_PRIVATE).edit()
+                val keys = entries.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (key in SECRET_KEYS) continue
+                    val entry = entries.optJSONObject(key) ?: continue
+                    if (applyTyped(editor, key, entry)) applied++
+                }
+                editor.apply()
+            }
+            withContext(Dispatchers.Main) {
+                UiScalePref.reload(context)
+                BitChordAudioPrefs.reload(context)
+                BitChordPlayerPrefs.reload(context)
+                PinnedPlaylistsPref.reload(context)
+            }
+            Summary(settingsCount = applied, exportedAt = root.optString("exportedAt"))
+        }
+    }
+
+    private fun encodeTyped(value: Any): JSONObject? = when (value) {
+        is Boolean -> JSONObject().put("t", "b").put("v", value)
+        is Int -> JSONObject().put("t", "i").put("v", value)
+        is Long -> JSONObject().put("t", "l").put("v", value)
+        is Float -> JSONObject().put("t", "f").put("v", value.toDouble())
+        is String -> JSONObject().put("t", "s").put("v", value)
+        is Set<*> -> JSONObject().put("t", "ss").put("v", JSONArray(value.filterIsInstance<String>()))
+        else -> null
+    }
+
+    private fun applyTyped(editor: android.content.SharedPreferences.Editor, key: String, obj: JSONObject): Boolean =
+        when (obj.optString("t")) {
+            "b" -> { editor.putBoolean(key, obj.optBoolean("v")); true }
+            "i" -> { editor.putInt(key, obj.optInt("v")); true }
+            "l" -> { editor.putLong(key, obj.optLong("v")); true }
+            "f" -> { editor.putFloat(key, obj.optDouble("v").toFloat()); true }
+            "s" -> { editor.putString(key, obj.optString("v")); true }
+            "ss" -> {
+                val arr = obj.optJSONArray("v") ?: JSONArray()
+                val set = buildSet {
+                    for (i in 0 until arr.length()) add(arr.optString(i))
+                }
+                editor.putStringSet(key, set)
+                true
+            }
+            else -> false
+        }
+}

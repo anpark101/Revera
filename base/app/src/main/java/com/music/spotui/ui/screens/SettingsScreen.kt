@@ -77,6 +77,31 @@ fun SettingsScreen(navController: NavController) {
     // A page inside Settings (Transitions and AutoMix's options): its own screen, back returns to the tab.
     var sub by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     androidx.activity.compose.BackHandler(enabled = sub != null) { sub = null }
+    val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            val ok = com.music.spotui.data.preferences.ReveraBackup.exportTo(ctx, uri)
+            android.widget.Toast.makeText(ctx, if (ok) "Backup exported" else "Backup export failed", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val count = com.music.spotui.data.preferences.ReveraBackup.importFrom(ctx, uri)
+            android.widget.Toast.makeText(
+                ctx,
+                if (count >= 0) "Restored $count setting entries" else "Invalid backup file",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+    when (sub) {
+        "scrobbling" -> { com.music.spotui.ui.immersive.pages.ScrobblingPage(back = { sub = null }); return }
+        "discord" -> { com.music.spotui.ui.immersive.pages.DiscordPage(back = { sub = null }); return }
+        "uiscale" -> { com.music.spotui.ui.immersive.pages.UiScalePage(back = { sub = null }); return }
+    }
     // One tab per group (see below); kept up here so a search hit can open one.
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
     // Settings' search: null while closed.
@@ -118,7 +143,8 @@ fun SettingsScreen(navController: NavController) {
                         Column(
                             Modifier.fillMaxWidth().clickable {
                                 query = null
-                                if (h.place == SUB_TRANSITIONS) sub = SUB_TRANSITIONS else tab = h.place.toInt()
+                                val asTab = h.place.toIntOrNull()
+                                if (asTab != null) tab = asTab else sub = h.place
                             }.padding(horizontal = 20.dp, vertical = 10.dp),
                         ) {
                             Text(stringResource(h.title), color = AppText, fontSize = 16.sp)
@@ -197,6 +223,38 @@ fun SettingsScreen(navController: NavController) {
                 Text(stringResource(R.string.equalizer_title), color = AppText, fontSize = 16.sp)
                 Text(stringResource(R.string.equalizer_settings_detail), color = AppMuted, fontSize = 12.sp)
             }
+            OptionRow(
+                label = "Sound Check (Loudness Normalization)",
+                detail = "Smooth RMS loudness leveling (-14.5 LUFS target) across extension & offline tracks",
+                checked = com.music.spotui.data.preferences.BitChordAudioPrefs.loudnessNormalization,
+                onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setLoudnessNormalization(ctx, it) },
+            )
+            if (com.music.spotui.data.preferences.BitChordAudioPrefs.loudnessNormalization) {
+                OptionRow(
+                    label = "Bypass Sound Check on Phone Speaker",
+                    detail = "Preserve full loudness when listening on the built-in device speaker",
+                    checked = com.music.spotui.data.preferences.BitChordAudioPrefs.speakerBypass,
+                    onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setSpeakerBypass(ctx, it) },
+                )
+            }
+            OptionRow(
+                label = "32-bit Float Hi-Res PCM",
+                detail = "Keep 32-bit float audio headroom through ExoPlayer AudioSink",
+                checked = com.music.spotui.data.preferences.BitChordAudioPrefs.floatPcmOutput,
+                onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setFloatPcmOutput(ctx, it) },
+            )
+            OptionRow(
+                label = "Prefer USB DAC Direct Routing",
+                detail = "Automatically route audio to external USB-C / USB Audio DACs when connected",
+                checked = com.music.spotui.data.preferences.BitChordAudioPrefs.preferUsbDac,
+                onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setPreferUsbDac(ctx, it) },
+            )
+            OptionRow(
+                label = "Gentle Sleep Timer Fade-Out",
+                detail = "Smoothly ramp volume down before pausing when the sleep timer finishes",
+                checked = com.music.spotui.data.preferences.BitChordAudioPrefs.sleepTimerFadeOut,
+                onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setSleepTimerFadeOut(ctx, it) },
+            )
             // What keeps the music going and what the headset buttons do.
             Section(R.string.settings_section_controls)
             // The native engine plays the account's songs instead of the hidden page (on by default).
@@ -499,6 +557,25 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { com.music.spotui.data.preferences.AppFontPref.set(ctx, it) },
             )
             LookRow()
+            Column(
+                Modifier.fillMaxWidth().clickable { sub = "uiscale" }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Interface Size (Zoom): ${com.music.spotui.data.preferences.UiScalePref.percent}%", color = AppText, fontSize = 16.sp)
+                Text("Scale text, artwork, and controls from 80% up to 150%", color = AppMuted, fontSize = 12.sp)
+            }
+            OptionRow(
+                label = "High Refresh Rate (90 / 120 Hz)",
+                detail = "Request maximum display smoothness on high-refresh-rate screens",
+                checked = com.music.spotui.data.preferences.BitChordPlayerPrefs.highRefreshRate,
+                onChecked = { com.music.spotui.data.preferences.BitChordPlayerPrefs.setHighRefreshRate(ctx, it) },
+            )
+            OptionRow(
+                label = "Reduce Motion",
+                detail = "Minimize spring transitions, mesh drift, and equalizer animations",
+                checked = com.music.spotui.data.preferences.BitChordPlayerPrefs.reduceMotionOverride,
+                onChecked = { com.music.spotui.data.preferences.BitChordPlayerPrefs.setReduceMotionOverride(ctx, it) },
+            )
             OrientationRow()
             LanguageRow()
             }
@@ -561,8 +638,38 @@ fun SettingsScreen(navController: NavController) {
                 Text(stringResource(R.string.diagnostic_export_title), color = AppText, fontSize = 16.sp)
                 Text(stringResource(R.string.diagnostic_export_detail), color = AppMuted, fontSize = 12.sp)
             }
+            Divider()
+            Column(
+                Modifier.fillMaxWidth().clickable { exportLauncher.launch(com.music.spotui.data.preferences.ReveraBackup.suggestedFilename()) }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Export Revera Settings Backup", color = AppText, fontSize = 16.sp)
+                Text("Save preferences, EQ, Tone Pad, pinned playlists, and integrations to JSON", color = AppMuted, fontSize = 12.sp)
+            }
+            Column(
+                Modifier.fillMaxWidth().clickable { importLauncher.launch(arrayOf("application/json", "*/*")) }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Import Revera Settings Backup", color = AppText, fontSize = 16.sp)
+                Text("Restore preferences and integrations from a backup JSON file", color = AppMuted, fontSize = 12.sp)
+            }
             }
             if (tab == 6) {
+            Column(
+                Modifier.fillMaxWidth().clickable { sub = "scrobbling" }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Music Scrobbling", color = AppText, fontSize = 16.sp)
+                Text("Last.fm, Libre.fm, and ListenBrainz scrobbling with offline outbox", color = AppMuted, fontSize = 12.sp)
+            }
+            Column(
+                Modifier.fillMaxWidth().clickable { sub = "discord" }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Discord Rich Presence", color = AppText, fontSize = 16.sp)
+                Text("Broadcast live listening status, artwork, and progress on Discord", color = AppMuted, fontSize = 12.sp)
+            }
+            Divider()
             // The account provider: where the library is read from and extension plays are counted (one at a time),
             // with the counting itself right under it.
             AccountProviderRows()

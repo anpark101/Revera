@@ -6,6 +6,9 @@
 package com.music.spotui.ui.tv
 
 import android.os.SystemClock
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -27,28 +30,40 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MotionPhotosOff
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.SpatialAudioOff
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.music.spotui.ui.screens.eqPresetLabel
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -63,49 +78,109 @@ import app.myspoti.engine.R
 import app.myspoti.power.EnergySettings
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.preferences.AutoplayPref
+import com.music.spotui.data.preferences.BitChordAudioPrefs
 import com.music.spotui.data.preferences.ConnectMirrorPref
 import com.music.spotui.data.preferences.CrossfadePref
+import com.music.spotui.data.preferences.EqualizerPref
 import com.music.spotui.data.preferences.LyricsBlurPref
 import com.music.spotui.data.preferences.LyricsRomanizationPref
+import com.music.spotui.data.preferences.ReveraBackup
 import com.music.spotui.data.preferences.TvLyricsOptimizedPref
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SessionActions
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.discord.DiscordPrefs
+import com.music.spotui.scrobble.ScrobblePrefs
 import com.music.spotui.ui.components.LYRICS_SIZE_PRESETS
 import com.music.spotui.ui.components.LyricsAppearancePrefs
 import com.music.spotui.ui.components.formatLyricsOffsetMs
 import com.music.spotui.ui.components.rememberLyricsAppearance
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 private val CrossfadeSteps = listOf(0, 3, 6, 9, 12)
 
 /**
  * BitChord's tvOS two-pane Settings screen: app mark & contextual description on the left,
- * grouped tvOS platter rows on the right, plus Revera's full lyrics & playback controls.
+ * grouped tvOS platter rows on the right, plus Revera's full audio engine, interface zoom,
+ * lyrics, scrobbling, Discord RPC, PIN lock, and backup/restore controls.
  */
 @Composable
-internal fun TvSettings(onBlackout: () -> Unit) {
+internal fun TvSettings(
+    onBlackout: () -> Unit,
+    contentFocus: FocusRequester = remember { FocusRequester() },
+) {
     val context = LocalContext.current
     TvChromePinned()
 
-    val firstFocus = remember { FocusRequester() }
+    val zoomFocus = contentFocus
+    val eqFocus = remember { FocusRequester() }
     val syncFocus = remember { FocusRequester() }
+    val scrobbleFocus = remember { FocusRequester() }
+    val discordFocus = remember { FocusRequester() }
+    val pinFocus = remember { FocusRequester() }
+
+    val scope = rememberCoroutineScope()
     val energy by EnergySettings.state.collectAsState()
     val sleepEndsAt by SongPlayer.sleepEndsAt
     val lyricsAppearance = rememberLyricsAppearance()
     val display = rememberTvDisplayState()
+    val loudness = BitChordAudioPrefs.loudnessNormalization
+    val spatial = EqualizerPref.spatial
+    val sleepFade = BitChordAudioPrefs.sleepTimerFadeOut
+    val lbEnabled = ScrobblePrefs.listenBrainzEnabled
+    val lfmEnabled = ScrobblePrefs.lastfmEnabled
+    val pendingScrobbles = ScrobblePrefs.pendingOutboxCount
+    val discordEnabled = DiscordPrefs.enabled
+    val discordConnected = DiscordPrefs.gatewayConnected
 
+    var showZoomDialog by remember { mutableStateOf(false) }
+    var showEqDialog by remember { mutableStateOf(false) }
     var tuneLyrics by remember { mutableStateOf(false) }
+    var showScrobbleDialog by remember { mutableStateOf(false) }
+    var showDiscordDialog by remember { mutableStateOf(false) }
+    var showPinDialog by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
     var blurb by remember {
-        mutableStateOf("Configure playback, 10-foot synced lyrics, appearance, and account preferences.")
+        mutableStateOf("Configure interface zoom, 10-band equalizer, spatial audio, 10-foot synced lyrics, scrobbling, and display preferences.")
     }
 
-    LaunchedEffect(Unit) { runCatching { delay(80); firstFocus.requestFocus() } }
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                ReveraBackup.exportTo(context, uri).onSuccess { count ->
+                    Toast.makeText(context, "Exported $count settings", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, "Backup failed: ${it.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                ReveraBackup.importFrom(context, uri).onSuccess { summary ->
+                    Toast.makeText(context, "Restored ${summary.settingsCount} settings", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, "Restore failed: ${it.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     val accountName = ProfileCache.name?.takeIf { it.isNotBlank() } ?: "Signed in"
-    val modalOpen = tuneLyrics || confirmSignOut
+    val modalOpen = showZoomDialog || showEqDialog || tuneLyrics || showScrobbleDialog ||
+        showDiscordDialog || showPinDialog || confirmSignOut
+
+    val eqSummaryValue = when {
+        !EqualizerPref.enabled -> "Off"
+        EqualizerPref.dynamicMode -> "Tone Pad"
+        else -> stringResource(eqPresetLabel(EqualizerPref.preset))
+    }
 
     Box(Modifier.fillMaxSize()) {
         Row(
@@ -121,13 +196,13 @@ internal fun TvSettings(onBlackout: () -> Unit) {
         ) {
             Column(
                 modifier = Modifier
-                    .weight(0.40f)
+                    .weight(0.38f)
                     .fillMaxHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                TvAppMark(size = 118.dp)
-                Spacer(modifier = Modifier.height(22.dp))
+                TvAppMark(size = 112.dp)
+                Spacer(modifier = Modifier.height(20.dp))
                 AnimatedContent(
                     targetState = blurb,
                     transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
@@ -148,10 +223,128 @@ internal fun TvSettings(onBlackout: () -> Unit) {
                     contentPadding = PaddingValues(top = 6.dp, bottom = 44.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
-                        .weight(0.60f)
+                        .weight(0.62f)
                         .fillMaxHeight(),
                 ) {
-                    item(key = "h_playback") { TvListHeader("Playback") }
+                    item(key = "h_display") { TvListHeader("Display & Interface Zoom") }
+                    item(key = "ui_scale") {
+                        TvListRow(
+                            title = "Interface Size (Zoom)",
+                            value = "${(display.uiScale * 100).roundToInt()}%",
+                            leadingIcon = Icons.Rounded.ZoomIn,
+                            onFocused = { blurb = "Zoom the entire TV interface between 80% and 150% with clean proportional typography and artwork scaling." },
+                            onClick = { showZoomDialog = true },
+                            modifier = Modifier.focusRequester(zoomFocus),
+                        )
+                    }
+                    item(key = "appearance") {
+                        TvListRow(
+                            title = "Appearance",
+                            value = display.appearance.label,
+                            leadingIcon = Icons.Rounded.Palette,
+                            onFocused = { blurb = "Choose Dynamic Artwork glow, deep Midnight blue, or Pure Black for OLED TVs." },
+                            onClick = {
+                                val all = TvAppearanceOption.entries
+                                val next = all[(all.indexOf(display.appearance) + 1) % all.size]
+                                TvDisplayPrefs.setAppearance(context, next)
+                            },
+                        )
+                    }
+                    item(key = "player_bg") {
+                        TvListRow(
+                            title = "Now Playing Background",
+                            value = display.playerBackdrop.label,
+                            leadingIcon = Icons.Rounded.Contrast,
+                            onFocused = { blurb = "Render cached pre-blurred album sleeve colours on Now Playing, or keep a pure black OLED stage." },
+                            onClick = {
+                                val all = TvPlayerBackdropStyle.entries
+                                val next = all[(all.indexOf(display.playerBackdrop) + 1) % all.size]
+                                TvDisplayPrefs.setPlayerBackdrop(context, next)
+                            },
+                        )
+                    }
+                    item(key = "refresh_hz") {
+                        val hzLabel = if (display.preferredRefreshHz == 0) "Automatic" else "${display.preferredRefreshHz} Hz"
+                        TvListRow(
+                            title = "Display Refresh Rate",
+                            value = hzLabel,
+                            leadingIcon = Icons.Rounded.Speed,
+                            onFocused = { blurb = "Request 50 Hz, 60 Hz, or 120 Hz display output when supported by your TV." },
+                            onClick = {
+                                val steps = TvDisplayPrefs.REFRESH_STEPS
+                                val idx = steps.indexOf(display.preferredRefreshHz).let { if (it < 0) 0 else it }
+                                val next = steps[(idx + 1) % steps.size]
+                                TvDisplayPrefs.setPreferredRefreshHz(context, next)
+                            },
+                        )
+                    }
+                    item(key = "reduce_motion") {
+                        TvListRow(
+                            title = "Reduce Motion",
+                            value = if (display.reduceMotion) "On" else "Off",
+                            leadingIcon = Icons.Rounded.MotionPhotosOff,
+                            onFocused = { blurb = "Pause animated equalizers and replace screen transitions with gentle instant fades." },
+                            onClick = { TvDisplayPrefs.setReduceMotion(context, !display.reduceMotion) },
+                        )
+                    }
+                    item(key = "reduce_transparency") {
+                        TvListRow(
+                            title = "Reduce Transparency",
+                            value = if (display.reduceTransparency) "On" else "Off",
+                            leadingIcon = Icons.Rounded.Contrast,
+                            onFocused = { blurb = "Use solid dark surfaces on the top navigation bar and segmented controls for maximum legibility." },
+                            onClick = { TvDisplayPrefs.setReduceTransparency(context, !display.reduceTransparency) },
+                        )
+                    }
+                    item(key = "energy") {
+                        val energySummary = stringResource(R.string.energy_saver_summary)
+                        TvListRow(
+                            title = stringResource(R.string.energy_saver_title),
+                            value = if (energy.manualSaver) "On" else "Off",
+                            leadingIcon = Icons.Rounded.BatterySaver,
+                            onFocused = { blurb = energySummary },
+                            onClick = { EnergySettings.setSaver(!energy.manualSaver) },
+                        )
+                    }
+                    item(key = "blackout") {
+                        val blackoutSummary = stringResource(R.string.tv_blackout_summary)
+                        TvListRow(
+                            title = stringResource(R.string.tv_blackout_screen),
+                            leadingIcon = Icons.Rounded.DarkMode,
+                            onFocused = { blurb = blackoutSummary },
+                            onClick = onBlackout,
+                        )
+                    }
+
+                    item(key = "h_playback") { TvListHeader("Audio & Playback") }
+                    item(key = "equalizer") {
+                        TvListRow(
+                            title = "Equalizer & Audio Engine",
+                            value = eqSummaryValue,
+                            leadingIcon = Icons.Rounded.Equalizer,
+                            onFocused = { blurb = "Open 10-band equalizer, Dynamic Tone Pad, 17 presets, stereo balance, 32-bit float PCM, and USB DAC routing." },
+                            onClick = { showEqDialog = true },
+                            modifier = Modifier.focusRequester(eqFocus),
+                        )
+                    }
+                    item(key = "sound_check") {
+                        TvListRow(
+                            title = "Sound Check (Loudness Normalization)",
+                            value = if (loudness) "On" else "Off",
+                            leadingIcon = Icons.Rounded.VolumeUp,
+                            onFocused = { blurb = "Keep volume consistent across quiet acoustic tracks and loud masters (-14.5 LUFS target with soft limiter)." },
+                            onClick = { BitChordAudioPrefs.setLoudnessNormalization(context, !loudness) },
+                        )
+                    }
+                    item(key = "spatial") {
+                        TvListRow(
+                            title = "Spatial Audio",
+                            value = if (spatial) "On" else "Off",
+                            leadingIcon = Icons.Rounded.SpatialAudioOff,
+                            onFocused = { blurb = "Engage Android Spatializer or stereo stage widener on compatible soundbars, AV receivers, and headphones." },
+                            onClick = { EqualizerPref.setSpatial(context, !spatial) },
+                        )
+                    }
                     item(key = "connect") {
                         val onText = stringResource(R.string.tv_settings_connect_summary)
                         TvListRow(
@@ -160,7 +353,6 @@ internal fun TvSettings(onBlackout: () -> Unit) {
                             leadingIcon = Icons.Rounded.Devices,
                             onFocused = { blurb = onText },
                             onClick = { ConnectMirrorPref.set(context, !ConnectMirrorPref.on) },
-                            modifier = Modifier.focusRequester(firstFocus),
                         )
                     }
                     item(key = "autoplay") {
@@ -192,6 +384,15 @@ internal fun TvSettings(onBlackout: () -> Unit) {
                             leadingIcon = Icons.Rounded.Bedtime,
                             onFocused = { blurb = "Automatically pause playback after 15, 30, or 60 minutes, or at the end of the current track." },
                             onClick = { cycleTvSleepTimer(sleepEndsAt) },
+                        )
+                    }
+                    item(key = "sleep_fade") {
+                        TvListRow(
+                            title = "Gentle Sleep Fade-Out",
+                            value = if (sleepFade) "On" else "Off",
+                            leadingIcon = Icons.Rounded.Bedtime,
+                            onFocused = { blurb = "Smoothly fade volume down before the sleep timer pauses playback." },
+                            onClick = { BitChordAudioPrefs.setSleepTimerFadeOut(context, !sleepFade) },
                         )
                     }
 
@@ -248,70 +449,75 @@ internal fun TvSettings(onBlackout: () -> Unit) {
                             onClick = { LyricsBlurPref.set(context, !LyricsBlurPref.on) },
                         )
                     }
-
-                    item(key = "h_display") { TvListHeader("Display") }
-                    item(key = "appearance") {
+                    item(key = "nerd_stats") {
                         TvListRow(
-                            title = "Appearance",
-                            value = display.appearance.label,
-                            leadingIcon = Icons.Rounded.Palette,
-                            onFocused = { blurb = "Choose Dynamic Artwork glow, deep Midnight blue, or Pure Black for OLED TVs." },
-                            onClick = {
-                                val all = TvAppearanceOption.entries
-                                val next = all[(all.indexOf(display.appearance) + 1) % all.size]
-                                TvDisplayPrefs.setAppearance(context, next)
-                            },
-                        )
-                    }
-                    item(key = "player_bg") {
-                        TvListRow(
-                            title = "Now Playing Background",
-                            value = display.playerBackdrop.label,
-                            leadingIcon = Icons.Rounded.Contrast,
-                            onFocused = { blurb = "Blend colours from the current album sleeve on Now Playing, or keep a pure black stage." },
-                            onClick = {
-                                val all = TvPlayerBackdropStyle.entries
-                                val next = all[(all.indexOf(display.playerBackdrop) + 1) % all.size]
-                                TvDisplayPrefs.setPlayerBackdrop(context, next)
-                            },
-                        )
-                    }
-                    item(key = "ui_scale") {
-                        TvListRow(
-                            title = "Interface Size",
-                            value = "${(display.uiScale * 100).roundToInt()}%",
-                            leadingIcon = Icons.Rounded.ZoomIn,
-                            onFocused = { blurb = "Scale cards, text, and controls to match your screen size and seating distance." },
-                            onClick = {
-                                val steps = TvDisplayPrefs.SCALE_STEPS
-                                val curIdx = steps.indexOfFirst { kotlin.math.abs(it - display.uiScale) < 0.04f }
-                                    .let { if (it < 0) 2 else it }
-                                val next = steps[(curIdx + 1) % steps.size]
-                                TvDisplayPrefs.setUiScale(context, next)
-                            },
-                        )
-                    }
-                    item(key = "energy") {
-                        val energySummary = stringResource(R.string.energy_saver_summary)
-                        TvListRow(
-                            title = stringResource(R.string.energy_saver_title),
-                            value = if (energy.manualSaver) "On" else "Off",
-                            leadingIcon = Icons.Rounded.BatterySaver,
-                            onFocused = { blurb = energySummary },
-                            onClick = { EnergySettings.setSaver(!energy.manualSaver) },
-                        )
-                    }
-                    item(key = "blackout") {
-                        val blackoutSummary = stringResource(R.string.tv_blackout_summary)
-                        TvListRow(
-                            title = stringResource(R.string.tv_blackout_screen),
-                            leadingIcon = Icons.Rounded.DarkMode,
-                            onFocused = { blurb = blackoutSummary },
-                            onClick = onBlackout,
+                            title = "Stats for Nerds",
+                            value = if (display.showNerdStats) "On" else "Off",
+                            leadingIcon = Icons.Rounded.BugReport,
+                            onFocused = { blurb = "Display live audio codec, sample rate, bit depth, DSP chain, and offload status on Now Playing." },
+                            onClick = { TvDisplayPrefs.setShowNerdStats(context, !display.showNerdStats) },
                         )
                     }
 
-                    item(key = "h_account") { TvListHeader("Account & General") }
+                    item(key = "h_account") { TvListHeader("Integrations, Backup & Account") }
+                    item(key = "scrobbling") {
+                        val scrobbleStatus = when {
+                            lbEnabled && lfmEnabled -> "ListenBrainz + Last.fm"
+                            lbEnabled -> "ListenBrainz"
+                            lfmEnabled -> "Last.fm"
+                            pendingScrobbles > 0 -> "$pendingScrobbles queued"
+                            else -> "Off"
+                        }
+                        TvListRow(
+                            title = "Music Scrobbling",
+                            value = scrobbleStatus,
+                            leadingIcon = Icons.Rounded.CastConnected,
+                            onFocused = { blurb = "Scrobble tracks to ListenBrainz and Last.fm / Libre.fm with offline retry outbox." },
+                            onClick = { showScrobbleDialog = true },
+                            modifier = Modifier.focusRequester(scrobbleFocus),
+                        )
+                    }
+                    item(key = "discord") {
+                        val discordLabel = when {
+                            discordConnected -> "Live"
+                            discordEnabled -> "Enabled"
+                            else -> "Off"
+                        }
+                        TvListRow(
+                            title = "Discord Rich Presence",
+                            value = discordLabel,
+                            leadingIcon = Icons.Rounded.CastConnected,
+                            onFocused = { blurb = "Broadcast live Now Playing artwork, artist, and track timestamps to your Discord profile." },
+                            onClick = { showDiscordDialog = true },
+                            modifier = Modifier.focusRequester(discordFocus),
+                        )
+                    }
+                    item(key = "profile_pin") {
+                        TvListRow(
+                            title = "Profile PIN Lock",
+                            value = if (display.profilePin.length == 4) "Enabled" else "Off",
+                            leadingIcon = Icons.Rounded.Lock,
+                            onFocused = { blurb = "Require a 4-digit remote PIN when launching Revera on shared living-room TVs." },
+                            onClick = { showPinDialog = true },
+                            modifier = Modifier.focusRequester(pinFocus),
+                        )
+                    }
+                    item(key = "backup_export") {
+                        TvListRow(
+                            title = "Export Settings Backup",
+                            leadingIcon = Icons.Rounded.Backup,
+                            onFocused = { blurb = "Export equalizer curves, display zoom, lyrics tuning, and pinned playlists to a JSON file (tokens excluded)." },
+                            onClick = { exportLauncher.launch(ReveraBackup.suggestedFileName()) },
+                        )
+                    }
+                    item(key = "backup_import") {
+                        TvListRow(
+                            title = "Restore Settings Backup",
+                            leadingIcon = Icons.Rounded.Restore,
+                            onFocused = { blurb = "Import a Revera JSON backup file from storage." },
+                            onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
+                        )
+                    }
                     item(key = "account_info") {
                         TvListRow(
                             title = "Account",
@@ -343,11 +549,67 @@ internal fun TvSettings(onBlackout: () -> Unit) {
             }
         }
 
+        if (showZoomDialog) {
+            TvUiScaleDialog(
+                currentScale = display.uiScale,
+                onDismiss = {
+                    showZoomDialog = false
+                    runCatching { zoomFocus.requestFocus() }
+                },
+            )
+        }
+
+        if (showEqDialog) {
+            TvEqualizerDialog(
+                onDismiss = {
+                    showEqDialog = false
+                    runCatching { eqFocus.requestFocus() }
+                },
+            )
+        }
+
         if (tuneLyrics) {
             TvLyricsTuneDialog {
                 tuneLyrics = false
                 runCatching { syncFocus.requestFocus() }
             }
+        }
+
+        if (showScrobbleDialog) {
+            TvScrobbleSetupDialog {
+                showScrobbleDialog = false
+                runCatching { scrobbleFocus.requestFocus() }
+            }
+        }
+
+        if (showDiscordDialog) {
+            TvDiscordSetupDialog {
+                showDiscordDialog = false
+                runCatching { discordFocus.requestFocus() }
+            }
+        }
+
+        if (showPinDialog) {
+            TvPinDialog(
+                expectedPin = null,
+                title = if (display.profilePin.length == 4) "Change 4-Digit PIN" else "Set 4-Digit Profile PIN",
+                subtitle = "Enter 4 digits using your remote",
+                allowRemove = display.profilePin.length == 4,
+                onSuccess = { newPin ->
+                    TvDisplayPrefs.setProfilePin(context, newPin)
+                    showPinDialog = false
+                    runCatching { pinFocus.requestFocus() }
+                },
+                onRemovePin = {
+                    TvDisplayPrefs.setProfilePin(context, "")
+                    showPinDialog = false
+                    runCatching { pinFocus.requestFocus() }
+                },
+                onDismiss = {
+                    showPinDialog = false
+                    runCatching { pinFocus.requestFocus() }
+                },
+            )
         }
 
         if (confirmSignOut) {

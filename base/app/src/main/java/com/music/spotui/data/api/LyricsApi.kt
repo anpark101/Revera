@@ -225,6 +225,7 @@ object LyricsApi {
         add(Source("lrcred", "lrc.red", true, allSetAside("lrcred")))
         add(Source("kugou", "Kugou", true, allSetAside("kugou")))
         add(Source("lrclib", "LRCLIB", false, allSetAside("lrclib")))
+        if (ytmVideoId(track.trackId) != null) add(Source("simpmusic", "SimpMusic", false, allSetAside("simpmusic")))
         add(Source("netease", "NetEase", true, allSetAside("netease")))
         if (geniusOn) add(Source("genius", "Genius", false, allSetAside("genius")))
         runCatching { com.music.spotui.extensions.Extensions.lyricsSources() }.getOrDefault(emptyList())
@@ -240,6 +241,7 @@ object LyricsApi {
             "lyricsplus" in p -> "lyricsplus"
             "lrc.red" in p -> "lrcred"
             "kugou" in p -> "kugou"
+            "simpmusic" in p -> "simpmusic"
             "lrclib" in p -> "lrclib"
             "netease" in p -> "netease"
             "genius" in p -> "genius"
@@ -276,6 +278,7 @@ object LyricsApi {
                         ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}&artist_name=${enc(artist)}", title, artist, durationSec)
                         ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}", title, artist, durationSec)
                 }
+                sourceId == "simpmusic" -> byHand { ytmVideoId(track.trackId)?.let { fromSimpMusic(it, durationSec) } }
                 sourceId == "netease" -> byHand { fromNetEaseWords(title, artist, durationMs) ?: fromNetEase(title, artist, durationSec) }
                 sourceId == "genius" -> byHand { fromGenius(title, artist) }
                 else -> null
@@ -611,6 +614,7 @@ object LyricsApi {
             val artist = track.artist.substringBefore(",").trim()
             val durationSec = (track.durationMs / 1000).toInt()
             val netease = if (extraSources) async { asking("netease", track) { fromNetEase(title, artist, durationSec) } } else null
+            val simp = ytmVideoId(track.trackId)?.let { vid -> async { asking("simpmusic", track) { fromSimpMusic(vid, durationSec) } } }
             val genius = if (extraSources && geniusOn) async { asking("genius", track) { fromGenius(title, artist) } } else null
             val lrclib = asking("lrclib", track) {
                 val exact = async { lrclibGet(title, artist, track.album, durationSec) }
@@ -618,12 +622,14 @@ object LyricsApi {
                 exact.await() ?: fuzzy.await()
                     ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}", title, artist, durationSec)
             }
+            val sm = simp?.await()
             val ne = netease?.await()
             // Synced beats plain; NetEase's translation and romanization follow the lines of LRCLIB when it wins.
             when {
+                sm != null && sm.synced -> LyricsExtras.carry(sm, ne)
                 lrclib != null && lrclib.synced -> LyricsExtras.carry(lrclib, ne)
                 ne != null && ne.synced -> ne
-                else -> asking("kugou", track) { fromKugou(title, artist, track.durationMs) } ?: lrclib ?: ne ?: genius?.await()
+                else -> asking("kugou", track) { fromKugou(title, artist, track.durationMs) } ?: sm ?: lrclib ?: ne ?: genius?.await()
             }
     }
 
@@ -920,15 +926,56 @@ object LyricsApi {
         return parseTtml(ttml, newParser)?.copy(provider = "BetterLyrics")
     }
 
+    private fun ytmVideoId(trackId: String): String? {
+        val clean = trackId.removePrefix("ytm:video:").trim()
+        return clean.takeIf { it.length == 11 && it.all { c -> c.isLetterOrDigit() || c == '-' || c == '_' } }
+    }
+
+    private fun fromSimpMusic(videoId: String, durationSec: Int): Lyrics? {
+        val body = httpGet("https://api-lyrics.simpmusic.org/v1/$videoId", timeoutMs = 4500, provider = "simpmusic") ?: return null
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        if (!root.optBoolean("success", false)) return null
+        val arr = root.optJSONArray("data") ?: return null
+        var bestSynced: List<LyricLine>? = null
+        var bestPlain: List<LyricLine>? = null
+        var bestDiff = Int.MAX_VALUE
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val itemDur = item.optInt("duration", 0)
+            val diff = if (durationSec > 0 && itemDur > 0) kotlin.math.abs(itemDur - durationSec) else 0
+            if (durationSec > 0 && itemDur > 0 && diff > 10) continue
+            if (diff < bestDiff) {
+                val synced = item.optString("syncedLyrics").takeIf { it.isNotBlank() }?.let(::parseLrc)?.takeIf { it.isNotEmpty() }
+                if (synced != null) {
+                    bestSynced = synced
+                    bestDiff = diff
+                } else if (bestPlain == null) {
+                    bestPlain = item.optString("plainLyrics").takeIf { it.isNotBlank() }
+                        ?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }
+                        ?.map { LyricLine(0L, it) }?.takeIf { it.isNotEmpty() }
+                }
+            }
+        }
+        return when {
+            bestSynced != null -> Lyrics(bestSynced, synced = true, provider = "SimpMusic")
+            bestPlain != null -> Lyrics(bestPlain, synced = false, provider = "SimpMusic")
+            else -> null
+        }
+    }
+
     private fun fromBetterLyrics(asked: String, artist: String, durationMs: Long): Lyrics? {
         val dur = (durationMs / 1000).toInt()
-        val url = buildString {
-            append("https://lyrics-api.boidu.dev/getLyrics?s=").append(enc(asked))
-            if (artist.isNotBlank()) append("&a=").append(enc(artist))
-            if (dur > 0) append("&d=").append(dur)
+        fun query(base: String): Lyrics? {
+            val url = buildString {
+                append(base).append("?s=").append(enc(asked))
+                if (artist.isNotBlank()) append("&a=").append(enc(artist))
+                if (dur > 0) append("&d=").append(dur)
+            }
+            val body = httpGet(url, timeoutMs = 5000, provider = "betterlyrics") ?: return null
+            return parseBetterLyricsJson(body)
         }
-        val body = httpGet(url, timeoutMs = 5000, provider = "betterlyrics") ?: return null
-        return parseBetterLyricsJson(body)
+        return query("https://lyrics-api.boidu.dev/getLyrics")
+            ?: query("https://lyrics-api.boidu.dev/qq/getLyrics")
     }
 
     // ── Word by word: lrc.red (Apple Music TTML, found by ISRC) ──

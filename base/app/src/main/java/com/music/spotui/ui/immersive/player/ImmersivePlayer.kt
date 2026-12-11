@@ -552,6 +552,12 @@ fun ImmersivePlayer(
     navController: NavController? = null,
 ) {
     val context = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val keepAwake = BitChordPlayerPrefs.keepScreenOn
+    androidx.compose.runtime.DisposableEffect(view, keepAwake) {
+        if (keepAwake) view.keepScreenOn = true
+        onDispose { if (keepAwake) view.keepScreenOn = false }
+    }
     val palette = rememberArtworkColors(state.coverUrl.takeIf { it.isNotBlank() })
     // A crossfade: the colours of the song going out, as they were when it began (the new cover's
     // own come once it is loaded, and rememberArtworkColors keeps the old ones until then).
@@ -735,7 +741,10 @@ fun ImmersivePlayer(
                 val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                 // The contained style shares the large-window square layout, while full screen
                 // keeps the current phone-first artwork treatment.
-                val heroMode = !window.large && com.music.spotui.data.preferences.ImmersivePlayerCoverPref.fullScreen
+                val heroMode = !window.large && (
+                    com.music.spotui.data.preferences.ImmersivePlayerCoverPref.fullScreen ||
+                        com.music.spotui.data.preferences.BitChordPlayerPrefs.fullBleedArtwork
+                    )
                 Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Box(Modifier.fillMaxWidth().zIndex(2f)) {
@@ -820,7 +829,7 @@ fun ImmersivePlayer(
                             }
                             .dragToClose()
                             .swipeToChangeTrack(
-                                enabled = panel == Panel.NONE,
+                                enabled = panel == Panel.NONE && BitChordPlayerPrefs.swipeArtworkToSkip,
                                 actions = actions,
                                 swipe = coverSwipe,
                                 currentCoverUrl = shownCoverUrl,
@@ -829,6 +838,7 @@ fun ImmersivePlayer(
                             )
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 if (panel != Panel.NONE) panel = Panel.NONE
+                                else if (BitChordPlayerPrefs.tapArtworkToPause) actions.playPause()
                             },
                     ) {
                         val peekUrl = coverSwipe.incomingCoverUrl
@@ -972,7 +982,8 @@ fun ImmersivePlayer(
                         .padding(horizontal = PLAYER_GUTTER)
                         .zIndex(2f),
                 ) {
-                    val showVolume = com.music.spotui.data.preferences.PlayerVolumePref.on
+                    val showVolume = com.music.spotui.data.preferences.PlayerVolumePref.on &&
+                        !com.music.spotui.data.preferences.BitChordPlayerPrefs.hideVolumeBar
                     PlayerControlsBlock(
                         state = state, actions = actions, volume = volume, lyricsOpen = lyricsOpen, queueOpen = queueOpen,
                         showVolume = showVolume,
@@ -1002,7 +1013,29 @@ fun ImmersivePlayer(
             }
         }
         }
-        if (com.music.spotui.data.preferences.ImmersiveChromePref.stats && panel == Panel.NONE) {
+        if ((com.music.spotui.data.preferences.ImmersiveChromePref.stats || com.music.spotui.data.preferences.BitChordPlayerPrefs.showNerdStats) && panel == Panel.NONE) {
+            if (com.music.spotui.data.preferences.BitChordPlayerPrefs.showNerdStats) {
+                val snap by com.music.spotui.di.NerdStats.current
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 34.dp, start = 16.dp, end = 16.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .clickable { showNerd = true }
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = snap.compactLine(),
+                        color = Color.White.copy(alpha = 0.90f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             androidx.compose.material3.IconButton(onClick = { showNerd = true }, modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 4.dp)) {
                 androidx.compose.material3.Icon(Icons.Rounded.Equalizer, stringResource(R.string.nerd_title), tint = tint)
             }
@@ -1081,28 +1114,46 @@ private fun PlayerBackdrop(
     coverUrl: String = "",
     portrait: Boolean = false,
 ) {
-    MeshGradientBackground(
-        palette = if (blend == null) palette else lerp(outgoing, palette, blend.progress()),
-        trackKey = trackKey,
-        colorFadeMillis = if (blend == null) 1400 else 250,
-    )
-    if (portrait && coverUrl.isNotBlank()) {
-        GlideImage(
-            model = coverUrl,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = 1.35f
-                    scaleY = -1.35f
-                    alpha = 0.44f
-                },
-            requestBuilderTransform = { it.override(96).transform(BackdropBlurTransformation) },
-        )
-    }
-    if (portrait) {
-        Box(Modifier.fillMaxSize().background(PortraitBackdropShade))
+    val activePalette = if (blend == null) palette else lerp(outgoing, palette, blend.progress())
+    when (com.music.spotui.data.preferences.BitChordPlayerPrefs.playerBackdropStyle) {
+        com.music.spotui.data.preferences.PlayerBackdropStyle.AMOLED_BLACK -> {
+            Box(Modifier.fillMaxSize().background(Color.Black))
+        }
+        com.music.spotui.data.preferences.PlayerBackdropStyle.BLURRED_COVER -> {
+            com.music.spotui.ui.look.PreBlurredArtworkBackdrop(
+                imageUrl = coverUrl.takeIf { it.isNotBlank() },
+                fallbackPalette = activePalette,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (portrait) {
+                Box(Modifier.fillMaxSize().background(PortraitBackdropShade))
+            }
+        }
+        com.music.spotui.data.preferences.PlayerBackdropStyle.MESH -> {
+            MeshGradientBackground(
+                palette = activePalette,
+                trackKey = trackKey,
+                colorFadeMillis = if (blend == null) 1400 else 250,
+            )
+            if (portrait && coverUrl.isNotBlank()) {
+                GlideImage(
+                    model = coverUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.35f
+                            scaleY = -1.35f
+                            alpha = 0.44f
+                        },
+                    requestBuilderTransform = { it.override(96).transform(BackdropBlurTransformation) },
+                )
+            }
+            if (portrait) {
+                Box(Modifier.fillMaxSize().background(PortraitBackdropShade))
+            }
+        }
     }
 }
 
@@ -1416,13 +1467,16 @@ private fun LandscapePlayer(
                                     .onSizeChanged { if (it.width > 0) coverSwipe.spanPx = it.width + gapPx }
                                     .dragToClose()
                                     .swipeToChangeTrack(
-                                        enabled = true,
+                                        enabled = BitChordPlayerPrefs.swipeArtworkToSkip,
                                         actions = actions,
                                         swipe = coverSwipe,
                                         currentCoverUrl = shownCoverUrl,
                                         prevCoverUrl = prevCoverUrl,
                                         nextCoverUrl = nextCoverUrl,
-                                    ),
+                                    )
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        if (BitChordPlayerPrefs.tapArtworkToPause) actions.playPause()
+                                    },
                             ) {
                                 val peekUrl = coverSwipe.incomingCoverUrl
                                     ?: (if (swipeSign < 0) nextCoverUrl else if (swipeSign > 0) prevCoverUrl else null)?.takeIf { it != shownCoverUrl }
@@ -1499,7 +1553,9 @@ private fun LandscapePlayer(
                     .graphicsLayer { alpha = (1f - progress * 2f).coerceAtLeast(0f) },
                 contentAlignment = Alignment.Center,
             ) {
-                val showVolume = com.music.spotui.data.preferences.PlayerVolumePref.on && maxHeight >= LANDSCAPE_VOLUME_MIN_HEIGHT
+                val showVolume = com.music.spotui.data.preferences.PlayerVolumePref.on &&
+                    !BitChordPlayerPrefs.hideVolumeBar &&
+                    maxHeight >= LANDSCAPE_VOLUME_MIN_HEIGHT
                 Column(Modifier.widthIn(max = PLAYER_MAX_WIDTH).verticalScroll(rememberScrollState())) {
                     CurrentLyricStrip(
                         state = state,

@@ -40,10 +40,16 @@ import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.ui.platform.LocalContext
+import com.music.spotui.data.preferences.DetailSongSortPref
+import com.music.spotui.data.preferences.PinnedPlaylistsPref
+import com.music.spotui.data.preferences.SongSortOption
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -148,38 +154,45 @@ internal fun TvSongs(
     }
 
     val p = page
+    val collectionKey = (p?.uri?.ifBlank { entry.uri } ?: entry.uri).ifBlank { entry.spotifyId }
+    val sortOption = DetailSongSortPref.forCollection(collectionKey)
     when {
         failed && p == null -> TvErrorState(message = stringResource(R.string.search_failed), onRetry = { attempt++ })
         p == null -> TvShelvesLoading()
-        else -> TvSongsPage(
-            entry = entry,
-            p = p,
-            onPlay = {
-                p.tracks.firstOrNull()?.let {
-                    vm.updateShuffleState(false)
-                    playTvSong(it, p.uri, p.tracks)
+        else -> {
+            val orderedTracks = remember(p.tracks, sortOption) {
+                DetailSongSortPref.sortSongs(p.tracks, sortOption)
+            }
+            TvSongsPage(
+                entry = entry,
+                p = p.copy(tracks = orderedTracks),
+                onPlay = {
+                    orderedTracks.firstOrNull()?.let {
+                        vm.updateShuffleState(false)
+                        playTvSong(it, p.uri, orderedTracks)
+                        onPlayed()
+                    }
+                },
+                onShuffle = {
+                    if (orderedTracks.isNotEmpty()) {
+                        vm.updateShuffleState(true)
+                        playTvSong(orderedTracks.random(), p.uri, orderedTracks)
+                        onPlayed()
+                    }
+                },
+                onSong = { s ->
+                    playTvSong(s, p.uri, orderedTracks)
                     onPlayed()
-                }
-            },
-            onShuffle = {
-                if (p.tracks.isNotEmpty()) {
-                    vm.updateShuffleState(true)
-                    playTvSong(p.tracks.random(), p.uri, p.tracks)
-                    onPlayed()
-                }
-            },
-            onSong = { s ->
-                playTvSong(s, p.uri, p.tracks)
-                onPlayed()
-            },
-            onLongPressSong = onLongPressSong,
-        )
+                },
+                onLongPressSong = onLongPressSong,
+            )
+        }
     }
 }
 
 /**
  * BitChord's Apple Music tvOS release page: dominant-colour wash from top, cover & metadata
- * header with circular Shuffle / Play actions, followed by full-width hairline track rows.
+ * header with circular Shuffle / Play / More actions, followed by full-width hairline track rows.
  */
 @Composable
 internal fun TvSongsPage(
@@ -190,11 +203,13 @@ internal fun TvSongsPage(
     onSong: (SongsModel) -> Unit,
     onLongPressSong: ((SongsModel) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val cover = p.coverUri.ifBlank { entry.coverUri }
     val name = p.name.ifBlank { entry.name }
     val numbered = p.type == "album" || (!entry.isPlaylist && ":playlist:" !in p.uri && p.uri != TvLikedUri)
     val state = rememberLazyListState()
     TvChromeScrollEffect(state)
+    var showMoreDialog by remember { mutableStateOf(false) }
 
     val tint = animateColorAsState(
         targetValue = rememberDominantCardColor(cover, seed = name),
@@ -204,6 +219,10 @@ internal fun TvSongsPage(
     val nowPlaying by SongPlayer.nowPlaying
     val currentUrl = nowPlaying.uri
     val isPlaying by Graph.currentSongState.playingState
+    val itemUri = p.uri.ifBlank { entry.uri }
+    val collectionKey = itemUri.ifBlank { entry.spotifyId }
+    val isPinned = PinnedPlaylistsPref.isPinned(itemUri)
+    val sortOption = DetailSongSortPref.forCollection(collectionKey)
 
     val owner = p.ownerName.ifBlank { entry.subtitle }
     val countLabel = if (p.tracks.isNotEmpty()) {
@@ -212,13 +231,15 @@ internal fun TvSongsPage(
         ""
     }
     val totalMinutes = remember(p.tracks) { p.tracks.sumOf { it.durationMs.toLong() } / 60_000L }
-    val summary = remember(p.metaLine, countLabel, totalMinutes) {
-        p.metaLine.ifBlank {
+    val summary = remember(p.metaLine, countLabel, totalMinutes, sortOption) {
+        val base = p.metaLine.ifBlank {
             listOfNotNull(
                 countLabel.takeIf { it.isNotBlank() },
                 totalMinutes.takeIf { it > 0L }?.let { "$it min" },
             ).joinToString(" · ")
         }
+        if (sortOption == SongSortOption.DEFAULT) base
+        else listOfNotNull(base.takeIf { it.isNotBlank() }, sortOption.label).joinToString(" · ")
     }
     val cleanDescription = remember(p.description) { stripHtml(p.description) }
 
@@ -250,6 +271,7 @@ internal fun TvSongsPage(
                         hasTracks = p.tracks.isNotEmpty(),
                         onPlay = onPlay,
                         onShuffle = onShuffle,
+                        onMore = { showMoreDialog = true },
                         modifier = Modifier.padding(
                             start = TvDimensions.SafeMarginHorizontal,
                             end = TvDimensions.SafeMarginHorizontal,
@@ -292,6 +314,46 @@ internal fun TvSongsPage(
                 }
             }
         }
+        if (showMoreDialog) {
+            TvOverlayDialog(
+                onDismissRequest = { showMoreDialog = false },
+                title = name,
+                message = "Pin to Library or sort tracks",
+                width = 432.dp,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (itemUri.isNotBlank()) {
+                        TvListRow(
+                            title = if (isPinned) "Unpin from Library Top" else "Pin to Library Top",
+                            leadingIcon = Icons.Rounded.PushPin,
+                            onClick = {
+                                PinnedPlaylistsPref.toggle(context, itemUri)
+                                showMoreDialog = false
+                            },
+                            modifier = Modifier.tvInitialFocus(),
+                        )
+                    }
+                    SongSortOption.entries.forEachIndexed { idx, opt ->
+                        TvListRow(
+                            title = "Sort: ${opt.label}",
+                            trailingIcon = if (sortOption == opt) Icons.Rounded.Check else null,
+                            onClick = {
+                                DetailSongSortPref.set(context, collectionKey, opt)
+                                showMoreDialog = false
+                            },
+                            modifier = if (itemUri.isBlank() && idx == 0) Modifier.tvInitialFocus() else Modifier,
+                        )
+                    }
+                    TvDialogButton(
+                        text = stringResource(R.string.tv_lyrics_done),
+                        onClick = { showMoreDialog = false },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -306,6 +368,7 @@ internal fun TvReleaseHeader(
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
     modifier: Modifier = Modifier,
+    onMore: (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -316,6 +379,7 @@ internal fun TvReleaseHeader(
             url = artworkUrl,
             shape = RoundedCornerShape(11.dp),
             seed = title,
+            px = 640,
             modifier = Modifier
                 .size(TvDetailCover)
                 .shadow(24.dp, RoundedCornerShape(11.dp)),
@@ -366,7 +430,7 @@ internal fun TvReleaseHeader(
             }
             if (hasTracks) {
                 Spacer(modifier = Modifier.height(14.dp))
-                TvActionRow(onPlay = onPlay, onShuffle = onShuffle)
+                TvActionRow(onPlay = onPlay, onShuffle = onShuffle, onMore = onMore)
             }
         }
     }

@@ -24,6 +24,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,7 +51,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
-import com.music.spotui.ui.look.rememberArtworkColors
+import com.music.spotui.ui.look.LocalReduceMotion
+import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.theme.BitChordDisplayFont
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -65,10 +67,10 @@ internal object TvMotion {
 
     val FocusEnter = tween<Float>(durationMillis = 160, easing = DecelerateEasing)
     val FocusExit = tween<Float>(durationMillis = 120, easing = StandardEasing)
-    val ScreenEnter = tween<Float>(durationMillis = 280, easing = DecelerateEasing)
-    val ScreenExit = tween<Float>(durationMillis = 180, easing = AccelerateEasing)
-    val SlideIn = tween<IntOffset>(durationMillis = 260, easing = DecelerateEasing)
-    val SlideOut = tween<IntOffset>(durationMillis = 180, easing = AccelerateEasing)
+    val ScreenEnter = tween<Float>(durationMillis = 240, easing = DecelerateEasing)
+    val ScreenExit = tween<Float>(durationMillis = 160, easing = AccelerateEasing)
+    val SlideIn = tween<IntOffset>(durationMillis = 240, easing = DecelerateEasing)
+    val SlideOut = tween<IntOffset>(durationMillis = 160, easing = AccelerateEasing)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -171,6 +173,7 @@ internal val TvMidnightPalette = TvColorPalette(
 )
 
 internal val LocalTvColors = staticCompositionLocalOf { TvDarkPalette }
+internal val LocalTvReduceTransparency = staticCompositionLocalOf { false }
 
 internal object TvColors {
     val Background: Color
@@ -209,7 +212,8 @@ internal object TvGlass {
     val Fill = Color.White.copy(alpha = 0.10f)
     val FillStrong = Color.White.copy(alpha = 0.18f)
     val FillSelected = Color.White.copy(alpha = 0.28f)
-    val Bar = Color.White.copy(alpha = 0.08f)
+    val Bar = Color.White.copy(alpha = 0.10f)
+    val BarSolid = Color(0xFF222226)
     val Placeholder = Color(0xFF2E2F33)
     val Hairline = Color.White.copy(alpha = 0.10f)
 
@@ -295,7 +299,7 @@ internal fun createTvTypography(palette: TvColorPalette): Typography = Typograph
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// TV Display Preferences (BitChord Appearance, Player Style, Interface Size)
+// TV Display Preferences (BitChord Appearance, Player Style, Interface Zoom, Hz)
 // ─────────────────────────────────────────────────────────────────────────────
 
 internal enum class TvAppearanceOption(val id: String, val label: String) {
@@ -310,7 +314,7 @@ internal enum class TvAppearanceOption(val id: String, val label: String) {
 }
 
 internal enum class TvPlayerBackdropStyle(val id: String, val label: String) {
-    MESH("mesh", "Artwork Colours"),
+    MESH("mesh", "Artwork Blur"),
     OLED("oled", "Pure Black");
 
     companion object {
@@ -323,6 +327,11 @@ internal data class TvDisplayState(
     val appearance: TvAppearanceOption = TvAppearanceOption.DYNAMIC,
     val playerBackdrop: TvPlayerBackdropStyle = TvPlayerBackdropStyle.MESH,
     val uiScale: Float = 1.0f,
+    val reduceMotion: Boolean = false,
+    val reduceTransparency: Boolean = false,
+    val preferredRefreshHz: Int = 0,
+    val showNerdStats: Boolean = false,
+    val profilePin: String = "",
 )
 
 internal object TvDisplayPrefs {
@@ -330,7 +339,19 @@ internal object TvDisplayPrefs {
     private const val KEY_THEME = "tv_theme"
     private const val KEY_PLAYER_STYLE = "tv_player_style"
     private const val KEY_UI_SCALE = "tv_ui_scale"
-    val SCALE_STEPS = listOf(0.8f, 0.9f, 1.0f, 1.1f, 1.2f, 1.3f)
+    private const val KEY_REDUCE_MOTION = "tv_reduce_motion"
+    private const val KEY_REDUCE_TRANSPARENCY = "tv_reduce_transparency"
+    private const val KEY_REFRESH_HZ = "tv_refresh_hz"
+    private const val KEY_NERD_STATS = "tv_nerd_stats"
+    private const val KEY_PROFILE_PIN = "tv_profile_pin"
+
+    val SCALE_STEPS = listOf(0.80f, 0.90f, 1.00f, 1.10f, 1.20f, 1.30f, 1.40f, 1.50f)
+    val REFRESH_STEPS = listOf(0, 50, 60, 120)
+
+    /** Observed by SpotuiTheme so TV display refresh rate updates apply immediately. */
+    val preferredRefreshHzState = mutableIntStateOf(
+        runCatching { prefs(com.music.spotui.di.Graph.app).getInt(KEY_REFRESH_HZ, 0) }.getOrDefault(0),
+    )
 
     fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -340,7 +361,12 @@ internal object TvDisplayPrefs {
         return TvDisplayState(
             appearance = TvAppearanceOption.fromId(p.getString(KEY_THEME, TvAppearanceOption.DYNAMIC.id)),
             playerBackdrop = TvPlayerBackdropStyle.fromId(p.getString(KEY_PLAYER_STYLE, TvPlayerBackdropStyle.MESH.id)),
-            uiScale = p.getFloat(KEY_UI_SCALE, 1.0f).coerceIn(0.8f, 1.3f),
+            uiScale = p.getFloat(KEY_UI_SCALE, 1.0f).coerceIn(0.80f, 1.50f),
+            reduceMotion = p.getBoolean(KEY_REDUCE_MOTION, false),
+            reduceTransparency = p.getBoolean(KEY_REDUCE_TRANSPARENCY, false),
+            preferredRefreshHz = p.getInt(KEY_REFRESH_HZ, 0),
+            showNerdStats = p.getBoolean(KEY_NERD_STATS, false),
+            profilePin = p.getString(KEY_PROFILE_PIN, "").orEmpty(),
         )
     }
 
@@ -353,7 +379,29 @@ internal object TvDisplayPrefs {
     }
 
     fun setUiScale(context: Context, scale: Float) {
-        prefs(context).edit().putFloat(KEY_UI_SCALE, scale.coerceIn(0.8f, 1.3f)).apply()
+        prefs(context).edit().putFloat(KEY_UI_SCALE, scale.coerceIn(0.80f, 1.50f)).apply()
+    }
+
+    fun setReduceMotion(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_REDUCE_MOTION, on).apply()
+    }
+
+    fun setReduceTransparency(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_REDUCE_TRANSPARENCY, on).apply()
+    }
+
+    fun setPreferredRefreshHz(context: Context, hz: Int) {
+        val clean = hz.coerceAtLeast(0)
+        preferredRefreshHzState.intValue = clean
+        prefs(context).edit().putInt(KEY_REFRESH_HZ, clean).apply()
+    }
+
+    fun setShowNerdStats(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_NERD_STATS, on).apply()
+    }
+
+    fun setProfilePin(context: Context, pin: String) {
+        prefs(context).edit().putString(KEY_PROFILE_PIN, pin.filter { it.isDigit() }.take(4)).apply()
     }
 }
 
@@ -399,12 +447,16 @@ internal fun BitChordTvTheme(content: @Composable () -> Unit) {
     }
     val typography = remember(palette) { createTvTypography(palette) }
     val baseDensity = LocalDensity.current
+    // Note: sp already multiplies by density * fontScale, so scaling density alone zooms both dp and sp uniformly!
     val scaledDensity = remember(baseDensity, display.uiScale) {
-        Density(density = baseDensity.density * display.uiScale, fontScale = baseDensity.fontScale * display.uiScale)
+        Density(density = baseDensity.density * display.uiScale, fontScale = baseDensity.fontScale)
     }
+    val systemReduce = rememberReduceMotion()
 
     CompositionLocalProvider(
         LocalTvColors provides palette,
+        LocalTvReduceTransparency provides display.reduceTransparency,
+        LocalReduceMotion provides (display.reduceMotion || systemReduce),
         LocalDensity provides scaledDensity,
     ) {
         MaterialTheme(
@@ -448,10 +500,8 @@ internal fun tvSeedBrush(seed: String): Brush {
 }
 
 @Composable
-internal fun rememberTvTint(url: String, seed: String): Color {
-    val palette = rememberArtworkColors(url.ifBlank { null })
-    return if (url.isBlank()) tvSeedColors(seed).first else palette.colors.firstOrNull() ?: TvAccent
-}
+internal fun rememberTvTint(url: String, seed: String): Color =
+    rememberDominantCardColor(url.ifBlank { null }, seed = seed, defaultColor = TvAccent)
 
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
@@ -461,8 +511,11 @@ internal fun TvBackdrop(imageUrl: String, seed: String, modifier: Modifier = Mod
         Box(Modifier.fillMaxSize().bleedUp(TvBarHeight).background(TvColors.Background)) {
             if (imageUrl.isNotBlank()) {
                 GlideImage(
-                    model = imageUrl, contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().alpha(0.28f).then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(60.dp) else Modifier),
+                    model = imageUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    requestBuilderTransform = { it.override(256, 256) },
+                    modifier = Modifier.fillMaxSize().alpha(0.24f).then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(48.dp) else Modifier),
                 )
             }
             Box(

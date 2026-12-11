@@ -366,8 +366,10 @@ private fun libraryEntries(entries: Response<List<LibraryEntry>>): Pair<List<Lib
     val localShown = com.music.spotui.data.preferences.LocalFilesPref.shown
     val rootPinned = base.indexOfFirst { it.spotifyId == Api.HomeCache.LIKED_SONGS_ID } + (if (localShown) 2 else 1) +
         (if (radioOn) 1 else 0) + (if (hasDownloads) 1 else 0)
+    val localPinned = com.music.spotui.data.preferences.PinnedPlaylistsPref.ids
     val all = base.map {
-        if (it.spotifyId == Api.HomeCache.LIKED_SONGS_ID) it.copy(name = likedName, subtitle = "") else it
+        val e = if (it.spotifyId == Api.HomeCache.LIKED_SONGS_ID) it.copy(name = likedName, subtitle = "") else it
+        if (e.spotifyId in localPinned && !e.pinned) e.copy(pinned = true) else e
     }.let { list ->
         val local = LibraryEntry(
             spotifyId = Api.HomeCache.LOCAL_FILES_ID, name = localName, subtitle = "",

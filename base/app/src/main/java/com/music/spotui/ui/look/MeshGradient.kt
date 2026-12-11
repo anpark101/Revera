@@ -235,41 +235,178 @@ fun cyclingMeshPalette(palettes: List<MeshPalette>, stepMillis: Int = MESH_CYCLE
     return palettes[step % palettes.size]
 }
 
+private val meshPaletteCache = android.util.LruCache<String, MeshPalette>(128)
+private val preBlurredCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(48)
+
 /**
  * Loads the artwork with Glide (software bitmap, thumbnail-sized) and pulls a
- * 4-colour palette out of it. Recomputes when [imageUrl] changes.
+ * 4-colour palette out of it, cached in an in-memory LRU so scrolling or switching
+ * tabs never re-decodes or re-quantises covers already seen.
  */
 @Composable
 fun rememberArtworkColors(imageUrl: String?): MeshPalette {
     val context = LocalContext.current
-    // Not reset when the url changes: the last cover's colours stay until the new ones are known,
-    // so a song change goes straight from one palette to the next, not through the stock purple.
-    var palette by remember { mutableStateOf(MeshPalette(FallbackColors)) }
+    var palette by remember {
+        mutableStateOf(imageUrl?.let { meshPaletteCache.get(it) } ?: MeshPalette(FallbackColors))
+    }
 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     DisposableEffect(imageUrl) {
-        if (imageUrl == null) palette = MeshPalette(FallbackColors)
+        if (imageUrl.isNullOrBlank()) {
+            palette = MeshPalette(FallbackColors)
+            return@DisposableEffect onDispose { }
+        }
+        meshPaletteCache.get(imageUrl)?.let { cached ->
+            palette = cached
+            return@DisposableEffect onDispose { }
+        }
         var job: kotlinx.coroutines.Job? = null
-        val target = if (imageUrl == null) null else loadArtwork(context, imageUrl) { bitmap ->
-            // The quantising off the main thread (it held it ~160 ms at each song change), on a
-            // small copy of its own: Glide may recycle its bitmap once the target is cleared.
-            val small = Bitmap.createScaledBitmap(bitmap, PALETTE_PX, PALETTE_PX, true)
+        val target = loadArtwork(context, imageUrl, PALETTE_PX) { bitmap ->
+            val owned = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return@loadArtwork
             job = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
-                val colors = artworkMeshColors(small)
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { palette = MeshPalette(colors) }
+                val found = MeshPalette(artworkMeshColors(owned))
+                meshPaletteCache.put(imageUrl, found)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { palette = found }
             }
         }
-        onDispose { job?.cancel(); target?.let { Glide.with(context.applicationContext).clear(it) } }
+        onDispose { job?.cancel(); Glide.with(context.applicationContext).clear(target) }
     }
     return palette
 }
 
-private fun loadArtwork(context: Context, imageUrl: String, onLoaded: (Bitmap) -> Unit): CustomTarget<Bitmap> =
+/**
+ * BitChord's zero-RenderEffect pre-blurred cover backdrop: decodes a 96px copy once per track,
+ * runs a fast 3-pass separable box blur on a background worker, caches the [androidx.compose.ui.graphics.ImageBitmap],
+ * and composites it with a single hardware bilinear texture draw (zero per-frame GPU blur cost).
+ */
+@Composable
+fun PreBlurredArtworkBackdrop(
+    imageUrl: String?,
+    fallbackPalette: MeshPalette,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var blurred by remember { mutableStateOf(imageUrl?.let { preBlurredCache.get(it) }) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    DisposableEffect(imageUrl) {
+        if (imageUrl.isNullOrBlank()) {
+            blurred = null
+            return@DisposableEffect onDispose { }
+        }
+        preBlurredCache.get(imageUrl)?.let { cached ->
+            blurred = cached
+            return@DisposableEffect onDispose { }
+        }
+        var job: kotlinx.coroutines.Job? = null
+        val target = loadArtwork(context, imageUrl, 96) { bitmap ->
+            val copy = bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: return@loadArtwork
+            job = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                boxBlurInPlace(copy, radius = 14, passes = 3)
+                val img = androidx.compose.ui.graphics.asImageBitmap(copy)
+                preBlurredCache.put(imageUrl, img)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { blurred = img }
+            }
+        }
+        onDispose { job?.cancel(); Glide.with(context.applicationContext).clear(target) }
+    }
+
+    val baseColors = fallbackPalette.colors.ifEmpty { FallbackColors }
+    val c0 = baseColors.getOrElse(0) { FallbackColors[0] }
+    val c1 = baseColors.getOrElse(1) { FallbackColors[1] }
+
+    androidx.compose.foundation.layout.Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(c0.copy(alpha = 0.65f), c1.copy(alpha = 0.45f), Color(0xFF0A0A0C)))),
+    ) {
+        androidx.compose.animation.Crossfade(
+            targetState = blurred,
+            animationSpec = tween(420, easing = FastOutSlowInEasing),
+            label = "preBlurredBackdrop",
+        ) { bmp ->
+            if (bmp != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = bmp,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Black.copy(alpha = 0.26f),
+                            Color.Black.copy(alpha = 0.36f),
+                            Color.Black.copy(alpha = 0.56f),
+                        ),
+                    ),
+                ),
+        )
+    }
+}
+
+private fun boxBlurInPlace(bitmap: Bitmap, radius: Int, passes: Int) {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 2 || h <= 2 || radius <= 0) return
+    val r = min(radius, min(w, h) / 2 - 1).coerceAtLeast(1)
+    val src = IntArray(w * h)
+    val tmp = IntArray(w * h)
+    bitmap.getPixels(src, 0, w, 0, 0, w, h)
+    val div = 2 * r + 1
+    repeat(passes) {
+        // Horizontal pass
+        for (y in 0 until h) {
+            val row = y * w
+            var rSum = 0; var gSum = 0; var bSum = 0
+            for (i in -r..r) {
+                val p = src[row + i.coerceIn(0, w - 1)]
+                rSum += (p shr 16) and 0xFF
+                gSum += (p shr 8) and 0xFF
+                bSum += p and 0xFF
+            }
+            for (x in 0 until w) {
+                tmp[row + x] = (0xFF shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+                val outPx = src[row + (x - r).coerceIn(0, w - 1)]
+                val inPx = src[row + (x + r + 1).coerceIn(0, w - 1)]
+                rSum += ((inPx shr 16) and 0xFF) - ((outPx shr 16) and 0xFF)
+                gSum += ((inPx shr 8) and 0xFF) - ((outPx shr 8) and 0xFF)
+                bSum += (inPx and 0xFF) - (outPx and 0xFF)
+            }
+        }
+        // Vertical pass
+        for (x in 0 until w) {
+            var rSum = 0; var gSum = 0; var bSum = 0
+            for (i in -r..r) {
+                val p = tmp[i.coerceIn(0, h - 1) * w + x]
+                rSum += (p shr 16) and 0xFF
+                gSum += (p shr 8) and 0xFF
+                bSum += p and 0xFF
+            }
+            for (y in 0 until h) {
+                src[y * w + x] = (0xFF shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+                val outPx = tmp[(y - r).coerceIn(0, h - 1) * w + x]
+                val inPx = tmp[(y + r + 1).coerceIn(0, h - 1) * w + x]
+                rSum += ((inPx shr 16) and 0xFF) - ((outPx shr 16) and 0xFF)
+                gSum += ((inPx shr 8) and 0xFF) - ((outPx shr 8) and 0xFF)
+                bSum += (inPx and 0xFF) - (outPx and 0xFF)
+            }
+        }
+    }
+    bitmap.setPixels(src, 0, w, 0, 0, w, h)
+}
+
+private fun loadArtwork(context: Context, imageUrl: String, sizePx: Int = COVER_DECODE_PX, onLoaded: (Bitmap) -> Unit): CustomTarget<Bitmap> =
     Glide.with(context.applicationContext)
         .asBitmap()
         .load(imageUrl)
-        .override(COVER_DECODE_PX, COVER_DECODE_PX) // the same decode as the colours of the player: Glide reuses it
-        .disallowHardwareConfig() // Palette needs pixel access
+        .override(sizePx, sizePx)
+        .disallowHardwareConfig() // Palette / blur needs pixel access
         .into(object : CustomTarget<Bitmap>() {
             override fun onResourceReady(resource: Bitmap, transition: Transition<in Bitmap>?) = onLoaded(resource)
             override fun onLoadCleared(placeholder: Drawable?) = Unit
