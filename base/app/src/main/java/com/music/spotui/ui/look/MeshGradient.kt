@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -303,7 +304,7 @@ fun PreBlurredArtworkBackdrop(
             val copy = bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: return@loadArtwork
             job = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
                 boxBlurInPlace(copy, radius = 14, passes = 3)
-                val img = androidx.compose.ui.graphics.asImageBitmap(copy)
+                val img = copy.asImageBitmap()
                 preBlurredCache.put(imageUrl, img)
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { blurred = img }
             }

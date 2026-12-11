@@ -449,7 +449,7 @@ internal fun TvMiniEqualizer(
 ) {
     val reduceMotion = LocalReduceMotion.current
     val totalWidth = barWidth * 3 + barSpacing * 2
-    if (!isPlaying || reduceMotion) {
+    if (!isPlaying || reduceMotion == true) {
         Canvas(modifier = modifier.size(width = totalWidth, height = maxHeight)) {
             val w = barWidth.toPx()
             val gap = barSpacing.toPx()
