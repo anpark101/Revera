@@ -89,6 +89,7 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -934,6 +935,8 @@ private fun PanelRow(
     var pressAt by remember { mutableStateOf(Offset.Zero) }
     var pressWidth by remember { mutableStateOf(0) }
     val density = LocalDensity.current
+    val context = LocalContext.current
+    val isTv = remember(context) { com.music.spotui.ui.tv.Tv.isTv(context) }
     val inactiveScale = if (tvOptimized) INACTIVE_SCALE_TV else INACTIVE_SCALE
     val scale = animateFloatAsState(
         targetValue = when {
@@ -1030,7 +1033,7 @@ private fun PanelRow(
         .secondaryClick(onHold)
         .lastPress { at, size -> pressAt = at; pressWidth = size.width }
         .combinedClickable(
-            enabled = synced || onHold != null || onPick != null, interactionSource = interaction, indication = null,
+            enabled = (!isTv || tvInteractive) && (synced || onHold != null || onPick != null), interactionSource = interaction, indication = null,
             onLongClick = onHold,
             onClick = {
                 if (onPick != null) onPick()

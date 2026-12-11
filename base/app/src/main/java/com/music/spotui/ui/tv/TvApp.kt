@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -203,8 +204,10 @@ fun TvApp() {
         var focusBeforePlayer by remember { mutableStateOf<FocusRequester?>(null) }
         var wasShowingNowPlaying by remember { mutableStateOf(false) }
         var enterContentTick by remember { mutableIntStateOf(0) }
+        var focusBeforeModal by remember { mutableStateOf<FocusRequester?>(null) }
 
         val tabFocus = remember { FocusRequester() }
+        val tabRequesters = remember { TvTab.entries.associateWith { FocusRequester() } }
         val contentFocus = remember { FocusRequester() }
         val detailFocus = remember { FocusRequester() }
         val homeFirstFocus = remember { FocusRequester() }
@@ -218,6 +221,11 @@ fun TvApp() {
         val currentTitle by Graph.currentSongState.title
         val isPlaying by Graph.currentSongState.playingState
         val labels = rememberTvTabLabels()
+
+        fun focusTab(tab: TvTab = currentTab): Boolean {
+            val target = tabRequesters[tab] ?: tabFocus
+            return runCatching { target.requestFocus() }.getOrDefault(false)
+        }
 
         fun openNowPlaying() {
             if (!showNowPlaying) {
@@ -261,13 +269,16 @@ fun TvApp() {
         }
 
         val onPlayed: () -> Unit = { openNowPlaying() }
-        val openSongMenu: (SongsModel) -> Unit = { song -> songMenu = song }
+        val openSongMenu: (SongsModel) -> Unit = { song ->
+            focusBeforeModal = chrome.lastFocused
+            songMenu = song
+        }
 
         // Initial launch focus on the floating top capsule bar
         LaunchedEffect(pinLocked) {
             if (!pinLocked) {
                 delay(60)
-                runCatching { tabFocus.requestFocus() }
+                focusTab(currentTab)
             }
         }
 
@@ -311,7 +322,7 @@ fun TvApp() {
                 }
                 if (!restored) {
                     chrome.contentScrolled = false
-                    runCatching { tabFocus.requestFocus() }
+                    focusTab(currentTab)
                 }
             }
         }
@@ -319,19 +330,19 @@ fun TvApp() {
         LaunchedEffect(focusToRestore) {
             val target = focusToRestore ?: return@LaunchedEffect
             focusToRestore = null
-            delay(50)
+            delay(45)
             val ok = runCatching { target.requestFocus() }.getOrDefault(false)
             if (!ok) {
                 chrome.contentScrolled = false
-                runCatching { tabFocus.requestFocus() }
+                focusTab(currentTab)
             }
         }
 
         BackHandler(enabled = blackout) { blackout = false }
-        BackHandler(enabled = !blackout && songMenu != null) { songMenu = null }
-        BackHandler(enabled = !blackout && songMenu == null && showNowPlaying) {
-            showNowPlaying = false
-            chrome.epoch++
+        BackHandler(enabled = !blackout && songMenu != null) {
+            songMenu = null
+            focusToRestore = focusBeforeModal ?: chrome.lastFocused
+            focusBeforeModal = null
         }
         BackHandler(enabled = !blackout && songMenu == null && !showNowPlaying && detailStack.isNotEmpty()) {
             detailStack.removeAt(detailStack.lastIndex)
@@ -346,9 +357,13 @@ fun TvApp() {
             if (!tabHasFocus) {
                 chrome.scrollToTopRequests++
                 chrome.contentScrolled = false
-                runCatching { tabFocus.requestFocus() }
+                if (!focusTab(currentTab) && currentTab != TvTab.Home) {
+                    hoverSelectTab(TvTab.Home)
+                    focusTab(TvTab.Home)
+                }
             } else {
                 hoverSelectTab(TvTab.Home)
+                focusTab(TvTab.Home)
             }
         }
 
@@ -362,6 +377,7 @@ fun TvApp() {
         )
 
         val activeDetail = detailStack.lastOrNull()
+        val activeTabRequester = tabRequesters[currentTab] ?: tabFocus
 
         Box(
             modifier = Modifier
@@ -376,8 +392,10 @@ fun TvApp() {
                         .fillMaxSize()
                         .graphicsLayer { alpha = if (covered) 0f else 1f }
                         .focusProperties {
-                            canFocus = !covered && !modalOpen
-                            onEnter = { if (covered || modalOpen) cancelFocusChange() }
+                            if (covered || modalOpen) {
+                                canFocus = false
+                                onEnter = { cancelFocusChange() }
+                            }
                         }
                         .focusGroup(),
                 ) {
@@ -387,8 +405,10 @@ fun TvApp() {
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (activeDetail == null) 1f else 0f }
                             .focusProperties {
-                                canFocus = !covered && !modalOpen && activeDetail == null
-                                onEnter = { if (covered || modalOpen || activeDetail != null) cancelFocusChange() }
+                                if (covered || modalOpen || activeDetail != null) {
+                                    canFocus = false
+                                    onEnter = { cancelFocusChange() }
+                                }
                             }
                             .focusGroup(),
                     ) {
@@ -396,7 +416,7 @@ fun TvApp() {
                             modifier = Modifier
                                 .fillMaxSize()
                                 .focusRequester(contentFocus)
-                                .focusProperties { up = tabFocus }
+                                .focusProperties { up = activeTabRequester }
                                 .focusGroup(),
                         ) {
                             stateHolder.SaveableStateProvider(currentTab.name) {
@@ -441,9 +461,11 @@ fun TvApp() {
                                     .fillMaxSize()
                                     .focusRequester(detailFocus)
                                     .focusProperties {
-                                        up = tabFocus
-                                        canFocus = !covered && !modalOpen
-                                        onEnter = { if (covered || modalOpen) cancelFocusChange() }
+                                        up = activeTabRequester
+                                        if (covered || modalOpen) {
+                                            canFocus = false
+                                            onEnter = { cancelFocusChange() }
+                                        }
                                     }
                                     .focusGroup(),
                             ) {
@@ -472,6 +494,7 @@ fun TvApp() {
                         onSelect = ::activateTab,
                         onHoverSelect = ::hoverSelectTab,
                         tabFocus = tabFocus,
+                        tabRequesters = tabRequesters,
                         contentFocus = if (activeDetail != null) detailFocus else contentFocus,
                         avatarUrl = ProfileCache.imageUrl,
                         autoSwitchTabs = detailStack.isEmpty(),
@@ -487,8 +510,10 @@ fun TvApp() {
                                 translationY = -(1f - barProgress) * 64.dp.toPx()
                             }
                             .focusProperties {
-                                canFocus = !covered && !modalOpen
-                                onEnter = { if (covered || modalOpen) cancelFocusChange() }
+                                if (covered || modalOpen) {
+                                    canFocus = false
+                                    onEnter = { cancelFocusChange() }
+                                }
                             }
                             .onFocusChanged { tabHasFocus = it.hasFocus },
                     )
@@ -506,8 +531,10 @@ fun TvApp() {
                     modifier = Modifier
                         .fillMaxSize()
                         .focusProperties {
-                            canFocus = showNowPlaying && !modalOpen
-                            onEnter = { if (!showNowPlaying || modalOpen) cancelFocusChange() }
+                            if (!showNowPlaying || modalOpen) {
+                                canFocus = false
+                                onEnter = { cancelFocusChange() }
+                            }
                         }
                         .focusGroup(),
                 ) {
@@ -549,7 +576,11 @@ fun TvApp() {
             if (activeSongMenu != null) {
                 TvSongMenuDialog(
                     song = activeSongMenu,
-                    onDismiss = { songMenu = null },
+                    onDismiss = {
+                        songMenu = null
+                        focusToRestore = focusBeforeModal ?: chrome.lastFocused
+                        focusBeforeModal = null
+                    },
                     onPlayNow = {
                         playTvSong(activeSongMenu, null, listOf(activeSongMenu))
                         openNowPlaying()
@@ -1154,7 +1185,6 @@ private fun TvLibrary(
                         } else {
                             val rows = remember(filtered, gridCols) { filtered.chunked(gridCols) }
                             val gridListState = rememberLazyListState()
-                            TvChromeScrollEffect(gridListState)
                             ProvideTvComfortScrolling(top = 19.dp, bottom = 36.dp) {
                                 LazyColumn(
                                     state = gridListState,
@@ -1432,7 +1462,8 @@ private fun TvSearch(
                 capitalization = KeyboardCapitalization.Words,
                 onImeAction = { submitSearch() },
                 modifier = Modifier
-                    .width(576.dp)
+                    .widthIn(max = 576.dp)
+                    .fillMaxWidth()
                     .focusRequester(fieldFocus),
             )
             if (found != null) {

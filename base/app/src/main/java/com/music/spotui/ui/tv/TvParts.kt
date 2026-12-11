@@ -1444,6 +1444,13 @@ internal fun TvOverlayDialog(
             .zIndex(20f)
             .graphicsLayer { alpha = progress }
             .background(Color(0xF2111113))
+            .focusProperties {
+                up = FocusRequester.Cancel
+                down = FocusRequester.Cancel
+                left = FocusRequester.Cancel
+                right = FocusRequester.Cancel
+            }
+            .focusGroup()
             .pointerInput(Unit) { detectTapGestures { onDismissRequest() } },
         contentAlignment = Alignment.Center,
     ) {
@@ -1570,6 +1577,7 @@ internal fun TvTopBar(
     modifier: Modifier = Modifier,
     onHoverSelect: ((TvTab) -> Unit)? = null,
     tabFocus: FocusRequester? = null,
+    tabRequesters: Map<TvTab, FocusRequester> = emptyMap(),
     contentFocus: FocusRequester? = null,
     avatarUrl: String? = null,
     autoSwitchTabs: Boolean = false,
@@ -1583,6 +1591,14 @@ internal fun TvTopBar(
         Modifier.focusProperties { down = contentFocus }
     } else {
         Modifier
+    }
+    val activeRequester = tabRequesters[selected] ?: tabFocus
+
+    fun Modifier.attachTabRequester(tab: TvTab): Modifier {
+        val dedicated = tabRequesters[tab]
+        return this
+            .then(if (dedicated != null) Modifier.focusRequester(dedicated) else Modifier)
+            .then(if (tabFocus != null && selected == tab) Modifier.focusRequester(tabFocus) else Modifier)
     }
 
     BoxWithConstraints(
@@ -1628,10 +1644,8 @@ internal fun TvTopBar(
                 .clip(CircleShape)
                 .background(if (reduceTransparency) TvGlass.BarSolid else TvGlass.Bar)
                 .then(
-                    if (tabFocus != null) {
-                        Modifier.focusProperties {
-                            onEnter = { runCatching { tabFocus.requestFocus() } }
-                        }
+                    if (activeRequester != null) {
+                        Modifier.focusRestorer { activeRequester }
                     } else {
                         Modifier
                     },
@@ -1645,7 +1659,7 @@ internal fun TvTopBar(
             listOf(TvTab.Home, TvTab.Explore, TvTab.Library, TvTab.Extensions).forEach { tab ->
                 val interaction = remember { MutableInteractionSource() }
                 val focused by interaction.collectIsFocusedAsState()
-                if (autoSwitchTabs) {
+                if (autoSwitchTabs && tab != TvTab.Extensions) {
                     LaunchedEffect(focused) {
                         if (focused && selected != tab) {
                             delay(140)
@@ -1660,7 +1674,7 @@ internal fun TvTopBar(
                     onClick = { onSelect(tab) },
                     modifier = downToContent
                         .then(if (tab == TvTab.Home) Modifier.focusProperties { left = FocusRequester.Cancel } else Modifier)
-                        .then(if (tabFocus != null && selected == tab) Modifier.focusRequester(tabFocus) else Modifier),
+                        .attachTabRequester(tab),
                 )
             }
 
@@ -1697,51 +1711,25 @@ internal fun TvTopBar(
                 } else {
                     null
                 },
-                modifier = downToContent.then(
-                    if (tabFocus != null && selected == TvTab.NowPlaying) Modifier.focusRequester(tabFocus) else Modifier,
-                ),
+                modifier = downToContent.attachTabRequester(TvTab.NowPlaying),
             )
 
-            val searchInteraction = remember { MutableInteractionSource() }
-            val searchFocused by searchInteraction.collectIsFocusedAsState()
-            if (autoSwitchTabs) {
-                LaunchedEffect(searchFocused) {
-                    if (searchFocused && selected != TvTab.Search) {
-                        delay(140)
-                        (onHoverSelect ?: onSelect)(TvTab.Search)
-                    }
-                }
-            }
             TvTabIcon(
                 icon = Icons.Rounded.Search,
                 contentDescription = labels[TvTab.Search] ?: "Search",
                 selected = selected == TvTab.Search,
-                interactionSource = searchInteraction,
                 onClick = { onSelect(TvTab.Search) },
-                modifier = downToContent.then(
-                    if (tabFocus != null && selected == TvTab.Search) Modifier.focusRequester(tabFocus) else Modifier,
-                ),
+                modifier = downToContent.attachTabRequester(TvTab.Search),
             )
 
-            val settingsInteraction = remember { MutableInteractionSource() }
-            val settingsFocused by settingsInteraction.collectIsFocusedAsState()
-            if (autoSwitchTabs) {
-                LaunchedEffect(settingsFocused) {
-                    if (settingsFocused && selected != TvTab.Settings) {
-                        delay(140)
-                        (onHoverSelect ?: onSelect)(TvTab.Settings)
-                    }
-                }
-            }
             TvTabIcon(
                 icon = Icons.Rounded.Settings,
                 contentDescription = labels[TvTab.Settings] ?: "Settings",
                 selected = selected == TvTab.Settings,
-                interactionSource = settingsInteraction,
                 onClick = { onSelect(TvTab.Settings) },
                 modifier = downToContent
                     .then(if (!showSideChrome) Modifier.focusProperties { right = FocusRequester.Cancel } else Modifier)
-                    .then(if (tabFocus != null && selected == TvTab.Settings) Modifier.focusRequester(tabFocus) else Modifier),
+                    .attachTabRequester(TvTab.Settings),
             )
         }
     }

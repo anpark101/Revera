@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -59,6 +60,7 @@ import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -114,8 +116,15 @@ internal fun TvSettings(
     contentFocus: FocusRequester = remember { FocusRequester() },
 ) {
     val context = LocalContext.current
+    val chrome = LocalTvChrome.current
     val listState = rememberLazyListState()
-    TvChromeScrollEffect(listState)
+    TvChromePinned()
+
+    LaunchedEffect(chrome.scrollToTopRequests) {
+        if (chrome.scrollToTopRequests > 0) {
+            listState.scrollToItem(0)
+        }
+    }
 
     val zoomFocus = contentFocus
     val eqFocus = remember { FocusRequester() }
@@ -180,6 +189,24 @@ internal fun TvSettings(
     val accountName = ProfileCache.name?.takeIf { it.isNotBlank() } ?: "Signed in"
     val modalOpen = showZoomDialog || showEqDialog || tuneLyrics || showScrobbleDialog ||
         showDiscordDialog || showPinDialog || confirmSignOut
+    var wasModalOpen by remember { mutableStateOf(false) }
+    var focusBeforeModal by remember { mutableStateOf<FocusRequester?>(null) }
+
+    LaunchedEffect(modalOpen) {
+        if (modalOpen) {
+            if (!wasModalOpen) {
+                focusBeforeModal = chrome.lastFocused
+                wasModalOpen = true
+            }
+        } else if (wasModalOpen) {
+            wasModalOpen = false
+            kotlinx.coroutines.delay(45)
+            val target = focusBeforeModal ?: chrome.lastFocused ?: zoomFocus
+            focusBeforeModal = null
+            val ok = runCatching { target.requestFocus() }.getOrDefault(false)
+            if (!ok) runCatching { zoomFocus.requestFocus() }
+        }
+    }
 
     val eqSummaryValue = when {
         !EqualizerPref.enabled -> "Off"
@@ -195,7 +222,13 @@ internal fun TvSettings(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = !modalOpen }
+                .focusProperties {
+                    if (modalOpen) {
+                        canFocus = false
+                        onEnter = { cancelFocusChange() }
+                    }
+                }
+                .focusGroup()
                 .padding(
                     start = sideMargin,
                     end = sideMargin,

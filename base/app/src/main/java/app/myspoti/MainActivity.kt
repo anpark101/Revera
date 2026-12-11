@@ -81,6 +81,7 @@ internal fun sessionCheck(answer: Result<Boolean>): SessionCheck = answer.fold(
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var root: FrameLayout
+    private var composeView: ComposeView? = null
     private var signedIn by mutableStateOf(false)
     private var showingLogin by mutableStateOf(false)
     /** Back from Spotify's login, waiting for the session: a native loading screen, not the web page. */
@@ -131,6 +132,7 @@ class MainActivity : AppCompatActivity() {
         if (tv) setupNeeded = false
         root = FrameLayout(this)
         val compose = ComposeView(this).apply {
+            isFocusable = true
             setContent {
                 SpotuiTheme { com.music.spotui.ui.look.ProvideLook { com.music.spotui.ui.components.ProvideWindowSize {
                     val orientation = com.music.spotui.data.preferences.OrientationPref.mode
@@ -223,6 +225,7 @@ class MainActivity : AppCompatActivity() {
                 } } }
             }
         }
+        composeView = compose
         root.addView(compose, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
         // Haptics (buttons, likes, the debug icon) go through this window.
@@ -307,6 +310,12 @@ class MainActivity : AppCompatActivity() {
 
     // Ctrl + arrows before the pages: plain arrows move the keyboard focus there.
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (tv && !showingLogin && event.action == android.view.KeyEvent.ACTION_DOWN) {
+            val cv = composeView
+            if (cv != null && !cv.hasFocus()) {
+                cv.requestFocus()
+            }
+        }
         if (!tv && event.action == android.view.KeyEvent.ACTION_DOWN && event.isCtrlPressed && signedIn && !inPip &&
             (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
             && handleShortcut(event.keyCode, event)) return true
@@ -428,6 +437,7 @@ class MainActivity : AppCompatActivity() {
         // whole view tree) alive for the rest of the playback session.
         MyspotiRuntime.host.detach(root)
         com.music.spotui.di.YtmRuntime.detach(root)
+        composeView = null
         super.onDestroy()
     }
 
