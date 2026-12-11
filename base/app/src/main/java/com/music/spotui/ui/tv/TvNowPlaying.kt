@@ -665,7 +665,7 @@ private fun TvPlayerScreenContent(
             },
     ) {
         // Backdrop: pure black OLED or artwork-coloured mesh backdrop
-        if (display.playerBackdrop != TvPlayerBackdropStyle.AMOLED) {
+        if (display.playerBackdrop != TvPlayerBackdropStyle.OLED) {
             MeshGradientBackground(palette = palette, trackKey = state.coverUrl, animated = state.playing)
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)))
         }
