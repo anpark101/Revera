@@ -156,6 +156,7 @@ internal fun TvSongs(
         }
     }
 
+    val context = LocalContext.current
     val p = page
     val collectionKey = (p?.uri?.ifBlank { entry.uri } ?: entry.uri).ifBlank { entry.spotifyId }
     val sortOption = DetailSongSortPref.forCollection(collectionKey)
