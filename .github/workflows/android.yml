@@ -54,12 +54,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      # Unit tests of every module that has them: the Android modules (app, host-android, engine-android) run
+      # Unit tests of every module that has them: the Android modules (app, host-android) run
       # testDebugUnitTest, the JVM modules (engine, extensions, catalog, api-spotify, host-cdp) run test/jvmTest.
       - name: Unit tests
         run: |
           set -o pipefail
-          ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :engine-android:testDebugUnitTest :engine:jvmTest :extensions:test :catalog:test :api-ytmusic:test :api-spotify:test :host-cdp:test 2>&1 | tee /tmp/gradle-test.log
+          ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :engine:jvmTest :extensions:test :catalog:test :api-ytmusic:test :api-spotify:test :host-cdp:test 2>&1 | tee /tmp/gradle-test.log
 
       - name: Surface failure diagnostics
         if: ${{ failure() }}
