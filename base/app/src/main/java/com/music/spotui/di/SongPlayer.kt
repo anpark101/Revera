@@ -716,12 +716,12 @@ object SongPlayer {
      * [HIDDEN_SKIPS_MAX], and that song then plays.
      */
     private fun skipHidden(id: String, uri: String) {
-        val byHand = uri == playedByHand
-        if (!byHand) playedByHand = ""
-        if (byHand || !com.music.spotui.data.preferences.HiddenSongs.isHidden(id)) { hiddenSkipped.clear(); return }
+        playedByHand = ""
+        if (!com.music.spotui.data.preferences.HiddenSongs.isHidden(id)) { hiddenSkipped.clear(); return }
         if (!hiddenSkipped.add(id) || hiddenSkipped.size > HIDDEN_SKIPS_MAX) {
-            AppLog.d("hidden: only hidden songs left, $id plays")
-            hiddenSkipped.clear(); playedByHand = uri
+            AppLog.d("hidden: only hidden songs left, pausing $id")
+            hiddenSkipped.clear()
+            main.post { if (_nowPlaying.value.uri == uri && !LocalPlayer.active.value) pause(by = "all songs hidden") }
             return
         }
         AppLog.d("hidden: $id skipped (not interested)")
@@ -731,18 +731,26 @@ object SongPlayer {
     private const val HIDDEN_SKIPS_MAX = 30
 
     /**
-     * "Not interested": the song is kept in a list on this phone (nothing goes to Spotify), taken
-     * out of the queue, and skipped if it plays now. From then on lists skip it ([skipHidden]).
+     * "Not interested": the song is kept in a list on this device (nothing goes to Spotify), taken
+     * out of the queue, and skipped (or stopped when nothing unhidden remains) if it plays now.
      */
     fun hideSong(song: SongsModel) {
-        val id = song.spotifyTrackId
+        val id = com.music.spotui.data.preferences.HiddenSongs.extractTrackId(song)
         if (id.isBlank()) return
-        com.music.spotui.data.preferences.HiddenSongs.hide(Graph.app, song)
+        com.music.spotui.data.preferences.HiddenSongs.hide(Graph.app, song.copy(spotifyTrackId = id))
         Haptics.confirm()
         _queue.value.let { it.queued + it.nextUp }.filter { it.provider != LOCAL && it.uri == SPOTIFY_TRACK_PREFIX + id }.forEach(::removeFromQueue)
         LocalPlayer.upcoming().filter { LocalPlayer.spotifyIdOf(it.second) == id }.map { it.first }.sortedDescending().forEach(LocalPlayer::remove)
-        val playingNow = if (LocalPlayer.active.value) LocalPlayer.current()?.let(LocalPlayer::spotifyIdOf) == id else trackIdOf(_nowPlaying.value.uri) == id
-        if (playingNow) next(by = "not interested")
+        if (LocalPlayer.active.value) {
+            if (LocalPlayer.current()?.let(LocalPlayer::spotifyIdOf) == id) {
+                val hasNextUnblocked = LocalPlayer.upcoming().any {
+                    !com.music.spotui.data.preferences.HiddenSongs.isHidden(LocalPlayer.spotifyIdOf(it.second))
+                }
+                if (hasNextUnblocked) next(by = "not interested") else LocalPlayer.stop()
+            }
+        } else if (trackIdOf(_nowPlaying.value.uri) == id) {
+            next(by = "not interested")
+        }
     }
 
     /** The autoplay item already paused on, so it is paused once, not on every state. */
@@ -1390,22 +1398,38 @@ object SongPlayer {
         if (song.startsWith(com.music.spotui.data.catalog.CatalogRuntime.PLAY_PREFIX)) { playCatalogSong(song, context, askExtensions); return }
         val spoken = song.startsWith("episode:") || song.startsWith("chapter:")
         val routedId = if (spoken) null else spotifyTrackIdForPlayback(song)
+        val visibleSongs = songs?.filterNot(com.music.spotui.data.preferences.HiddenSongs::isHidden)
+        val visibleOrder = order?.filterNot { com.music.spotui.data.preferences.HiddenSongs.isHidden(trackIdOf(it)) }
+        if (routedId != null && com.music.spotui.data.preferences.HiddenSongs.isHidden(routedId)) {
+            val replacement = songs?.let { com.music.spotui.data.preferences.HiddenSongs.nextUnblocked(it, routedId) }
+            if (replacement != null) {
+                val repId = com.music.spotui.data.preferences.HiddenSongs.extractTrackId(replacement)
+                val repSong = replacement.url.takeIf { it.isNotBlank() } ?: (SPOTIFY_TRACK_PREFIX + repId)
+                playSong(repSong, context, contextUri, visibleOrder, 0L, visibleSongs, askExtensions, alone, spotifyFirst)
+                return
+            }
+            AppLog.d("hidden: $routedId refused (not interested)")
+            main.post {
+                android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.hide_song, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         if (_activeDevice.value == null && askExtensions && com.music.spotui.extensions.AudioRoute.asks(routedId, com.music.spotui.extensions.Extensions.hasAudioSource())) {
             val ctx = if (alone) "" else (contextUri ?: contextRegistry[song]).orEmpty()
             val shuffle = isShuffleOn()
             playThroughExtensions(
                 routedId!!,
-                songs?.firstOrNull { it.spotifyTrackId == routedId },
+                visibleSongs?.firstOrNull { it.spotifyTrackId == routedId },
                 knownContextName(ctx),
-                { playSong(song, context, contextUri, order, positionMs, askExtensions = false, alone = alone) },
-                songs = songs,
+                { playSong(song, context, contextUri, visibleOrder, positionMs, visibleSongs, askExtensions = false, alone = alone) },
+                songs = visibleSongs,
                 contextUri = ctx, spotifyFirst = spotifyFirst,
             ) { isLatest, shown ->
-                com.music.spotui.extensions.ExtensionAudio.route(routedId, songs, knownContextName(ctx), shuffle, ctx, isLatest, shown, positionMs ?: 0L)
+                com.music.spotui.extensions.ExtensionAudio.route(routedId, visibleSongs, knownContextName(ctx), shuffle, ctx, isLatest, shown, positionMs ?: 0L)
             }
             return
         }
-        if (routedId != null && refusedWithoutAccountPlayer(songs?.firstOrNull { it.spotifyTrackId == routedId }?.title, routedId)) return
+        if (routedId != null && refusedWithoutAccountPlayer(visibleSongs?.firstOrNull { it.spotifyTrackId == routedId }?.title, routedId)) return
         if (askExtensions && routedId != null) com.music.spotui.extensions.Extensions.audioSkipped()?.let {
             AppLog.d("audio: $it, Spotify plays $routedId")
         }
@@ -1417,7 +1441,7 @@ object SongPlayer {
         val ctx = if (alone) null else contextUri ?: contextRegistry[song]
         // What a smart shuffle ending brings back: the order of the last play that was not one.
         if (ctx != null) {
-            val sent = order?.takeIf { ctx == contextUri }
+            val sent = visibleOrder?.takeIf { ctx == contextUri }
             playedOrder = ctx to sent
             if (com.music.spotui.ui.screens.SmartShuffle.on.value != ctx) { plainOrder = ctx to AppShuffle.unshuffled(ctx, sent); smartPlayed = null }
             else if (sent != null) smartPlayed = ctx
@@ -1428,7 +1452,7 @@ object SongPlayer {
             playChecked(itemUri, isLatest) {
                 Log.d(TAG, "playing $itemUri in ${ctx ?: "no context"}: ${queueTag()}")
                 if (ctx != null) {
-                    val sent = order?.takeIf { ctx == contextUri }
+                    val sent = visibleOrder?.takeIf { ctx == contextUri }
                     api.player.play(ctx, trackUri = itemUri, index = rowIndex(song, ctx, sent), positionMs = positionMs, order = sent)
                 }
                 else api.player.play(itemUri, positionMs = positionMs)
@@ -2603,22 +2627,31 @@ object SongPlayer {
      */
     fun shufflePlay(songs: List<SongsModel>, askExtensions: Boolean = true) {
         if (songs.isEmpty()) return
+        val visible = songs.filterNot(com.music.spotui.data.preferences.HiddenSongs::isHidden)
+        if (visible.isEmpty()) {
+            main.post {
+                android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.hide_song, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         invalidateHandoff()
-        val first = if (askExtensions && com.music.spotui.extensions.Extensions.hasAudioSource()) com.music.spotui.extensions.AudioRoute.shufflePick(songs) else null
+        val first = if (askExtensions && com.music.spotui.extensions.Extensions.hasAudioSource()) {
+            com.music.spotui.extensions.AudioRoute.shufflePick(visible, isHidden = com.music.spotui.data.preferences.HiddenSongs::isHidden)
+        } else null
         if (askExtensions && first == null) com.music.spotui.extensions.Extensions.audioSkipped()?.let {
             AppLog.d("audio: $it, Spotify shuffles the list")
         }
         if (first != null) {
-            val ctx = contextRegistry[songs.first().url].orEmpty()
-            playThroughExtensions(first.spotifyTrackId, first, knownContextName(ctx), { shufflePlay(songs, askExtensions = false) }, songs = songs, contextUri = ctx, spotifyFirst = false) { isLatest, _ ->
-                com.music.spotui.extensions.ExtensionAudio.playList(songs, first, knownContextName(ctx), true, ctx, isLatest)
+            val ctx = contextRegistry[visible.first().url].orEmpty()
+            playThroughExtensions(first.spotifyTrackId, first, knownContextName(ctx), { shufflePlay(visible, askExtensions = false) }, songs = visible, contextUri = ctx, spotifyFirst = false) { isLatest, _ ->
+                com.music.spotui.extensions.ExtensionAudio.playList(visible, first, knownContextName(ctx), true, ctx, isLatest)
             }
             return
         }
-        if (refusedWithoutAccountPlayer(songs.first().title, songs.first().spotifyTrackId)) return
+        if (refusedWithoutAccountPlayer(visible.first().title, visible.first().spotifyTrackId)) return
         routeAsk.incrementAndGet(); routingState.value = null
         LocalPlayer.stop()
-        val ctx = contextRegistry[songs.first().url]
+        val ctx = contextRegistry[visible.first().url]
         cancelBurst()
         intendPlaying()
         transport {
@@ -2630,7 +2663,7 @@ object SongPlayer {
                 // SHUFFLE_QUEUE_MAX tracks: the queue is the user's Spotify queue,
                 // which outlives this list and follows them to every device, so
                 // queuing all of Liked Songs would bury whatever they play next.
-                val order = songs.shuffled().take(SHUFFLE_QUEUE_MAX)
+                val order = visible.shuffled().take(SHUFFLE_QUEUE_MAX)
                 api.player.play(order.first().url)
                 if (order.size > 1) api.player.addToQueue(order.drop(1).map { it.url })
             } else {
@@ -3605,14 +3638,14 @@ object SongPlayer {
 
     /** "Play next": first in the queue, right after the current track. */
     fun playNext(trackId: String) {
-        if (trackId.isBlank()) return
+        if (trackId.isBlank() || com.music.spotui.data.preferences.HiddenSongs.isHidden(trackId)) return
         Haptics.confirm()
         if (LocalPlayer.active.value) { localQueue(trackId, next = true); return }
         command { api.player.playNext(listOf(SPOTIFY_TRACK_PREFIX + trackId)) }
     }
 
     fun addToQueue(trackId: String) {
-        if (trackId.isBlank()) return
+        if (trackId.isBlank() || com.music.spotui.data.preferences.HiddenSongs.isHidden(trackId)) return
         Haptics.confirm()
         if (LocalPlayer.active.value) { localQueue(trackId, next = false); return }
         command { api.player.addToQueue(listOf(SPOTIFY_TRACK_PREFIX + trackId)) }
@@ -3646,7 +3679,7 @@ object SongPlayer {
         Haptics.confirm()
         scope.launch {
             val local = LocalPlayer.active.value
-            val rows = songs.filter { it.playable && !it.isUnmatchedLocal }
+            val rows = songs.filter { it.playable && !it.isUnmatchedLocal && !com.music.spotui.data.preferences.HiddenSongs.isHidden(it) }
             val files = if (local && rows.any { it.isDeviceFile })
                 runCatching { com.music.spotui.data.local.LocalMusic.tracks(Graph.app) }.getOrDefault(emptyList()).associateBy { com.music.spotui.data.local.LocalFileMatch.key(it) }
             else emptyMap()

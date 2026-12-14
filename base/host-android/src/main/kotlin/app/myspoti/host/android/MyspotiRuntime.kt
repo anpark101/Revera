@@ -81,6 +81,12 @@ object MyspotiRuntime {
         spotify.bridge.verbose = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         pageHeld = held
         spotify.bridge.onCallUnready = { loadOnDemand() }
+        spotify.http.onStaleToken = {
+            if (!host.loginRequired.value && !host.licenseLimited() && host.online.value) {
+                AppLog.d("spotify: web token stayed expired after refresh, reloading page")
+                host.reload()
+            }
+        }
         host.onPageLoaded = { scope.launch { spotify.onPageLoaded() } }
         host.onPageStarting = { spotify.onPageStarting() }
         spotify.player.reloadHost = { host.reload() }
@@ -97,7 +103,8 @@ object MyspotiRuntime {
                 // The native engine playing the account's songs: the page is their remote only, idle
                 // as when paused (it ran at full speed for the length of every engine play).
                 val engine = spotify.player.audio?.let { it.on && it.holdsPlayback } == true
-                !ready || login || ad || elsewhere || (s != null && !s.isPaused && !engine)
+                val webMirror = spotify.player.mirroring && !engine
+                !ready || login || ad || elsewhere || webMirror || (s != null && !s.isPaused && !engine)
             }.distinctUntilChanged().collect { host.setUseful(it) }
         }
         spotify.player.recoveryHeld = { host.licenseLimited() || host.loginRequired.value || !host.online.value }

@@ -232,7 +232,16 @@ class NativeEngine(
         val licenceLatencyMs: Long,
     )
 
+    @kotlin.concurrent.Volatile private var lastDealerRxMs = 0L
+    @kotlin.concurrent.Volatile private var closing = false
+
     private fun emit(e: EngineEvent) { _events.tryEmit(e) }
+
+    private fun dealerLost(why: String) {
+        if (closing) return
+        emit(EngineEvent.Failure(why))
+        runCatching { socket?.close() }
+    }
 
     // ---------------------------------------------------------------- start / stop
 
@@ -241,6 +250,8 @@ class NativeEngine(
      * `PUT connect-state/v1/devices/hobs_*`: the order measured on every page load.
      */
     suspend fun start() {
+        closing = false
+        lastDealerRxMs = env.nowMs()
         val ap = EngineJson.decodeFromString(ApResolveResponse.serializer(), sp.send("GET", EngineConfig.APRESOLVE, HeaderProfile.NONE).text())
         val dealer = ap.dealer.firstOrNull()?.substringBefore(':') ?: throw EngineException.Protocol("apresolve: no dealer")
         spclient = "https://" + (ap.spclient.firstOrNull()?.substringBefore(':') ?: throw EngineException.Protocol("apresolve: no spclient"))
@@ -264,7 +275,21 @@ class NativeEngine(
             }
         }
         jobs += scope.launch { readDealer(ws) }
-        jobs += scope.launch { while (true) { delay(30_000); runCatching { ws.send("""{"type":"ping"}""") } } }
+        jobs += scope.launch {
+            while (true) {
+                delay(DEALER_PING_MS)
+                if (closing) break
+                val now = env.nowMs()
+                if (lastDealerRxMs > 0L && now - lastDealerRxMs > DEALER_STALE_MS) {
+                    dealerLost("dealer silent for ${(now - lastDealerRxMs) / 1000} s")
+                    break
+                }
+                if (runCatching { ws.send("""{"type":"ping"}""") }.isFailure) {
+                    dealerLost("dealer ping send failed")
+                    break
+                }
+            }
+        }
 
         val correlation = tokens.clientToken().deviceId
         val reg = sp.send(
@@ -288,6 +313,7 @@ class NativeEngine(
 
     /** Leaves like a closing tab: finalizes the current track, then the two DELETEs of SESSION.md. */
     suspend fun close() = lock.withLock {
+        closing = true
         takeLookahead()
         // A report the server refuses must not keep the device registered and the socket open.
         current?.let { runCatching { finalize(it, "endplay", null) }; player.stop() }
@@ -321,6 +347,7 @@ class NativeEngine(
     private suspend fun awaitConnectionId(ws: WebSocketConnection): String {
         while (true) {
             val text = ws.receive() ?: throw EngineException.Protocol("dealer closed before its connection id")
+            lastDealerRxMs = env.nowMs()
             val f = runCatching { EngineJson.decodeFromString(DealerFrame.serializer(), text) }.getOrNull() ?: continue
             val id = f.headers?.entries?.firstOrNull { it.key.equals("spotify-connection-id", true) }?.value
             if (id != null) return id
@@ -330,9 +357,10 @@ class NativeEngine(
     private suspend fun readDealer(ws: WebSocketConnection) {
         while (true) {
             val text = ws.receive() ?: break
+            lastDealerRxMs = env.nowMs()
             runCatching { handleDealerFrame(text) }.onFailure { emit(EngineEvent.Failure("dealer: ${it.message}")) }
         }
-        emit(EngineEvent.Disconnected)
+        if (!closing) emit(EngineEvent.Disconnected)
     }
 
     // ---------------------------------------------------------------- user commands
@@ -487,6 +515,9 @@ class NativeEngine(
                 }
             } else {
                 commandLock.unlock()
+            }
+            if ((t as? EngineException.HttpStatus)?.status in setOf(404, 410)) {
+                dealerLost("command $endpoint lost device (${(t as EngineException.HttpStatus).status})")
             }
             throw t
         }
@@ -980,7 +1011,9 @@ class NativeEngine(
 
     /** Resolves and licenses the track `advance` (else `skip_next`) leads to, so a skip starts at once. */
     private fun preloadNext(p: Playback) {
-        if (p.preloaded) return
+        // An unheard listen mirror gains nothing from preloading Spotify's next state, which often
+        // differs from the local player's next track and would only consume Widevine licences.
+        if (p.preloaded || lowestQuality) return
         p.preloaded = true
         val sm = machine ?: return
         val state = sm.states.firstOrNull { it.id == p.stateId } ?: return
@@ -1039,6 +1072,10 @@ class NativeEngine(
                 body = body.toString().encodeToByteArray(), contentType = "application/json",
             )
         } catch (e: EngineException.HttpStatus) {
+            if (e.status in setOf(404, 410) && debugSource != "deregister") {
+                dealerLost("state $debugSource lost device (${e.status})")
+                return
+            }
             if (e.status in 400..499 && e.status != 401 && e.status != 429) {
                 emit(EngineEvent.Failure("state $debugSource refused (${e.status}): ${e.body.take(160)}"))
                 return
@@ -1072,5 +1109,7 @@ class NativeEngine(
     companion object {
         const val STARTED_AFTER_MS = 1_000L
         private const val COMMAND_ACK_TIMEOUT_MS = 2_500L
+        private const val DEALER_PING_MS = 30_000L
+        private const val DEALER_STALE_MS = 90_000L
     }
 }

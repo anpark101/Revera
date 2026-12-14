@@ -582,8 +582,9 @@ fun TvApp() {
                         focusBeforeModal = null
                     },
                     onPlayNow = {
-                        playTvSong(activeSongMenu, null, listOf(activeSongMenu))
-                        openNowPlaying()
+                        if (playTvSong(activeSongMenu, null, listOf(activeSongMenu))) {
+                            openNowPlaying()
+                        }
                     },
                     onAddToQueue = {
                         val trackId = activeSongMenu.spotifyTrackId.ifBlank {
@@ -1128,15 +1129,40 @@ private fun TvLibrary(
                                 durationMs = t.durationMs.toInt(),
                             )
                         },
+                        onLongPressSong = onLongPressSong,
                         onPlayIndex = { idx, shuffle ->
-                            if (offlineTracks.isNotEmpty()) {
-                                LocalPlayer.play(
-                                    offlineTracks.map(OfflineStore::toLocalTrack),
-                                    idx,
-                                    shuffle = shuffle,
-                                    context = context.getString(R.string.collection_downloaded),
+                            val picked = offlineTracks.getOrNull(idx)
+                            if (!shuffle && picked != null && com.music.spotui.data.preferences.HiddenSongs.isHidden(picked.trackId)) {
+                                onLongPressSong?.invoke(
+                                    SongsModel(
+                                        id = picked.trackId.hashCode(),
+                                        title = picked.title,
+                                        album = picked.album,
+                                        singer = picked.artist,
+                                        coverUri = picked.coverUrl,
+                                        url = "spotify:track:${picked.trackId}",
+                                        spotifyTrackId = picked.trackId,
+                                        durationMs = picked.durationMs.toInt(),
+                                    ),
                                 )
-                                onPlayed()
+                            } else {
+                                val visible = offlineTracks.filterNot { com.music.spotui.data.preferences.HiddenSongs.isHidden(it.trackId) }
+                                if (visible.isNotEmpty()) {
+                                    val startIdx = if (shuffle) {
+                                        visible.indices.random()
+                                    } else if (picked != null) {
+                                        visible.indexOfFirst { it.trackId == picked.trackId }.coerceAtLeast(0)
+                                    } else 0
+                                    LocalPlayer.play(
+                                        visible.map(OfflineStore::toLocalTrack),
+                                        startIdx,
+                                        shuffle = shuffle,
+                                        context = context.getString(R.string.collection_downloaded),
+                                    )
+                                    onPlayed()
+                                } else if (offlineTracks.isNotEmpty()) {
+                                    android.widget.Toast.makeText(context, R.string.hide_song, android.widget.Toast.LENGTH_SHORT).show()
+                                }
                             }
                         },
                     )
@@ -1287,15 +1313,15 @@ private fun TvLibrarySongsPane(
                     TvActionRow(
                         initialFocusPlay = false,
                         onPlay = {
-                            songs.firstOrNull()?.let {
-                                playTvSong(it, contextUri, songs)
-                                onPlayed()
+                            val visible = songs.filterNot(com.music.spotui.data.preferences.HiddenSongs::isHidden)
+                            visible.firstOrNull()?.let {
+                                if (playTvSong(it, contextUri, visible)) onPlayed()
                             }
                         },
                         onShuffle = {
-                            if (songs.isNotEmpty()) {
-                                playTvSong(songs.random(), contextUri, songs)
-                                onPlayed()
+                            val visible = songs.filterNot(com.music.spotui.data.preferences.HiddenSongs::isHidden)
+                            if (visible.isNotEmpty()) {
+                                if (playTvSong(visible.random(), contextUri, visible)) onPlayed()
                             }
                         },
                     )
@@ -1310,8 +1336,11 @@ private fun TvLibrarySongsPane(
                     showArtwork = true,
                     onLongClick = onLongPressSong?.let { h -> { h(song) } },
                     onClick = {
-                        playTvSong(song, contextUri, songs)
-                        onPlayed()
+                        if (com.music.spotui.data.preferences.HiddenSongs.isHidden(song)) {
+                            onLongPressSong?.invoke(song)
+                        } else if (playTvSong(song, contextUri, songs)) {
+                            onPlayed()
+                        }
                     },
                 )
             }
@@ -1322,6 +1351,7 @@ private fun TvLibrarySongsPane(
 @Composable
 private fun TvDownloadedPane(
     tracks: List<SongsModel>,
+    onLongPressSong: ((SongsModel) -> Unit)? = null,
     onPlayIndex: (Int, Boolean) -> Unit,
 ) {
     if (tracks.isEmpty()) {
@@ -1357,6 +1387,7 @@ private fun TvDownloadedPane(
                 TvSongRow(
                     song = song,
                     showArtwork = true,
+                    onLongClick = onLongPressSong?.let { h -> { h(song) } },
                     onClick = { onPlayIndex(idx, false) },
                 )
             }
@@ -1496,8 +1527,12 @@ private fun TvSearch(
                 f = f,
                 onOpen = onOpen,
                 onSong = { s ->
-                    playTvSong(s, null, f.songs.ifEmpty { listOf(s) })
-                    onPlayed()
+                    if (com.music.spotui.data.preferences.HiddenSongs.isHidden(s)) {
+                        onLongPressSong?.invoke(s)
+                            ?: android.widget.Toast.makeText(context, R.string.hide_song, android.widget.Toast.LENGTH_SHORT).show()
+                    } else if (playTvSong(s, null, f.songs.ifEmpty { listOf(s) })) {
+                        onPlayed()
+                    }
                 },
                 filter = filter,
                 topPadding = 4.dp,
@@ -1773,15 +1808,18 @@ internal fun formatMs(ms: Long): String {
     return "%d:%02d".format(s / 60, s % 60)
 }
 
-internal fun playTvSong(song: SongsModel, contextUri: String?, songs: List<SongsModel>) {
-    SongPlayer.playSong(song.url, contextUri = contextUri, songs = songs)
+internal fun playTvSong(song: SongsModel, contextUri: String?, songs: List<SongsModel>): Boolean {
+    if (com.music.spotui.data.preferences.HiddenSongs.isHidden(song)) return false
+    val visible = songs.filterNot(com.music.spotui.data.preferences.HiddenSongs::isHidden)
+    SongPlayer.playSong(song.url, contextUri = contextUri, songs = visible.ifEmpty { listOf(song) })
     Graph.currentSongState.updateSongState(
         song.coverUri,
         song.title,
         song.singer,
         true,
         song.id,
-        songs.indexOf(song).coerceAtLeast(0),
+        visible.indexOf(song).coerceAtLeast(0),
         song.album,
     )
+    return true
 }

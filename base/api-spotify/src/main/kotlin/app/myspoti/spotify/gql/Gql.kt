@@ -6,10 +6,12 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -107,6 +109,10 @@ class SpotifyHttp(
     private val lock = Mutex()
     private var web: WebToken? = null
     private var client: ClientToken? = null
+    private var forceNextWebRefresh = false
+
+    /** Optional recovery hook invoked when the page keeps returning an already-expired user token. */
+    @Volatile var onStaleToken: (() -> Unit)? = null
 
     /**
      * Another account's device id (each account kept here has its own, so Spotify is not shown
@@ -119,7 +125,11 @@ class SpotifyHttp(
     }
 
     /** Drops the cached web token (it belongs to one account); the client token is kept. */
-    suspend fun forgetWebToken() = lock.withLock { web = null; runCatching { tokenStore?.save(storedKey(), "") } }
+    suspend fun forgetWebToken(forceRefresh: Boolean = false) = lock.withLock {
+        web = null
+        if (forceRefresh) forceNextWebRefresh = true
+        runCatching { tokenStore?.save(storedKey(), "") }
+    }
 
     /** The credentials [send] uses, for a client on another HTTP stack (the native playback engine). */
     class Credentials(
@@ -139,7 +149,7 @@ class SpotifyHttp(
      * the page holds the web token, this class mints only the client token, as before.
      */
     suspend fun credentials(forceRefresh: Boolean = false): Credentials {
-        if (forceRefresh) forgetWebToken()
+        if (forceRefresh) forgetWebToken(forceRefresh = true)
         val (w, c) = tokens()
         return Credentials(w.access, w.expiresAtMs, w.clientId, w.appVersion, c.value, deviceId)
     }
@@ -183,28 +193,62 @@ class SpotifyHttp(
         return web?.let { !it.anonymous && it.expiresAtMs - now > 60_000 } == true || storedWebToken(now) != null
     }
 
+    private suspend fun askBridgeToken(force: Boolean): WebToken {
+        val args = if (force) buildJsonObject { put("force", true) } else JsonObject(emptyMap())
+        val raw = try {
+            bridge.call("token.get", args)
+        } catch (e: BridgeException) {
+            // At the ~1 h mark the WebView may be waking on demand or rebuilding after a renderer kill.
+            if (!bridge.ready.value) {
+                bridge.onCallUnready?.invoke()
+                val up = withTimeoutOrNull(BRIDGE_READY_WAIT_MS) { bridge.ready.first { it } }
+                if (up == true) bridge.call("token.get", args) else throw e
+            } else throw e
+        }
+        val t = raw.jsonObject
+        // A page that answers without a field (a build that changed) is a bridge error, not a crash.
+        fun field(name: String): JsonPrimitive = t[name] as? JsonPrimitive ?: throw BridgeException("token.get: no $name")
+        return WebToken(
+            access = field("accessToken").content,
+            expiresAtMs = field("expiresAtMs").long,
+            clientId = field("clientId").content,
+            appVersion = field("appVersion").content,
+            anonymous = t["isAnonymous"]?.jsonPrimitive?.contentOrNull == "true",
+        )
+    }
+
     /** The account's token, fetched again only when the cached one is missing or stale. */
     private suspend fun webToken(): WebToken {
         val now = System.currentTimeMillis()
-        return web?.takeIf { it.expiresAtMs - now > 60_000 } ?: storedWebToken(now)?.also { web = it } ?: run {
-            val t = bridge.call("token.get").jsonObject
-            // A page that answers without a field (a build that changed) is a bridge error, not a crash.
-            fun field(name: String): JsonPrimitive = t[name] as? JsonPrimitive ?: throw BridgeException("token.get: no $name")
-            WebToken(
-                access = field("accessToken").content,
-                expiresAtMs = field("expiresAtMs").long,
-                clientId = field("clientId").content,
-                appVersion = field("appVersion").content,
-                anonymous = t["isAnonymous"]?.jsonPrimitive?.contentOrNull == "true",
-            ).also { w ->
-                web = w
-                if (!w.anonymous) runCatching {
-                    tokenStore?.save(storedKey(), buildJsonObject {
-                        put("access", w.access); put("expiresAtMs", w.expiresAtMs); put("clientId", w.clientId); put("appVersion", w.appVersion)
-                    }.toString())
+        if (!forceNextWebRefresh) {
+            web?.takeIf { it.expiresAtMs - now > 60_000 }?.let { return it }
+            storedWebToken(now)?.also { web = it }?.let { return it }
+        }
+        val force = forceNextWebRefresh
+        forceNextWebRefresh = false
+        var fresh = askBridgeToken(force)
+        val afterFirst = System.currentTimeMillis()
+        if (!fresh.anonymous && fresh.expiresAtMs - afterFirst <= 30_000 && !force) {
+            fresh = askBridgeToken(force = true)
+        }
+        if (!fresh.anonymous && fresh.expiresAtMs - System.currentTimeMillis() <= 5_000) {
+            val reload = onStaleToken
+            if (reload != null) {
+                val beforeGen = bridge.pagesGone
+                reload.invoke()
+                val reloaded = withTimeoutOrNull(BRIDGE_READY_WAIT_MS) {
+                    bridge.ready.first { it && bridge.pagesGone > beforeGen }
                 }
+                if (reloaded == true) fresh = askBridgeToken(force = true)
             }
         }
+        web = fresh
+        if (!fresh.anonymous && fresh.expiresAtMs - System.currentTimeMillis() > 60_000) runCatching {
+            tokenStore?.save(storedKey(), buildJsonObject {
+                put("access", fresh.access); put("expiresAtMs", fresh.expiresAtMs); put("clientId", fresh.clientId); put("appVersion", fresh.appVersion)
+            }.toString())
+        }
+        return fresh
     }
 
     /** Sends a request with browser headers. Returns the status and body text. */
@@ -232,7 +276,7 @@ class SpotifyHttp(
         // (log seen: an extension asked for a skipped-to song 10 s late, behind its ISRC lookup).
         // Writes still run to their end: a caller gone must not leave one half sent.
         val result = if (method == "GET") call.executeCancellable() else withContext(Dispatchers.IO) { call.execute().use { it.code to it.body.string() } }
-        if (result.first == 401) lock.withLock { web = null; runCatching { tokenStore?.save(storedKey(), "") } }
+        if (result.first == 401) lock.withLock { web = null; forceNextWebRefresh = true; runCatching { tokenStore?.save(storedKey(), "") } }
         return result
     }
 
@@ -401,6 +445,8 @@ class SpotifyHttp(
 
         /** How long a signed-in check answers from the token just fetched (see isSignedIn). */
         const val SIGNED_IN_FRESH_MS = 10_000L
+        /** How long [webToken] waits for a reloading or on-demand WebView bridge to come up. */
+        private const val BRIDGE_READY_WAIT_MS = 15_000L
         const val JSON_TYPE = "application/json;charset=UTF-8"
         const val USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"

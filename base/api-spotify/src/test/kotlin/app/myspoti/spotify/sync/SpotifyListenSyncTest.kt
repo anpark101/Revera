@@ -390,4 +390,24 @@ class SpotifyListenSyncTest {
         r.sync.onProviderState(r.page.state.value!!); runCurrent()
         assertEquals(2, r.page.calls.count { it.startsWith("play ") && b in it }, r.page.calls.toString())
     }
+
+    @Test fun `a restarted engine reporting null state retries and backs off instead of stalling`() = runTest {
+        val r = rig(own = true)
+        r.host.now = live(idA, at = 0)
+        r.sync.onLocal(r.host.now!!)
+        advanceTimeBy(SpotifyListenSync.START_COALESCE_MS + 1); runCurrent()
+        assertEquals(1, r.page.calls.count { it.startsWith("play ") && a in it })
+        // Engine reported no state at all (e.g. token refresh / dealer drop): recheck retries once, then backs off.
+        advanceTimeBy(SpotifyListenSync.PLAY_ECHO_MS + 500); runCurrent()
+        assertEquals(2, r.page.calls.count { it.startsWith("play ") && a in it }, r.page.calls.toString())
+        advanceTimeBy(SpotifyListenSync.PLAY_ECHO_MS + 500); runCurrent()
+        assertEquals(a, r.sync.status().failedUri)
+        // After backoff elapses, it automatically retries and lands once the engine answers.
+        advanceTimeBy(app.myspoti.api.sync.ListenSyncRules.backoffMs(0) + 500); runCurrent()
+        assertEquals(3, r.page.calls.count { it.startsWith("play ") && a in it }, r.page.calls.toString())
+        r.page.state.value = state(a, paused = false, at = r.host.local()!!.positionMs, time = testScheduler.currentTime)
+        runCurrent()
+        assertTrue(r.sync.status().landed)
+        assertEquals(null, r.sync.status().failedUri)
+    }
 }

@@ -40,14 +40,17 @@ import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.ui.platform.LocalContext
 import com.music.spotui.data.preferences.DetailSongSortPref
+import com.music.spotui.data.preferences.HiddenSongs
 import com.music.spotui.data.preferences.PinnedPlaylistsPref
 import com.music.spotui.data.preferences.SongSortOption
 import androidx.compose.material3.Icon
@@ -167,22 +170,31 @@ internal fun TvSongs(
                 entry = entry,
                 p = p.copy(tracks = orderedTracks),
                 onPlay = {
-                    orderedTracks.firstOrNull()?.let {
+                    val visible = orderedTracks.filterNot(HiddenSongs::isHidden)
+                    val first = visible.firstOrNull()
+                    if (first != null) {
                         vm.updateShuffleState(false)
-                        playTvSong(it, p.uri, orderedTracks)
-                        onPlayed()
+                        if (playTvSong(first, p.uri, visible)) onPlayed()
+                    } else if (orderedTracks.isNotEmpty()) {
+                        android.widget.Toast.makeText(context, R.string.hide_song, android.widget.Toast.LENGTH_SHORT).show()
                     }
                 },
                 onShuffle = {
-                    if (orderedTracks.isNotEmpty()) {
+                    val visible = orderedTracks.filterNot(HiddenSongs::isHidden)
+                    if (visible.isNotEmpty()) {
                         vm.updateShuffleState(true)
-                        playTvSong(orderedTracks.random(), p.uri, orderedTracks)
-                        onPlayed()
+                        if (playTvSong(visible.random(), p.uri, visible)) onPlayed()
+                    } else if (orderedTracks.isNotEmpty()) {
+                        android.widget.Toast.makeText(context, R.string.hide_song, android.widget.Toast.LENGTH_SHORT).show()
                     }
                 },
                 onSong = { s ->
-                    playTvSong(s, p.uri, orderedTracks)
-                    onPlayed()
+                    if (HiddenSongs.isHidden(s)) {
+                        onLongPressSong?.invoke(s)
+                            ?: android.widget.Toast.makeText(context, R.string.hide_song, android.widget.Toast.LENGTH_SHORT).show()
+                    } else if (playTvSong(s, p.uri, orderedTracks)) {
+                        onPlayed()
+                    }
                 },
                 onLongPressSong = onLongPressSong,
             )
@@ -526,6 +538,7 @@ internal fun TvTrackLine(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val isHidden = HiddenSongs.isHidden(song)
     val primary = if (focused) TvGlass.OnPlatter else TvGlass.TextPrimary
     val secondary = if (focused) TvGlass.OnPlatterSecondary else TvGlass.TextSecondary
     val showCover = number == null
@@ -535,6 +548,7 @@ internal fun TvTrackLine(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(if (showCover) 46.dp else 43.dp)
+                .graphicsLayer { alpha = if (isHidden && !focused) 0.42f else 1f }
                 .tvLift(interaction, RoundedCornerShape(10.dp), focusedScale = 1.02f, elevation = 10.dp)
                 .tvPlatter(interaction, resting = Color.Transparent)
                 .tvClick(interaction, onLongClick = onLongClick, onClick = onClick)
@@ -592,6 +606,15 @@ internal fun TvTrackLine(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+
+            if (isHidden) {
+                Icon(
+                    imageVector = Icons.Rounded.Block,
+                    contentDescription = null,
+                    tint = secondary,
+                    modifier = Modifier.size(16.dp),
+                )
             }
 
             if (song.durationMs > 0) {
@@ -654,24 +677,26 @@ internal fun TvArtist(
             onOpen = onOpen,
             onLongPressSong = onLongPressSong,
             onShuffle = {
-                val songs = o.topTracks.map { it.song }
-                if (songs.isNotEmpty()) {
-                    val pick = songs.random()
+                val allSongs = o.topTracks.map { it.song }
+                val visible = allSongs.filterNot(HiddenSongs::isHidden)
+                if (visible.isNotEmpty()) {
+                    val pick = visible.random()
                     vm.updateShuffleState(true)
-                    vm.updateQueue(songs)
-                    SongPlayer.playSong(pick.url, contextUri = "spotify:artist:${o.id}", songs = songs)
-                    vm.updateSongState(pick.coverUri, pick.title, pick.singer, true, pick.id, songs.indexOf(pick).coerceAtLeast(0))
-                    onPlayed()
+                    vm.updateQueue(visible)
+                    if (playTvSong(pick, "spotify:artist:${o.id}", visible)) onPlayed()
                 }
             },
             onPlayTrack = { index ->
                 val songs = o.topTracks.map { it.song }
                 val s = songs.getOrNull(index) ?: return@TvArtistPage
+                if (HiddenSongs.isHidden(s)) {
+                    onLongPressSong?.invoke(s)
+                    return@TvArtistPage
+                }
+                val visible = songs.filterNot(HiddenSongs::isHidden)
                 vm.updateShuffleState(false)
-                vm.updateQueue(songs)
-                SongPlayer.playSong(s.url, contextUri = "spotify:artist:${o.id}", songs = songs)
-                vm.updateSongState(s.coverUri, s.title, s.singer, true, s.id, index)
-                onPlayed()
+                vm.updateQueue(visible)
+                if (playTvSong(s, "spotify:artist:${o.id}", visible)) onPlayed()
             },
         )
     }
@@ -1157,8 +1182,12 @@ internal fun TvSongMenuDialog(
     onAddToQueue: () -> Unit,
     onGoToArtist: (() -> Unit)? = null,
     onGoToAlbum: (() -> Unit)? = null,
+    onToggleNotInterested: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val sleepEndsAt by SongPlayer.sleepEndsAt
+    val trackId = HiddenSongs.extractTrackId(song)
+    val hidden = HiddenSongs.isHidden(trackId)
     TvOverlayDialog(
         onDismissRequest = onDismiss,
         title = song.title,
@@ -1168,17 +1197,36 @@ internal fun TvSongMenuDialog(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            TvListRow(
-                title = stringResource(R.string.immersive_player_play),
-                leadingIcon = Icons.Rounded.PlayArrow,
-                onClick = { onPlayNow(); onDismiss() },
-                modifier = Modifier.tvInitialFocus(),
-            )
-            TvListRow(
-                title = "Add to Queue",
-                leadingIcon = Icons.AutoMirrored.Rounded.QueueMusic,
-                onClick = { onAddToQueue(); onDismiss() },
-            )
+            if (!hidden) {
+                TvListRow(
+                    title = stringResource(R.string.immersive_player_play),
+                    leadingIcon = Icons.Rounded.PlayArrow,
+                    onClick = { onPlayNow(); onDismiss() },
+                    modifier = Modifier.tvInitialFocus(),
+                )
+                TvListRow(
+                    title = "Add to Queue",
+                    leadingIcon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    onClick = { onAddToQueue(); onDismiss() },
+                )
+            }
+            if (trackId.isNotBlank()) {
+                TvListRow(
+                    title = stringResource(if (hidden) R.string.show_song_again else R.string.hide_song),
+                    leadingIcon = if (hidden) Icons.Rounded.Restore else Icons.Rounded.Block,
+                    onClick = {
+                        if (onToggleNotInterested != null) {
+                            onToggleNotInterested()
+                        } else if (hidden) {
+                            HiddenSongs.show(context, trackId)
+                        } else {
+                            SongPlayer.hideSong(song)
+                        }
+                        onDismiss()
+                    },
+                    modifier = if (hidden) Modifier.tvInitialFocus() else Modifier,
+                )
+            }
             if (onGoToArtist != null) {
                 TvListRow(
                     title = "Go to Artist",

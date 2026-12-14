@@ -76,6 +76,28 @@ class ClientTokenStoreTest {
         } } finally { scope.cancel() }
     }
 
+    @Test fun aNearExpiredPageTokenForcesImmediateRefresh() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try { withTimeout(TEST_BOUND_MS) {
+            val forces = mutableListOf<Boolean>()
+            val host = object : BridgeHost {
+                override val messages = MutableSharedFlow<String>(extraBufferCapacity = 64)
+                override suspend fun evaluate(script: String) {
+                    val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""").find(script) ?: return
+                    val forced = "\"force\":true" in m.groupValues[3]
+                    forces += forced
+                    val exp = if (forced) System.currentTimeMillis() + 3_600_000 else System.currentTimeMillis() + 5_000
+                    val value = """{"accessToken":"${if (forced) "fresh" else "stale"}","expiresAtMs":$exp,"clientId":"c1","appVersion":"1.0","isAnonymous":false}"""
+                    messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":$value}""")
+                }
+            }
+            val sp = SpotifyHttp(http, Bridge(host, scope), deviceId = "dev-refresh")
+            val creds = sp.credentials()
+            assertEquals("fresh", creds.accessToken)
+            assertEquals(listOf(false, true), forces)
+        } } finally { scope.cancel() }
+    }
+
     private companion object {
         /** Each send answers in milliseconds here; a lost page answer would wait 20 s. */
         const val TEST_BOUND_MS = 5_000L

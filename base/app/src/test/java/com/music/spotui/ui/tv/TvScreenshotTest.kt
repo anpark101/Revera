@@ -226,6 +226,52 @@ class TvScreenshotTest {
         )) {}
     }
 
+    @Test fun songMenuNotInterestedRemote() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val target = songs[2] // "spotify:track:3"
+        com.music.spotui.data.preferences.HiddenSongs.show(ctx, "3")
+        try {
+            var openMenu = true
+            rule.mainClock.autoAdvance = false
+            rule.setContent {
+                val show = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+                openMenu = show.value
+                RemoteMode {
+                    TvFrame(TvTab.Library, {}) {
+                        if (show.value) {
+                            TvSongMenuDialog(
+                                song = target,
+                                onDismiss = { show.value = false },
+                                onPlayNow = {},
+                                onAddToQueue = {},
+                                onToggleNotInterested = {
+                                    if (com.music.spotui.data.preferences.HiddenSongs.isHidden("3")) {
+                                        com.music.spotui.data.preferences.HiddenSongs.show(ctx, "3")
+                                    } else {
+                                        com.music.spotui.data.preferences.HiddenSongs.hide(ctx, target)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            rule.mainClock.advanceTimeBy(600)
+
+            val hideLabel = ctx.getString(R.string.hide_song)
+            focus(hideLabel)
+            rule.mainClock.advanceTimeBy(200)
+            rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
+            rule.mainClock.advanceTimeBy(300)
+
+            assertEquals(true, com.music.spotui.data.preferences.HiddenSongs.isHidden("3"))
+            assertEquals(false, openMenu)
+        } finally {
+            com.music.spotui.data.preferences.HiddenSongs.show(ctx, "3")
+            com.music.spotui.data.preferences.HiddenSongs.justHidden = null
+        }
+    }
+
     /** Stands in for the lyrics panel, which needs the engine. */
     @Composable
     private fun FakeLyrics(modifier: Modifier) {

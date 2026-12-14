@@ -250,9 +250,12 @@ class Media3DrmPlayer(
         ensureCertificate(licence)
         withContext(appDispatcher) { holdDrm() }
         withContext(appDispatcher) {
+            if (released) return@withContext
             val preloaded = preloads.containsKey(media.fileId)
-            // Items neither current nor preloaded are dropped with their buffers.
-            items.keys.retainAll(setOf(item.uri.toString()) + preloads.keys.mapNotNull { id -> items.values.firstOrNull { it.media.fileId == id }?.uri?.toString() })
+            // Any preload for an unchosen next track must release its Widevine session and CDN
+            // buffer now; otherwise long sessions exhaust the device's hardware MediaDrm sessions.
+            releasePreloadsExcept(media.fileId)
+            items.keys.retainAll(setOf(item.uri.toString()))
             current = item
             currentUri = item.uri.toString()
             loadedSent = false; endedSent = false; status = null; seekPending = false
@@ -286,10 +289,25 @@ class Media3DrmPlayer(
             val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC)
                 .setDrmInitData(DrmInitData(DrmInitData.SchemeData(C.WIDEVINE_UUID, MimeTypes.VIDEO_MP4, pssh))).build()
             withContext(appDispatcher) {
-                if (preloads.containsKey(media.fileId)) return@withContext
+                if (released || preloads.containsKey(media.fileId)) return@withContext
+                releasePreloadsExcept(media.fileId)
+                items.keys.retainAll(setOfNotNull(currentUri, item.uri.toString()))
                 val session = withContext(Handler(exo.playbackLooper).asCoroutineDispatcher()) { drm.acquireSession(null, format) }
-                if (session != null) preloads[media.fileId] = session
+                if (session != null) {
+                    if (released) releaseOnPlayback(session) else preloads[media.fileId] = session
+                }
                 log("preload ${media.trackUri}: first segment in memory, licence requested")
+            }
+        }
+    }
+
+    private fun releasePreloadsExcept(keepFileId: String?) {
+        val it = preloads.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (e.key != keepFileId) {
+                it.remove()
+                releaseOnPlayback(e.value)
             }
         }
     }

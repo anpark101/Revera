@@ -72,6 +72,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
@@ -1084,6 +1085,7 @@ internal fun TvSongRow(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val isHidden = com.music.spotui.data.preferences.HiddenSongs.isHidden(song)
     val primary = if (focused) TvGlass.OnPlatter else TvGlass.TextPrimary
     val secondary = if (focused) TvGlass.OnPlatterSecondary else TvGlass.TextSecondary
 
@@ -1091,6 +1093,7 @@ internal fun TvSongRow(
         modifier = modifier
             .fillMaxWidth()
             .height(if (showArtwork) 48.dp else 42.dp)
+            .graphicsLayer { alpha = if (isHidden && !focused) 0.42f else 1f }
             .tvLift(interaction, RoundedCornerShape(10.dp), focusedScale = 1.025f, elevation = 10.dp)
             .tvPlatter(interaction, resting = Color.Transparent)
             .tvClick(interaction, onLongClick = onLongClick, onClick = onClick)
@@ -1148,6 +1151,14 @@ internal fun TvSongRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (isHidden) {
+            Icon(
+                imageVector = Icons.Rounded.Block,
+                contentDescription = null,
+                tint = secondary,
+                modifier = Modifier.size(15.dp),
+            )
         }
         if (song.durationMs > 0) {
             Text(text = formatMs(song.durationMs.toLong()), style = TvType.Caption, color = secondary)

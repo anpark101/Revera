@@ -54,6 +54,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
@@ -123,7 +124,9 @@ import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import androidx.navigation.compose.rememberNavController
 import app.myspoti.engine.R
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.AutoplayPref
+import com.music.spotui.data.preferences.HiddenSongs
 import com.music.spotui.data.preferences.TvLyricsOptimizedPref
 import com.music.spotui.di.Graph
 import com.music.spotui.di.NerdStats
@@ -1858,6 +1861,32 @@ private fun TvNowPlayingActionMenuDialog(
                     onDismiss()
                 },
             )
+            val currentTrackId = state.song?.let(HiddenSongs::extractTrackId)?.takeIf { it.isNotBlank() } ?: state.trackId
+            if (!state.isEpisode && currentTrackId.isNotBlank()) {
+                val context = LocalContext.current
+                val isHidden = HiddenSongs.isHidden(currentTrackId)
+                TvListRow(
+                    title = stringResource(if (isHidden) R.string.show_song_again else R.string.hide_song),
+                    trailingIcon = Icons.Rounded.Block,
+                    onClick = {
+                        if (isHidden) {
+                            HiddenSongs.show(context, currentTrackId)
+                        } else {
+                            val targetSong = state.song?.copy(spotifyTrackId = currentTrackId) ?: SongsModel(
+                                id = currentTrackId.hashCode(),
+                                title = state.title,
+                                album = state.album,
+                                singer = state.artist,
+                                coverUri = state.coverUrl,
+                                url = "spotify:track:$currentTrackId",
+                                spotifyTrackId = currentTrackId,
+                            )
+                            SongPlayer.hideSong(targetSong)
+                        }
+                        onDismiss()
+                    },
+                )
+            }
             TvListRow(
                 title = stringResource(R.string.lyrics_appearance_title),
                 trailingIcon = Icons.Rounded.FormatSize,

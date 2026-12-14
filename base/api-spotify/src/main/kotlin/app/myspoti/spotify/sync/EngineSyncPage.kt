@@ -185,20 +185,39 @@ class EngineSyncPage(
     override suspend fun setMirroring(on: Boolean) {
         mirroring = on
         engine.mirrorHeld(on)
-        if (on) prepared() else engine.current.value?.lowestQuality = false
+        if (on) {
+            if (runCatching { prepared() }.onFailure { log("engine not ready at mirror start: ${it.message}") }.isFailure) {
+                dropped()
+            }
+        } else {
+            restart?.cancel()
+            restart = null
+            _ready.value = true
+            engine.current.value?.lowestQuality = false
+        }
     }
 
     override suspend fun setLocalMute(on: Boolean) {
         muted = on
-        if (on) prepared().setMuted(true) else engine.current.value?.setMuted(false)
+        if (on) runCatching { prepared().setMuted(true) } else engine.current.value?.setMuted(false)
     }
 
     override suspend fun play(contextUri: Uri, trackUri: Uri?, positionMs: Long) {
-        val e = prepared()
+        val e = try {
+            prepared()
+        } catch (t: Throwable) {
+            if (mirroring) dropped()
+            throw t
+        }
         val target = trackUri ?: contextUri
         val t0 = wallNow()
         val since = e.clockMs()
-        e.play(contextUri, trackUri?.takeIf { it != contextUri })
+        try {
+            e.play(contextUri, trackUri?.takeIf { it != contextUri })
+        } catch (t: Throwable) {
+            if (mirroring && engine.current.value == null) dropped()
+            throw t
+        }
         if (positionMs <= ListenSyncRules.DRIFT_MS) return
         // The play command carries no position (none measured): the song is moved there once it is
         // loaded and reported here (a seek before that report put the account's previous song back),

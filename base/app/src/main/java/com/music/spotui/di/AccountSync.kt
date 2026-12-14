@@ -101,12 +101,19 @@ object AccountSync {
             val key = key()
             val previous = lastKey
             lastKey = key
-            if (previous != null && previous != key) made[previous]?.stop(
+            val old = if (previous != null && previous != key) made[previous] else null
+            old?.stop(
                 if (key == SPOTIFY_ENGINE) "the mirror moves to the native engine" else "the mirror moves to the page (the native engine is off or left aside)",
             )
             val sync = made[key] ?: make(key).also { sync -> made[key] = sync; if (attachedAll) sync.attach() }
-            // Moved in the middle of a song: this one looks at the local player now, not at its next event.
-            if (previous != null && previous != key) sync.refresh()
+            // Moved in the middle of a song: wait for the previous backend's teardown so its pause
+            // does not race the new backend's first play on Spotify Connect.
+            if (old != null) {
+                MyspotiRuntime.scope.launch {
+                    old.awaitEnded()
+                    if (lastKey == key) sync.refresh()
+                }
+            }
             return sync
         }
 

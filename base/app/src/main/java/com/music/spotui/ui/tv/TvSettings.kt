@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Contrast
@@ -88,6 +89,7 @@ import com.music.spotui.data.preferences.ConnectMirrorPref
 import com.music.spotui.data.preferences.CrossfadePref
 import com.music.spotui.data.preferences.EqualizerPref
 import com.music.spotui.data.preferences.GeniusPref
+import com.music.spotui.data.preferences.HiddenSongs
 import com.music.spotui.data.preferences.LyricsBlurPref
 import com.music.spotui.data.preferences.LyricsRomanizationPref
 import com.music.spotui.data.preferences.ReveraBackup
@@ -128,6 +130,7 @@ internal fun TvSettings(
 
     val zoomFocus = contentFocus
     val eqFocus = remember { FocusRequester() }
+    val hiddenFocus = remember { FocusRequester() }
     val syncFocus = remember { FocusRequester() }
     val scrobbleFocus = remember { FocusRequester() }
     val discordFocus = remember { FocusRequester() }
@@ -149,6 +152,7 @@ internal fun TvSettings(
 
     var showZoomDialog by remember { mutableStateOf(false) }
     var showEqDialog by remember { mutableStateOf(false) }
+    var showHiddenSongsDialog by remember { mutableStateOf(false) }
     var tuneLyrics by remember { mutableStateOf(false) }
     var showScrobbleDialog by remember { mutableStateOf(false) }
     var showDiscordDialog by remember { mutableStateOf(false) }
@@ -187,7 +191,7 @@ internal fun TvSettings(
     }
 
     val accountName = ProfileCache.name?.takeIf { it.isNotBlank() } ?: "Signed in"
-    val modalOpen = showZoomDialog || showEqDialog || tuneLyrics || showScrobbleDialog ||
+    val modalOpen = showZoomDialog || showEqDialog || showHiddenSongsDialog || tuneLyrics || showScrobbleDialog ||
         showDiscordDialog || showPinDialog || confirmSignOut
     var wasModalOpen by remember { mutableStateOf(false) }
     var focusBeforeModal by remember { mutableStateOf<FocusRequester?>(null) }
@@ -420,6 +424,18 @@ internal fun TvSettings(
                             onClick = { AutoplayPref.set(context, !AutoplayPref.on) },
                         )
                     }
+                    item(key = "hidden_songs") {
+                        val hiddenDetail = stringResource(R.string.hidden_songs_detail)
+                        val hiddenCount = HiddenSongs.songs.size
+                        TvListRow(
+                            title = stringResource(R.string.hidden_songs_title),
+                            value = if (hiddenCount == 0) "None" else "$hiddenCount",
+                            leadingIcon = Icons.Rounded.Block,
+                            onFocused = { blurb = hiddenDetail },
+                            onClick = { showHiddenSongsDialog = true },
+                            modifier = Modifier.focusRequester(hiddenFocus),
+                        )
+                    }
                     item(key = "crossfade") {
                         TvListRow(
                             title = "Crossfade",
@@ -634,6 +650,15 @@ internal fun TvSettings(
             )
         }
 
+        if (showHiddenSongsDialog) {
+            TvHiddenSongsDialog(
+                onDismiss = {
+                    showHiddenSongsDialog = false
+                    runCatching { hiddenFocus.requestFocus() }
+                },
+            )
+        }
+
         if (tuneLyrics) {
             TvLyricsTuneDialog {
                 tuneLyrics = false
@@ -732,3 +757,60 @@ internal fun cycleTvSleepTimer(current: Long?) {
     }
     SongPlayer.setSleepTimer(next)
 }
+
+@Composable
+private fun TvHiddenSongsDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val songs = HiddenSongs.songs
+    val firstRowFocus = remember { FocusRequester() }
+    val closeFocus = remember { FocusRequester() }
+
+    LaunchedEffect(songs.size) {
+        kotlinx.coroutines.delay(45)
+        if (songs.isNotEmpty()) {
+            runCatching { firstRowFocus.requestFocus() }
+        } else {
+            runCatching { closeFocus.requestFocus() }
+        }
+    }
+
+    TvOverlayDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.hidden_songs_title),
+        message = stringResource(R.string.hidden_songs_detail),
+        width = 500.dp,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (songs.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.hidden_songs_empty),
+                    style = TvType.Callout,
+                    color = TvGlass.TextSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                )
+            } else {
+                songs.forEachIndexed { index, item ->
+                    TvListRow(
+                        title = item.title.ifBlank { item.id },
+                        subtitle = item.singer.ifBlank { null },
+                        trailingIcon = Icons.Rounded.Restore,
+                        onClick = { HiddenSongs.show(context, item.id) },
+                        modifier = if (index == 0) Modifier.focusRequester(firstRowFocus) else Modifier,
+                    )
+                }
+            }
+            TvDialogButton(
+                text = "Done",
+                onClick = onDismiss,
+                modifier = Modifier.focusRequester(closeFocus),
+            )
+        }
+    }
+}
+

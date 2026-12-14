@@ -136,7 +136,10 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     private fun setAside(why: String) {
         asideUntil = System.currentTimeMillis() + ASIDE_MS
         log("left aside for ${ASIDE_MS / 60_000} min, the page plays: $why")
-        scope.launch { runCatching { stop() } }
+        scope.launch {
+            runCatching { stop() }
+            if (LocalPlayer.active.value) AccountSync.listen
+        }
     }
 
     private const val ASIDE_MS = 15 * 60_000L
@@ -175,7 +178,10 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
      * engine is muted by it: its songs are the mirror's, not the account's to show or follow.
      */
     @Volatile private var mirrorHolds = false
-    override fun mirrorHeld(on: Boolean) { mirrorHolds = on }
+    override fun mirrorHeld(on: Boolean) {
+        mirrorHolds = on
+        if (on) lastPlay = null
+    }
     override val mirrors: Boolean get() = engine?.let { mirrorHolds || it.muted } == true
 
     /**
@@ -453,7 +459,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         p.onPlayerPause = { why -> log("player paused itself: $why"); scope.launch { runCatching { e.pause() } } }
         scope.launch {
             e.now.collect { n ->
-                if (n != null && n.uri.startsWith("spotify:") && n.durationMs > 0) {
+                if (!mirrorHolds && !e.muted && n != null && n.uri.startsWith("spotify:") && n.durationMs > 0) {
                     val at = System.currentTimeMillis()
                     if (n.playing) {
                         pausedSince = 0L
@@ -469,17 +475,20 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 lastEvent = ev.toString().take(120)
                 log("event $ev")
                 if (ev is EngineEvent.Failure || ev is EngineEvent.Unauthorized) log("attention: $ev")
-                // The player itself failed (the licence refused, the file unreadable): the page takes over.
-                if (ev is EngineEvent.Failure && ev.message.startsWith("player:")) setAside(ev.message)
+                // The player itself failed (the licence refused, the file unreadable): the page takes over
+                // when audible here. While the listen mirror holds the engine, a single unplayable Spotify
+                // track must not disable the mirror engine for 15 min.
+                if (ev is EngineEvent.Failure && ev.message.startsWith("player:") && !mirrorHolds) setAside(ev.message)
                 // The dealer closed: no command reaches the engine any more. Register a fresh one
                 // and resume the song from where it stopped; otherwise the app sat on the last
                 // song while Spotify reported "paused" (reported after 15 songs on 27/11).
+                // When mirrorHolds is true, EngineSyncPage owns silent re-registration.
                 if (ev is EngineEvent.Disconnected) {
-                    val last = lastPlay
+                    val last = if (mirrorHolds) null else lastPlay
                     dropped(e)
                     if (last != null) scope.launch {
                         kotlinx.coroutines.delay(1_000)
-                        if (engine != null || !on) return@launch
+                        if (engine != null || !on || mirrorHolds) return@launch
                         runCatching {
                             log("dealer closed mid-song: registering again and resuming ${last.uri}")
                             val fresh = ready()
@@ -493,9 +502,8 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                     }
                 }
                 // Another device (a Web Player or the desktop app) took playback: bring the song
-                // back to this phone unless the user picked that device here. Without this the
-                // screen stayed on the last song while the other device played (reported twice).
-                if (ev is EngineEvent.PlaybackTaken && ev.uri != null && SongPlayer.chosenRemoteId == null) {
+                // back to this phone unless the user picked that device here (or the mirror owns Connect).
+                if (ev is EngineEvent.PlaybackTaken && !mirrorHolds && ev.uri != null && SongPlayer.chosenRemoteId == null) {
                     val takenUri = ev.uri.orEmpty()
                     val takenPosition = ev.positionMs
                     scope.launch {
@@ -503,7 +511,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                         if (at - lastTakeBackAt < TAKE_BACK_GAP_MS) return@launch
                         lastTakeBackAt = at
                         kotlinx.coroutines.delay(500)
-                        if (engine !== e || !on || SongPlayer.chosenRemoteId != null) return@launch
+                        if (engine !== e || !on || mirrorHolds || SongPlayer.chosenRemoteId != null) return@launch
                         runCatching {
                             log("playback taken by another device: bringing it back")
                             e.transfer("resume")
@@ -514,7 +522,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                         }.onFailure { log("taking playback back failed: ${it.message}") }
                     }
                 }
-                if (ev is EngineEvent.ContextEnded && com.music.spotui.data.preferences.AutoplayPref.on) {
+                if (ev is EngineEvent.ContextEnded && !mirrorHolds && com.music.spotui.data.preferences.AutoplayPref.on) {
                     val seed = ev.uri
                     scope.launch {
                         runCatching {
@@ -522,7 +530,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                             // context can clear "now" before this runs (another device taking
                             // playback), which used to skip autoplay and leave the app on its
                             // last song. Only a different song already playing here cancels it.
-                            fun stillOnEndedSong() = engine === e && e.now.value?.uri.let { it == null || it == seed }
+                            fun stillOnEndedSong() = !mirrorHolds && engine === e && e.now.value?.uri.let { it == null || it == seed }
                             if (!stillOnEndedSong()) return@runCatching
                             val radio = kotlinx.coroutines.withTimeout(10_000) {
                                 spotify.extras.radio(seed) ?: error("radio unavailable")
@@ -530,7 +538,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                             if (!stillOnEndedSong()) return@runCatching
                             val tracks = kotlinx.coroutines.withTimeout(10_000) {
                                 spotify.playlists.tracks(radio, 0, 30).items
-                            }.filter { it.uri != seed && it.uri.startsWith("spotify:track:") }
+                            }.filter {
+                                it.uri != seed &&
+                                    it.uri.startsWith("spotify:track:") &&
+                                    !com.music.spotui.data.preferences.HiddenSongs.isHidden(it.uri.substringAfterLast(':'))
+                            }
                             if (!stillOnEndedSong()) return@runCatching
                             val first = tracks.firstOrNull() ?: error("radio returned no next song")
                             log("autoplay: continuing in song radio")
@@ -545,8 +557,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                                 if (autoplayFallbackAt.size > 64) autoplayFallbackAt.clear()
                                 autoplayFallbackAt[seed] = now
                                 scope.launch {
-                                    runCatching { if (engine === e) e.play(seed) }
-                                        .onFailure { log("autoplay fallback failed: ${it.message}") }
+                                    runCatching {
+                                        if (engine === e && !mirrorHolds && !com.music.spotui.data.preferences.HiddenSongs.isHidden(seed.substringAfterLast(':'))) {
+                                            e.play(seed)
+                                        }
+                                    }.onFailure { log("autoplay fallback failed: ${it.message}") }
                                 }
                             }
                         }

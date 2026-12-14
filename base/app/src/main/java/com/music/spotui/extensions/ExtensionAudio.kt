@@ -158,6 +158,7 @@ object ExtensionAudio {
 
     /** Resolve in the ordinary provider order, without changing the active player or answer cache. */
     internal suspend fun prepareHandoff(trackId: String, songs: List<SongsModel>?, song: SongsModel?): Handoff? {
+        if (com.music.spotui.data.preferences.HiddenSongs.isHidden(trackId)) return null
         picking.incrementAndGet()
         try {
             return withContext(Dispatchers.IO) {
@@ -166,7 +167,8 @@ object ExtensionAudio {
                 if (!Extensions.awaitStarted(START_WAIT_MS)) return@withContext null
                 val info = Extensions.trackInfo(trackId, picked.title, picked.singer, picked.album, picked.durationMs.toLong(), picked.coverUri)
                 val stream = Extensions.audio(info) ?: return@withContext null
-                val (queue, index) = AudioRoute.queue(list, picked)
+                val (queue, index) = AudioRoute.queue(list, picked, com.music.spotui.data.preferences.HiddenSongs::isHidden)
+                if (queue.isEmpty()) return@withContext null
                 Handoff(queue.map(::localTrack), index, stream)
             }
         } finally {
@@ -190,7 +192,12 @@ object ExtensionAudio {
         if (com.music.spotui.di.SongPlayer.activeDevice.value != null) return
         val count = if (com.music.spotui.data.DataSaver.metered) 1 else 3
         songs.asSequence()
-            .filter { it.spotifyTrackId.isNotBlank() && it.playable && !OfflineStore.isDownloaded(it.spotifyTrackId) }
+            .filter {
+                it.spotifyTrackId.isNotBlank() &&
+                    it.playable &&
+                    !com.music.spotui.data.preferences.HiddenSongs.isHidden(it.spotifyTrackId) &&
+                    !OfflineStore.isDownloaded(it.spotifyTrackId)
+            }
             .filter { known[it.spotifyTrackId]?.fresh != true }
             .take(count).toList()
             .forEach { s ->
@@ -277,7 +284,7 @@ object ExtensionAudio {
         songs: List<SongsModel>, picked: SongsModel, context: String, shuffle: Boolean, contextUri: String = "",
         isLatest: () -> Boolean = { true }, startMs: Long = 0L,
     ): Boolean {
-        if (picked.spotifyTrackId.isBlank() || !Extensions.hasAudioSource()) return false
+        if (picked.spotifyTrackId.isBlank() || com.music.spotui.data.preferences.HiddenSongs.isHidden(picked.spotifyTrackId) || !Extensions.hasAudioSource()) return false
         // Another Spotify Connect device plays: the song goes there, played by Spotify.
         if (com.music.spotui.di.SongPlayer.activeDevice.value != null) return false
         // A song asked ahead (the next one of the queue) is not asked again: the extension would
@@ -313,7 +320,10 @@ object ExtensionAudio {
             AppLog.d("audio: ${picked.title} answered after a newer pick, not played")
             return true
         }
-        val (list, at) = withContext(Dispatchers.Default) { AudioRoute.queue(songs, picked) }
+        val (list, at) = withContext(Dispatchers.Default) {
+            AudioRoute.queue(songs, picked, com.music.spotui.data.preferences.HiddenSongs::isHidden)
+        }
+        if (list.isEmpty()) return true
         val tracks = withContext(Dispatchers.Default) { list.map(::localTrack) }
         return withContext(Dispatchers.Main) {
             isLatest().also {
@@ -327,7 +337,11 @@ object ExtensionAudio {
     suspend fun listGrew(uri: String, songs: List<SongsModel>) {
         if (!LocalPlayer.active.value || LocalPlayer.contextUri != uri) return
         val tracks = withContext(Dispatchers.Default) {
-            songs.filter { it.spotifyTrackId.isNotBlank() && it.playable }.distinctBy { it.spotifyTrackId }.map(::localTrack)
+            songs.filter {
+                it.spotifyTrackId.isNotBlank() &&
+                    it.playable &&
+                    !com.music.spotui.data.preferences.HiddenSongs.isHidden(it.spotifyTrackId)
+            }.distinctBy { it.spotifyTrackId }.map(::localTrack)
         }
         withContext(Dispatchers.Main) { LocalPlayer.listGrew(uri, tracks) }
     }
@@ -361,6 +375,7 @@ object ExtensionAudio {
      * download, else the extension's stream). False: neither has it, Spotify's queue takes it.
      */
     suspend fun enqueue(trackId: String, next: Boolean): Boolean {
+        if (com.music.spotui.data.preferences.HiddenSongs.isHidden(trackId)) return true
         val downloaded = OfflineStore.tracks[trackId]?.takeIf { OfflineStore.isDownloaded(trackId) }?.let(OfflineStore::toLocalTrack)
         val track = downloaded ?: if (Extensions.hasAudioSource()) lookup(trackId)?.let(::localTrack) else null
         track ?: return false
@@ -373,7 +388,8 @@ object ExtensionAudio {
      * else the extension's stream; null when neither has it, Spotify's queue takes it then.
      */
     fun queueTrack(s: SongsModel): LocalTrack? =
-        OfflineStore.tracks[s.spotifyTrackId]?.takeIf { OfflineStore.isDownloaded(s.spotifyTrackId) }?.let(OfflineStore::toLocalTrack)
+        if (com.music.spotui.data.preferences.HiddenSongs.isHidden(s)) null
+        else OfflineStore.tracks[s.spotifyTrackId]?.takeIf { OfflineStore.isDownloaded(s.spotifyTrackId) }?.let(OfflineStore::toLocalTrack)
             ?: if (Extensions.hasAudioSource()) localTrack(s) else null
 
     /** The song's title, artists, album and length from Spotify, for a play that knows only its uri. */

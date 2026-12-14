@@ -33,14 +33,22 @@ object AudioRoute {
     }
 
     /**
-     * The local player's queue: the playable songs with a Spotify id, once each, in order, and
-     * where the picked one is in it (it is kept even when marked unplayable: it was picked).
+     * The local player's queue: the playable, non-hidden songs with a Spotify id, once each, in
+     * order, and where the picked one is in it (if [picked] is hidden, advances to the next
+     * non-hidden song in [songs]; returns an empty list when every song is hidden).
      */
-    fun queue(songs: List<SongsModel>, picked: SongsModel): Pair<List<SongsModel>, Int> {
-        val list = songs.filter { it.spotifyTrackId.isNotBlank() && (it.playable || it.spotifyTrackId == picked.spotifyTrackId) }
+    fun queue(songs: List<SongsModel>, picked: SongsModel, isHidden: (String) -> Boolean = { false }): Pair<List<SongsModel>, Int> {
+        val chosen = if (!isHidden(picked.spotifyTrackId)) picked else {
+            val start = songs.indexOfFirst { it.spotifyTrackId == picked.spotifyTrackId }.coerceAtLeast(0)
+            (songs.indices).map { songs[(start + it) % songs.size] }
+                .firstOrNull { it.spotifyTrackId.isNotBlank() && it.playable && !isHidden(it.spotifyTrackId) }
+                ?: return emptyList<SongsModel>() to 0
+        }
+        val list = songs
+            .filter { it.spotifyTrackId.isNotBlank() && !isHidden(it.spotifyTrackId) && (it.playable || it.spotifyTrackId == chosen.spotifyTrackId) }
             .distinctBy { it.spotifyTrackId }
-            .ifEmpty { listOf(picked) }
-        return list to list.indexOfFirst { it.spotifyTrackId == picked.spotifyTrackId }.coerceAtLeast(0)
+            .ifEmpty { if (isHidden(chosen.spotifyTrackId)) emptyList() else listOf(chosen) }
+        return list to list.indexOfFirst { it.spotifyTrackId == chosen.spotifyTrackId }.coerceAtLeast(0)
     }
 
     /**
@@ -60,9 +68,9 @@ object AudioRoute {
     fun continues(fromExtensions: Boolean, lastId: String?, repeatAll: Boolean, autoplay: Boolean): Boolean =
         fromExtensions && !repeatAll && autoplay && !lastId.isNullOrBlank()
 
-    /** The songs the queue goes on with: [radio]'s playable ones with an id, once each, none of [queued] again. */
-    fun continuation(radio: List<SongsModel>, queued: Collection<String>): List<SongsModel> =
-        radio.filter { it.spotifyTrackId.isNotBlank() && it.playable && it.spotifyTrackId !in queued }.distinctBy { it.spotifyTrackId }
+    /** The songs the queue goes on with: [radio]'s playable ones with an id, once each, none of [queued] or hidden. */
+    fun continuation(radio: List<SongsModel>, queued: Collection<String>, isHidden: (String) -> Boolean = { false }): List<SongsModel> =
+        radio.filter { it.spotifyTrackId.isNotBlank() && it.playable && !isHidden(it.spotifyTrackId) && it.spotifyTrackId !in queued }.distinctBy { it.spotifyTrackId }
 
     /**
      * Opens the stream an extension gave: [ask] answers it (`again`: the cached answer is dropped
@@ -94,9 +102,13 @@ object AudioRoute {
     private fun refusal(e: Throwable, status: (Throwable) -> Int?): Int? =
         generateSequence(e) { it.cause }.take(8).mapNotNull(status).firstOrNull { it in REFUSED }
 
-    /** The first song of a shuffle play: any playable song with an id, or null (Spotify shuffles). */
-    fun shufflePick(songs: List<SongsModel>, random: kotlin.random.Random = kotlin.random.Random.Default): SongsModel? =
-        songs.filter { it.spotifyTrackId.isNotBlank() && it.playable }.randomOrNull(random)
+    /** The first song of a shuffle play: any playable, non-hidden song with an id, or null (Spotify shuffles). */
+    fun shufflePick(
+        songs: List<SongsModel>,
+        random: kotlin.random.Random = kotlin.random.Random.Default,
+        isHidden: (String) -> Boolean = { false },
+    ): SongsModel? =
+        songs.filter { it.spotifyTrackId.isNotBlank() && it.playable && !isHidden(it.spotifyTrackId) }.randomOrNull(random)
 
     /** True when [e] or one of its causes says no extension gave usable audio ([NoAudioException]). */
     fun isNoAudio(e: Throwable?): Boolean = generateSequence(e) { it.cause }.take(8).any { it is NoAudioException }

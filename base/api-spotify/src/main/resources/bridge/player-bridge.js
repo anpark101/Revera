@@ -597,8 +597,25 @@
     },
 
     // Web token for the HTTP API, refreshed by the page itself.
-    'token.get': async () => {
-      const t = await need().token.getToken();
+    'token.get': async a => {
+      const tp = need().token;
+      const force = !!(a && a.force);
+      if (force) {
+        for (const fn of ['_clearCachedAccessToken', 'clearCachedAccessToken', 'invalidateToken', 'refreshToken']) {
+          if (typeof tp[fn] === 'function') {
+            try { await tp[fn](); break; } catch (_) { /* try next */ }
+          }
+        }
+      }
+      let t = await tp.getToken(force ? true : undefined);
+      if (t && !t.isAnonymous && t.accessTokenExpirationTimestampMs - Date.now() <= 65000) {
+        for (const fn of ['refreshToken', '_clearCachedAccessToken', 'clearCachedAccessToken', 'invalidateToken']) {
+          if (typeof tp[fn] === 'function') {
+            try { await tp[fn](); break; } catch (_) { /* try next */ }
+          }
+        }
+        try { t = await tp.getToken(true) || t; } catch (_) { /* keep t */ }
+      }
       // clientId and appVersion let the host mint its own client token for direct HTTP calls.
       return t && {
         accessToken: t.accessToken,

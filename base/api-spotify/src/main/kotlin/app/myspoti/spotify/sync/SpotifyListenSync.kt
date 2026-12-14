@@ -330,7 +330,19 @@ class SpotifyListenSync(
         if (!running || !host.localActive || host.routing) return
         // Renewed meanwhile (the page answered late): looked at once that one is over.
         if (echo.quiet()) { recheck.schedule(echo.remainingMs() + RECHECK_SLACK_MS); return }
-        page.state.value?.let(::onProviderState)
+        val s = page.state.value
+        if (s?.item != null) {
+            onProviderState(s)
+        } else {
+            val w = want ?: return
+            if (w.paused || landed || pendingContext != null || !pageUsable() || page.licenceLimited() || clock() < adExpectedUntil) return
+            if (retries++ < MAX_RETRIES) {
+                log("the page reported no song for ${w.uri}: played again")
+                playNow(w.uri, w.uri)
+            } else {
+                backOff(w)
+            }
+        }
     }
 
     /**

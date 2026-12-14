@@ -22,13 +22,20 @@ internal class Resolver(
     private val config: EngineConfig,
     private val env: Environment,
 ) {
-    private val cache = HashMap<String, PlayableMedia>()
+    private val cache = LinkedHashMap<String, PlayableMedia>(32, 0.75f, true)
     var spclient: String = ""
 
     // Cache access is serialized by NativeEngine. Only fetch(), which does not touch it, runs in lookahead jobs.
     fun isFresh(media: PlayableMedia): Boolean = media.expiresAtMs - 60_000 > env.nowMs()
     fun cached(fileId: String): PlayableMedia? = cache[fileId]?.takeIf(::isFresh)
-    fun remember(media: PlayableMedia) { cache[media.fileId] = media }
+    fun remember(media: PlayableMedia) {
+        cache.entries.removeAll { !isFresh(it.value) }
+        cache[media.fileId] = media
+        while (cache.size > MAX_CACHED_FILES) {
+            val eldest = cache.keys.firstOrNull() ?: break
+            cache.remove(eldest)
+        }
+    }
 
     suspend fun resolve(track: SmTrack, file: ChosenFile): PlayableMedia =
         cached(file.fileId) ?: fetch(track, file).also(::remember)
@@ -61,6 +68,8 @@ internal class Resolver(
     }
 
     companion object {
+        private const val MAX_CACHED_FILES = 64
+
         /** Lists tried in order; the Web Player played `file_ids_mp4` when both lists were allowed. */
         private val LISTS = listOf("file_ids_mp4", "file_ids_mp4_dual")
 

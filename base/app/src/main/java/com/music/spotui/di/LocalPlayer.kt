@@ -560,9 +560,26 @@ object LocalPlayer {
     fun play(list: List<LocalTrack>, index: Int, shuffle: Boolean = false, context: String? = null, contextUri: String = "", startMs: Long = 0L, continues: Boolean = false, paused: Boolean = false) {
         MixedPlaylistQueue.clear()
         if (list.isEmpty()) return
+        val safeOrigin = index.coerceIn(0, list.lastIndex)
+        var chosenTrack: LocalTrack? = null
+        for (offset in list.indices) {
+            val candidate = list[(safeOrigin + offset) % list.size]
+            if (!com.music.spotui.data.preferences.HiddenSongs.isHidden(spotifyIdOf(candidate))) {
+                chosenTrack = candidate
+                break
+            }
+        }
+        val visibleList = list.filterNot { com.music.spotui.data.preferences.HiddenSongs.isHidden(spotifyIdOf(it)) }
+        if (chosenTrack == null || visibleList.isEmpty()) {
+            log("all songs in ${context ?: "list"} are hidden (not interested): not played")
+            stop()
+            return
+        }
+        val visibleIndex = visibleList.indexOfFirst { it === chosenTrack }.coerceAtLeast(0)
+        val effectiveStartMs = if (chosenTrack === list[safeOrigin]) startMs else 0L
         // Another song picked: repeat once was for the song left.
         val shown = SongPlayer.nowPlaying.value.uri.substringAfterLast(':')
-        val picked = list.getOrNull(index.coerceIn(0, list.lastIndex))?.let(::spotifyId).orEmpty()
+        val picked = spotifyId(chosenTrack)
         if (SongPlayer.repeatMode.value == LocalRepeat.ONCE && (picked.isBlank() || picked != shown)) {
             log("repeat once: cancelled (another song picked), back to off")
             SongPlayer.setRepeatMode(LocalRepeat.OFF)
@@ -570,10 +587,13 @@ object LocalPlayer {
         SongPlayer.pauseEngineForLocal()
         forgetRadio(); this.continues = continues
         // A station is a queue of its own: no Spotify songs after it, and its reconnect tries start afresh.
-        val isStation = list.singleOrNull()?.isRadio == true
+        val isStation = visibleList.singleOrNull()?.isRadio == true
         radioRetries = 0; handler.removeCallbacks(radioSteady)
         // Spotify's queued songs (the account's: maybe queued on another device or install) play first.
-        val (all, fromSpotify) = if (isStation) list to emptyList<LocalTrack>() else AccountSync.withRemoteQueue(list, index.coerceIn(0, list.lastIndex))
+        val (rawAll, rawFromSpotify) = if (isStation) visibleList to emptyList<LocalTrack>() else AccountSync.withRemoteQueue(visibleList, visibleIndex)
+        val fromSpotify = rawFromSpotify.filterNot { com.music.spotui.data.preferences.HiddenSongs.isHidden(spotifyIdOf(it)) }
+        val all = rawAll.filterNot { com.music.spotui.data.preferences.HiddenSongs.isHidden(spotifyIdOf(it)) }
+        if (all.isEmpty()) { stop(); return }
         tracks.clear(); tracks.addAll(all); unshuffled = null
         // An index kept from fading belonged to the list before: this one fades from its first song.
         noFadeFor = -1
@@ -583,7 +603,7 @@ object LocalPlayer {
         // too, as Spotify's shuffle does. Shuffling only the songs after the pick left the rest of
         // the list out (B6: 5 to 10 songs of a 40-song playlist queued, the shuffle button picks
         // a random song first). The list's order is kept for shuffle off.
-        val start = index.coerceIn(0, list.lastIndex)
+        val start = all.indexOfFirst { it === chosenTrack }.takeIf { it >= 0 } ?: visibleIndex.coerceIn(0, all.lastIndex)
         val whole = shuffle && !isStation && all.size > 1
         val order = if (whole) LocalQueueOrder.shuffledWhole(all, start, isQueued) { it.shuffled() } else all
         if (whole) { tracks.clear(); tracks.addAll(order); unshuffled = all.filterNot(isQueued) }
@@ -602,7 +622,7 @@ object LocalPlayer {
         // Timed (on the main thread, as Media3 wants): a long list's timeline is built here, the
         // hotspot of a 2.3.0 ANR (an audit asked for the measure before any change to it).
         val built = android.os.SystemClock.elapsedRealtime()
-        p.setMediaItems(order.map(::item), if (whole) 0 else start, startMs.coerceAtLeast(0L))
+        p.setMediaItems(order.map(::item), if (whole) 0 else start, effectiveStartMs.coerceAtLeast(0L))
         val took = android.os.SystemClock.elapsedRealtime() - built
         if (took >= 50) log("setMediaItems: ${order.size} songs in $took ms")
         p.prepare()
@@ -1881,6 +1901,7 @@ object LocalPlayer {
      * queued before it, ahead of the list's own next songs (as in Spotify's queue).
      */
     fun enqueue(t: LocalTrack, next: Boolean) {
+        if (com.music.spotui.data.preferences.HiddenSongs.isHidden(spotifyIdOf(t))) return
         val p = exo ?: return
         val at = LocalQueueOrder.insertIndex(tracks, p.currentMediaItemIndex, next, isQueued)
         queued += t
@@ -1896,8 +1917,8 @@ object LocalPlayer {
      */
     fun enqueueAll(list: List<LocalTrack>, next: Boolean) {
         val p = exo ?: return
-        if (list.isEmpty()) return
-        val songs = list.map { it.copy() }
+        val songs = list.filterNot { com.music.spotui.data.preferences.HiddenSongs.isHidden(spotifyIdOf(it)) }.map { it.copy() }
+        if (songs.isEmpty()) return
         val at = LocalQueueOrder.insertIndex(tracks, p.currentMediaItemIndex, next, isQueued)
         queued += songs
         p.addMediaItems(at, songs.map(::item))
@@ -1983,7 +2004,10 @@ object LocalPlayer {
         val p = exo ?: return
         if (!active.value || !continues || uri.isBlank() || listUri != uri) return
         val have = tracks.mapTo(HashSet(), ::spotifyId)
-        val more = songs.filter { t -> spotifyId(t).let { it.isNotBlank() && have.add(it) } }
+        val more = songs.filter { t ->
+            val id = spotifyId(t)
+            id.isNotBlank() && !com.music.spotui.data.preferences.HiddenSongs.isHidden(id) && have.add(id)
+        }
         if (more.isEmpty()) return
         val at = tracks.indexOfFirst { it in radioSongs }.takeIf { it >= 0 } ?: tracks.size
         val added = if (shuffled) more.shuffled() else more
@@ -2025,7 +2049,11 @@ object LocalPlayer {
         if (!active.value || radioOf != id) return
         // Repeat all tapped meanwhile: the queue plays again from its first song instead.
         if (p !== exo || !radioAllowed(id) || spotifyId(current()) != id || p.hasNextMediaItem()) { forgetRadio(); return }
-        val more = com.music.spotui.extensions.AudioRoute.continuation(songs, tracks.map(::spotifyId))
+        val more = com.music.spotui.extensions.AudioRoute.continuation(
+            songs,
+            tracks.map(::spotifyId),
+            com.music.spotui.data.preferences.HiddenSongs::isHidden,
+        )
         if (more.isEmpty()) {
             radioEmpty = true
             if (moveOnWhenReady) spotifyContinues()
@@ -2179,14 +2207,23 @@ object LocalPlayer {
     private var hiddenRun = 0
 
     /**
-     * A hidden song the queue comes to by itself (or right after another one skipped) is skipped;
-     * a queue of only hidden songs is gone through once, then the last one plays. True: skipped.
+     * Any song marked "Not interested" is strictly prevented from playing: skipped when another
+     * unhidden track exists, or stopped cleanly when every track in the queue is hidden.
      */
-    private fun skipHidden(p: ExoPlayer, reason: Int): Boolean {
+    private fun skipHidden(p: ExoPlayer, @Suppress("UNUSED_PARAMETER") reason: Int): Boolean {
         val t = current()
         val hidden = t != null && com.music.spotui.data.preferences.HiddenSongs.isHidden(spotifyIdOf(t))
-        val ours = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || (hiddenRun > 0 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
-        if (!hidden || !ours || hiddenRun >= tracks.size || !p.hasNextMediaItem()) { hiddenRun = 0; return false }
+        if (!hidden) {
+            hiddenRun = 0
+            return false
+        }
+        if (hiddenRun >= tracks.size || (!p.hasNextMediaItem() && repeat != LocalRepeat.ALL)) {
+            hiddenRun = 0
+            log("all remaining songs are hidden (not interested): stopping playback")
+            p.pause()
+            stop()
+            return true
+        }
         hiddenRun++
         log("skipped ${t?.title}: hidden (not interested)")
         next()

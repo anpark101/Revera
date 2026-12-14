@@ -147,4 +147,32 @@ class AudioRouteTest {
         assertEquals(listOf("b", "r"), AudioRoute.resumeList(rest, "b")!!.map { it.spotifyTrackId })
         assertNull(AudioRoute.resumeList(rest, "elsewhere"))
     }
+
+    @Test fun hiddenNotInterestedSongsNeverEnterQueuesShufflesOrRadio() {
+        val hidden = setOf("b", "d")
+        val songs = listOf(song("a"), song("b"), song("c"), song("d"))
+        // Normal pick omits hidden songs.
+        val (q1, at1) = AudioRoute.queue(songs, song("a"), hidden::contains)
+        assertEquals(listOf("a", "c"), q1.map { it.spotifyTrackId })
+        assertEquals(0, at1)
+        // Picking a hidden song advances to the next non-hidden song instead of playing the hidden one.
+        val (q2, at2) = AudioRoute.queue(songs, song("b"), hidden::contains)
+        assertEquals(listOf("a", "c"), q2.map { it.spotifyTrackId })
+        assertEquals(1, at2)
+        // All songs hidden -> empty queue (nothing plays).
+        val (qAllHidden, _) = AudioRoute.queue(listOf(song("b"), song("d")), song("b"), hidden::contains)
+        assertTrue(qAllHidden.isEmpty())
+        // Shuffle pick and radio continuation never return hidden songs.
+        repeat(20) {
+            val pick = AudioRoute.shufflePick(songs, kotlin.random.Random(it), hidden::contains)
+            assertTrue(pick?.spotifyTrackId in setOf("a", "c"))
+        }
+        assertNull(AudioRoute.shufflePick(listOf(song("b"), song("d")), isHidden = hidden::contains))
+        assertEquals(listOf("c"), AudioRoute.continuation(songs, listOf("a"), hidden::contains).map { it.spotifyTrackId })
+        // HiddenSongs helper extracts track IDs from URLs and finds next unblocked song.
+        val urlOnly = SongsModel(1, "UrlTrack", "Alb", "Art", "", "spotify:track:xyz|UrlTrack Art", spotifyTrackId = "")
+        assertEquals("xyz", com.music.spotui.data.preferences.HiddenSongs.extractTrackId(urlOnly))
+        assertEquals("c", com.music.spotui.data.preferences.HiddenSongs.nextUnblocked(songs, "b", hidden::contains)?.spotifyTrackId)
+        assertNull(com.music.spotui.data.preferences.HiddenSongs.nextUnblocked(listOf(song("b"), song("d")), "b", hidden::contains))
+    }
 }
