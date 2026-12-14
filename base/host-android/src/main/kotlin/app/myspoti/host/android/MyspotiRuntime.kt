@@ -99,12 +99,14 @@ object MyspotiRuntime {
         // Chromium runs the page at full speed only while it is of use; else it throttles it as
         // a background tab (see WebPlayerHost.setUseful). A command wakes it on its own.
         scope.launch {
-            kotlinx.coroutines.flow.combine(spotify.ready, spotify.player.state, spotify.player.adPlaying, spotify.player.playsElsewhere, host.loginRequired) { ready, s, ad, elsewhere, login ->
+            val baseUseful = kotlinx.coroutines.flow.combine(spotify.ready, spotify.player.state, spotify.player.adPlaying, spotify.player.playsElsewhere, host.loginRequired) { ready, s, ad, elsewhere, login ->
                 // The native engine playing the account's songs: the page is their remote only, idle
                 // as when paused (it ran at full speed for the length of every engine play).
                 val engine = spotify.player.audio?.let { it.on && it.holdsPlayback } == true
-                val webMirror = spotify.player.mirroring && !engine
-                !ready || login || ad || elsewhere || webMirror || (s != null && !s.isPaused && !engine)
+                (!ready || login || ad || elsewhere || (s != null && !s.isPaused && !engine)) to engine
+            }
+            kotlinx.coroutines.flow.combine(baseUseful, spotify.player.mirroringState) { (active, engine), mirroring ->
+                active || (mirroring && !engine)
             }.distinctUntilChanged().collect { host.setUseful(it) }
         }
         spotify.player.recoveryHeld = { host.licenseLimited() || host.loginRequired.value || !host.online.value }

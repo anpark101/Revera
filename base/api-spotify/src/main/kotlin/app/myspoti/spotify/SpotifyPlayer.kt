@@ -2297,11 +2297,16 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     suspend fun setMirroring(on: Boolean) {
         if (mirroring == on) return
         mirroring = on
+        _mirroringState.value = on
         publish()
         if (bridge.ready.value) applyAudioQuality()
     }
 
-    @Volatile private var mirroring = false
+    @Volatile var mirroring: Boolean = false
+        private set
+
+    private val _mirroringState = MutableStateFlow(false)
+    val mirroringState: StateFlow<Boolean> = _mirroringState
 
     /**
      * A listen mirror plays here: the page's own ([mirroring]), or the native engine's (the page
