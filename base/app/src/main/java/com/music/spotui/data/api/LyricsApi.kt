@@ -548,13 +548,20 @@ object LyricsApi {
         val title = cleanTitle(track.title)
         val artist = track.artist.substringBefore(",").trim()
         val durationMs = track.durationMs
+        val isrcBox = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val spotify = async { fromSpotify(track) }
         val better = async { within(WORD_WAIT_MS) { asking("betterlyrics", track) { fromBetterLyrics(asked, artist, durationMs, track.album) } } }
-        val bini = async { within(WORD_WAIT_MS) { asking("binilyrics", track) { fromBiniLyrics(asked, title, artist, track.album, durationMs) } } }
+        val bini = async {
+            within(WORD_WAIT_MS) {
+                asking("binilyrics", track) {
+                    fromBiniLyrics(asked, title, artist, track.album, durationMs) { isrcBox.set(it) }
+                }
+            }
+        }
         val plus = async { within(WORD_WAIT_MS) { asking("lyricsplus", track) { fromLyricsPlus(asked, title, artist, durationMs) } } }
         val red = async {
-            val discoveredIsrc = runCatching { kotlinx.coroutines.withTimeoutOrNull(1_400L) { bini.await()?.second } }.getOrNull()
-            within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs, discoveredIsrc) } }
+            runCatching { kotlinx.coroutines.withTimeoutOrNull(1_400L) { bini.await() } }
+            within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs, isrcBox.get()) } }
         }
         val kugou = async { within(WORD_WAIT_MS) { asking("kugou", track) { fromKugou(title, artist, durationMs) } } }
         // Hand-timed syllable by syllable by its community (CC0), found by the song's Spotify id.
@@ -566,20 +573,18 @@ object LyricsApi {
         if (sp != null && sp.wordSynced && sp.uncapped) {
             showEarly(track, sp)
             kugou.cancel(); netease.cancel()
-            val biniLyrics = async { bini.await()?.first }
-            return@coroutineScope withBacks(sp, amll, better, biniLyrics, plus, red)
+            return@coroutineScope withBacks(sp, amll, better, bini, plus, red)
         }
-        val biniLyrics = async { bini.await()?.first }
         // BitChord priority order: BetterLyrics -> BiniLyrics -> AMLL -> LyricsPlus -> lrc.red -> NetEase -> Kugou.
         val words = (better.await()?.takeIf { it.wordSynced }
-            ?: biniLyrics.await()?.takeIf { it.wordSynced }
+            ?: bini.await()?.takeIf { it.wordSynced }
             ?: amll.await()?.takeIf { it.wordSynced }
             ?: plus.await()?.takeIf { it.wordSynced }
             ?: red.await()?.takeIf { it.wordSynced }
             ?: netease.await()?.takeIf { it.wordSynced }
             ?: kugou.await())?.takeIf { it.wordSynced }
         when {
-            words != null -> alignTo(words, sp).copy(colors = sp?.colors).let { withBacks(it, amll, better, biniLyrics, plus, red) }
+            words != null -> alignTo(words, sp).copy(colors = sp?.colors).let { withBacks(it, amll, better, bini, plus, red) }
             sp != null -> sp
             else -> lineFallbacks(track)
         }
@@ -1067,7 +1072,8 @@ object LyricsApi {
         artist: String,
         album: String,
         durationMs: Long,
-    ): Pair<Lyrics, String?>? {
+        onIsrc: (String) -> Unit = {},
+    ): Lyrics? {
         val dur = (durationMs / 1000).toInt()
         val url = buildString {
             append("https://lyrics-api.binimum.org/?track=").append(enc(asked))
@@ -1087,11 +1093,10 @@ object LyricsApi {
                 durationMs,
             )
         } ?: return null
-        val isrc = hit.optString("isrc").takeIf { it.isNotBlank() }
+        hit.optString("isrc").takeIf { it.isNotBlank() }?.let(onIsrc)
         val lyricsUrl = hit.optString("lyricsUrl").takeIf { it.isNotBlank() } ?: return null
         val ttml = httpGet(lyricsUrl, timeoutMs = 6000, provider = "binilyrics") ?: return null
-        val parsed = parseTtml(ttml)?.copy(provider = "Apple Music · BiniLyrics") ?: return null
-        return parsed to isrc
+        return parseTtml(ttml)?.copy(provider = "Apple Music · BiniLyrics")
     }
 
     // ── Word by word: lrc.red (Apple Music TTML, found by ISRC) ──

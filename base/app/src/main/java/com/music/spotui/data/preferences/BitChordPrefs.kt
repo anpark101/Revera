@@ -251,6 +251,39 @@ object BitChordAudioPrefs {
     }
 }
 
+typealias KaraokeStem = com.music.spotui.di.KaraokeStem
+
+/**
+ * Ergonomic Karaoke preferences facade consumed by [com.music.spotui.ui.immersive.lyrics.ImmersiveKaraokeButton],
+ * [com.music.spotui.ui.immersive.lyrics.ImmersiveLyricsPanel], and Audio Settings, backed by [BitChordAudioPrefs].
+ */
+object KaraokePrefs {
+    val featureEnabled: Boolean
+        get() = BitChordAudioPrefs.karaokeButtonEnabled
+
+    val sessionEnabled: Boolean
+        get() = BitChordAudioPrefs.karaokeEnabled
+
+    fun setFeatureEnabled(context: Context, on: Boolean) {
+        BitChordAudioPrefs.setKaraokeButtonEnabled(context, on)
+    }
+
+    fun setSessionEnabled(on: Boolean) {
+        BitChordAudioPrefs.setKaraokeEnabled(on)
+    }
+
+    fun stemLevel(stem: KaraokeStem): Float = when (stem) {
+        KaraokeStem.Vocals -> BitChordAudioPrefs.karaokeVocals
+        KaraokeStem.Drums -> BitChordAudioPrefs.karaokeDrums
+        KaraokeStem.Bass -> BitChordAudioPrefs.karaokeBass
+        KaraokeStem.Other -> BitChordAudioPrefs.karaokeOther
+    }
+
+    fun setStemLevel(context: Context, stem: KaraokeStem, level: Float) {
+        BitChordAudioPrefs.setKaraokeStem(context, stem, level)
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Now Playing, Display & Performance Preferences
 // ─────────────────────────────────────────────────────────────────────────────

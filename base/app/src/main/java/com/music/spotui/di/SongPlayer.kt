@@ -3915,20 +3915,21 @@ object SongPlayer {
     )
 
     fun lyricSample(): LyricSample {
+        val currentUri = _nowPlaying.value.uri
         if (LocalPlayer.active.value && !routing) {
             val snap = LocalPlayer.lyricSnapshot()
             return LyricSample(
                 rawPositionMs = snap.positionMs,
                 sampledAtNanos = snap.sampledAtNanos,
                 hasNanosAnchor = snap.sampledAtNanos != 0L,
-                playing = snap.playing && !snap.buffering,
-                rate = 1f,
-                discontinuity = lyricDiscontinuityCounter + (snap.discontinuity shl 20),
+                playing = snap.isPlaying && !snap.isBuffering,
+                rate = snap.speed,
+                discontinuity = lyricDiscontinuityCounter + (snap.discontinuities shl 20),
                 fromHardwareClock = true,
             )
         }
-        if (!routing && !seeking && chosenRemoteId == null) {
-            val nativeSnap = NativeAudio.liveSnapshotFor(_nowPlaying.value.uri)
+        if (!routing && !seekHeld(currentUri) && chosenRemoteId == null) {
+            val nativeSnap = NativeAudio.liveSnapshotFor(currentUri)
             if (nativeSnap != null) {
                 return LyricSample(
                     rawPositionMs = nativeSnap.positionMs,
