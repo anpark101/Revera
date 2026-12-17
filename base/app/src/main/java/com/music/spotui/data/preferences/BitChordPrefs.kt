@@ -158,7 +158,7 @@ object BitChordAudioPrefs {
                 karaokeOtherVolatile < 0.995f
             )
 
-    fun setKaraokeEnabled(on: Boolean) {
+    fun updateKaraokeSession(on: Boolean) {
         val next = on && karaokeButtonEnabled
         karaokeEnabledVolatile = next
         karaokeEnabled = next
@@ -269,7 +269,7 @@ object KaraokePrefs {
     }
 
     fun setSessionEnabled(on: Boolean) {
-        BitChordAudioPrefs.setKaraokeEnabled(on)
+        BitChordAudioPrefs.updateKaraokeSession(on)
     }
 
     fun stemLevel(stem: KaraokeStem): Float = when (stem) {
