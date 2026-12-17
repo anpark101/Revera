@@ -161,6 +161,16 @@ object DiscordPrefs {
      */
     fun buttonLabel(
         template: String,
+        songTitle: String,
+        artistName: String,
+        albumName: String,
+    ): String? {
+        if (template.isBlank()) return null
+        return buttonLabel(template, "", songTitle, artistName, albumName).takeIf { it.isNotBlank() }
+    }
+
+    fun buttonLabel(
+        template: String,
         fallback: String,
         songTitle: String,
         artistName: String,

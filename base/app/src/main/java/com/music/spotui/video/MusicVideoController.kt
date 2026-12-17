@@ -80,7 +80,7 @@ object MusicVideoController {
     private val playerState = mutableStateOf<ExoPlayer?>(null)
     val player: ExoPlayer? get() = playerState.value
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("video: ${t.javaClass.simpleName}: ${t.message}") })
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> android.util.Log.w("MusicVideo", "video: ${t.javaClass.simpleName}: ${t.message}") })
     private var prepareJob: Job? = null
     private var syncJob: Job? = null
     private var refineJob: Job? = null

@@ -495,7 +495,7 @@ object UsbDacRouter {
                     if (btConnected && BitChordAudioPrefs.autoPlayOnBluetooth) {
                         mainHandler.postDelayed({
                             runCatching {
-                                if (BitChordAudioPrefs.autoPlayOnBluetooth && !SongPlayer.isCurrentlyPlaying()) {
+                                if (BitChordAudioPrefs.autoPlayOnBluetooth && !SongPlayer.isPlaying()) {
                                     SongPlayer.play()
                                 }
                             }

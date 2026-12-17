@@ -278,7 +278,7 @@ object LyricsApi {
                     sourceId.removePrefix("ext:"), track.trackId, track.title, track.artist, track.album, durationMs, track.coverUrl)
                 sourceId == "amll" -> byHand { fromAmll(track.trackId) }
                 sourceId == "betterlyrics" -> byHand { fromBetterLyrics(asked, artist, durationMs, track.album) }
-                sourceId == "binilyrics" -> byHand { fromBiniLyrics(asked, title, artist, track.album, durationMs)?.first }
+                sourceId == "binilyrics" -> byHand { fromBiniLyrics(asked, title, artist, track.album, durationMs) }
                 sourceId == "lyricsplus" -> byHand { fromLyricsPlus(asked, title, artist, durationMs) }
                 sourceId == "lrcred" -> byHand { fromLrcRed(asked, title, artist, durationMs) }
                 sourceId == "kugou" -> byHand { fromKugou(title, artist, durationMs) }
