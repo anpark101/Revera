@@ -185,6 +185,16 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     override val mirrors: Boolean get() = engine?.let { mirrorHolds || it.muted } == true
 
     /**
+     * Live hardware AudioTrack playout snapshot from [Media3DrmPlayer] when this phone is audibly
+     * playing [trackUri] through the native Spotify engine (never when mirroring silently).
+     */
+    fun liveSnapshotFor(trackUri: String): Media3DrmPlayer.LiveSnapshot? {
+        if (!on || mirrors || trackUri.isBlank()) return null
+        val snap = player?.liveSnapshot ?: return null
+        return snap.takeIf { it.trackUri == trackUri && it.sampledAtNanos != 0L }
+    }
+
+    /**
      * The engine's own playback, live from its player: [app.myspoti.spotify.SpotifyPlayer] shows it
      * over the page's state of it, which comes late and from the account's servers (a resume shown
      * six seconds back, a new song eight seconds in).
@@ -382,7 +392,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            log("coroutine error: ${t.javaClass.simpleName}: ${t.message}")
+        },
+    )
     private val lock = Mutex()
     private var engine: NativeEngine? = null
     @Volatile private var player: Media3DrmPlayer? = null
@@ -447,8 +461,14 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         val spotify = MyspotiRuntime.spotify
         val chromium = ChromiumHttp(context).also { http = it }
         val logged = LoggedHttp(chromium)
-        val p = Media3DrmPlayer(context, chromium, log = ::log, forceL3 = forceL3,
-            relaxAudioFocus = { SongPlayer.relaxCallFocus }).also {
+        val p = Media3DrmPlayer(
+            context,
+            chromium,
+            log = ::log,
+            forceL3 = forceL3,
+            relaxAudioFocus = { SongPlayer.relaxCallFocus },
+            extraAudioProcessors = createSpotifyDspProcessors(),
+        ).also {
             player = it
             it.refreshAudioFocus()
         }
@@ -485,20 +505,27 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 // When mirrorHolds is true, EngineSyncPage owns silent re-registration.
                 if (ev is EngineEvent.Disconnected) {
                     val last = if (mirrorHolds) null else lastPlay
-                    dropped(e)
-                    if (last != null) scope.launch {
-                        kotlinx.coroutines.delay(1_000)
-                        if (engine != null || !on || mirrorHolds) return@launch
-                        runCatching {
-                            log("dealer closed mid-song: registering again and resuming ${last.uri}")
-                            val fresh = ready()
-                            fresh.transfer("resume")
-                            val since = fresh.clockMs()
-                            val context = last.contextUri?.takeIf { it.isNotBlank() && it != last.uri }
-                            if (context != null) fresh.play(context, last.uri) else fresh.play(last.uri)
-                            val pos = last.positionMs + (System.currentTimeMillis() - last.atMs)
-                            if (pos > 0 && fresh.awaitLoaded(last.uri, since, LOAD_WAIT_MS)) fresh.seekTo(pos)
-                        }.onFailure { log("resume after a dealer drop failed: ${it.message}") }
+                    scope.launch {
+                        tearDownDropped(e)
+                        if (last == null) return@launch
+                        val retryWaits = longArrayOf(900L, 2_500L, 5_000L)
+                        for ((attempt, waitMs) in retryWaits.withIndex()) {
+                            kotlinx.coroutines.delay(waitMs)
+                            if (engine != null || !on || mirrorHolds) return@launch
+                            val resumed = runCatching {
+                                log("dealer closed mid-song: registering again (try ${attempt + 1}/${retryWaits.size}) and resuming ${last.uri}")
+                                val fresh = ready()
+                                fresh.transfer("resume")
+                                val since = fresh.clockMs()
+                                val context = last.contextUri?.takeIf { it.isNotBlank() && it != last.uri }
+                                if (context != null) fresh.play(context, last.uri) else fresh.play(last.uri)
+                                val pos = last.positionMs + (System.currentTimeMillis() - last.atMs).coerceAtMost(8_000L)
+                                if (pos > 0 && fresh.awaitLoaded(last.uri, since, LOAD_WAIT_MS)) fresh.seekTo(pos)
+                                true
+                            }.onFailure { log("resume after dealer drop failed (try ${attempt + 1}): ${it.message}") }
+                                .getOrDefault(false)
+                            if (resumed) break
+                        }
                     }
                 }
                 // Another device (a Web Player or the desktop app) took playback: bring the song
@@ -578,17 +605,19 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         e
     }
 
-    private fun dropped(e: NativeEngine) {
-        scope.launch {
-            lock.withLock {
-                if (engine !== e) return@withLock
-                log("the dealer closed: the engine leaves the account until its next use")
-                runCatching { e.close() }
-                player?.release()
-                engine = null; player = null; _current.value = null
-            }
-            deregisterPreviousDevice()
+    private suspend fun tearDownDropped(e: NativeEngine) {
+        val detachedPlayer: Media3DrmPlayer? = lock.withLock {
+            if (engine !== e) return
+            log("the dealer closed: detaching dropped engine before recovery")
+            val oldPlayer = player
+            engine = null
+            player = null
+            _current.value = null
+            oldPlayer
         }
+        runCatching { e.close() }
+        runCatching { detachedPlayer?.release() }
+        deregisterPreviousDevice()
     }
 
     private suspend fun stop() = lock.withLock {

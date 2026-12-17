@@ -26,7 +26,7 @@ object PagePrefetch {
     /** A bigger playlist is left to the network: its file would be large for one open. */
     private const val MAX_TRACKS = 1_000
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("prefetch: ${t.javaClass.simpleName}: ${t.message}") })
     @Volatile private var lastRun = 0L
 
     /**

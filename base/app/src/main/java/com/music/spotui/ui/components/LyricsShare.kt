@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val lyricShareScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+private val lyricShareScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("lyric-share: ${t.javaClass.simpleName}: ${t.message}") })
 
 /**
  * Renders BitChord's Apple Music-style Lyric Quote Card PNG (artwork-tinted gradient platter,

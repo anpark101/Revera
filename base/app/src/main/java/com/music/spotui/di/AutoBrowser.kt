@@ -81,7 +81,7 @@ object AutoBrowser {
 
     /** The account signs out: nothing it listed stays for the next one. */
     fun clearSession() = pages.clear()
-    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("auto: ${t.javaClass.simpleName}: ${t.message}") })
 
     /**
      * Browse for [parentId]. The tabs, the Library list and the Downloads answer at once (no

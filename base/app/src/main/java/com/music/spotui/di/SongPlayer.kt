@@ -805,7 +805,7 @@ object SongPlayer {
         // (avoids locking in startup buffering delay or mid-song drift while ignoring tiny jitter).
         val driftMs = kotlin.math.abs(reported - predicted)
         val steadyPlayback = wasPlaying && playing && !wasBuffering && !isBuffering && positionConfirmed && !trackChanged
-        if (!seeking && (!steadyPlayback || driftMs >= 140L)) {
+        if (!seeking && (!steadyPlayback || driftMs >= 60L)) {
             if (trackChanged || driftMs >= 450L) lyricDiscontinuityCounter++
             positionMs = reported
             positionAt = SystemClock.elapsedRealtime()
@@ -3911,18 +3911,35 @@ object SongPlayer {
         val playing: Boolean,
         val rate: Float,
         val discontinuity: Long,
+        val fromHardwareClock: Boolean = false,
     )
 
     fun lyricSample(): LyricSample {
         if (LocalPlayer.active.value && !routing) {
+            val snap = LocalPlayer.lyricSnapshot()
             return LyricSample(
-                rawPositionMs = LocalPlayer.position(),
-                sampledAtNanos = 0L,
-                hasNanosAnchor = false,
-                playing = LocalPlayer.isPlaying() && !LocalPlayer.isBuffering(),
+                rawPositionMs = snap.positionMs,
+                sampledAtNanos = snap.sampledAtNanos,
+                hasNanosAnchor = snap.sampledAtNanos != 0L,
+                playing = snap.playing && !snap.buffering,
                 rate = 1f,
-                discontinuity = lyricDiscontinuityCounter,
+                discontinuity = lyricDiscontinuityCounter + (snap.discontinuity shl 20),
+                fromHardwareClock = true,
             )
+        }
+        if (!routing && !seeking && chosenRemoteId == null) {
+            val nativeSnap = NativeAudio.liveSnapshotFor(_nowPlaying.value.uri)
+            if (nativeSnap != null) {
+                return LyricSample(
+                    rawPositionMs = nativeSnap.positionMs,
+                    sampledAtNanos = nativeSnap.sampledAtNanos,
+                    hasNanosAnchor = true,
+                    playing = nativeSnap.playing && !nativeSnap.buffering,
+                    rate = if (isEpisode) _speed.value.coerceIn(0.5, 3.5).toFloat() else nativeSnap.speed,
+                    discontinuity = lyricDiscontinuityCounter + (nativeSnap.discontinuity shl 20),
+                    fromHardwareClock = true,
+                )
+            }
         }
         val moving = playing && !isBuffering
         val rate = if (isEpisode) _speed.value.coerceIn(0.5, 3.5).toFloat() else 1f
@@ -3934,6 +3951,7 @@ object SongPlayer {
             playing = moving,
             rate = rate,
             discontinuity = lyricDiscontinuityCounter,
+            fromHardwareClock = false,
         )
     }
 

@@ -24,7 +24,7 @@ object LyricsAvailability {
 
     val states: SnapshotStateMap<String, State> = mutableStateMapOf()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("lyrics-avail: ${t.javaClass.simpleName}: ${t.message}") })
     /** Three lookups at a time: a long list must not fan out to every provider at once. */
     private val slots = Semaphore(3)
     /** When a check last failed per key: a failed row is not retried for a minute. */

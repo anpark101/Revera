@@ -170,21 +170,15 @@ private fun contrast(a: Color, b: Color): Float {
 /** What the sung (and karaoke) words need against the background to read at a glance. */
 private const val MIN_CONTRAST = 3.2f
 
-/** Playback position, re-read on every frame while playing (adjusted for Bluetooth lag + user sync offset). */
+/** Playback position driven by BitChord's monotonic [com.music.spotui.ui.look.LyricClock] at native vsync. */
 @Composable
 private fun rememberPosition(running: Boolean): () -> Long {
-    val context = LocalContext.current
-    val frame = rememberFrameClock(running, fps = 30)
-    return remember(frame, context) {
-        {
-            frame.value
-            com.music.spotui.ui.components.adjustedLyricsPositionMs(
-                rawPositionMs = SongPlayer.getCurrentPosition(),
-                outputLagMs = com.music.spotui.di.OutputLag.ms(),
-                userOffsetMs = com.music.spotui.ui.components.LyricsAppearancePrefs.offsetMs(context),
-            )
-        }
-    }
+    val trackKey = "${SongPlayer.nowPlaying.value.uri}|${SongPlayer.currentTrackId}"
+    val head = com.music.spotui.ui.immersive.lyrics.rememberLyricsPlayhead(
+        trackKey = "classic|$trackKey",
+        playing = running,
+    )
+    return remember(head) { { head.clock.longValue } }
 }
 
 private const val LINE_LEAD_MS = 0L

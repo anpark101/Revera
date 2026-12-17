@@ -18,6 +18,8 @@ import androidx.compose.material.icons.rounded.Translate
 import com.music.spotui.ui.components.secondaryClick
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
@@ -148,13 +150,18 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import com.music.spotui.data.preferences.KaraokePrefs
 import com.music.spotui.ui.immersive.components.ImmersiveButton
 import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.glass
 import com.music.spotui.ui.components.shareLyricLines
+import com.music.spotui.ui.look.LyricsTranslationMotion
+import com.music.spotui.ui.look.lyricParticles
+import kotlin.math.roundToInt
 
 /**
  * The lyrics of the playing track, inside the player: big tight type, the playing line crisp
@@ -235,27 +242,35 @@ fun ImmersiveLyricsPanel(
                     val canRomanize = current.lyrics.hasRomanization
                     val canTranslate = !LyricsViewModel.sameLanguage(current.sourceLanguage, target)
                     val showTranslateButton = com.music.spotui.data.preferences.LyricsTranslateButtonPref.on && (canTranslate || current.showTranslation)
-                    val controlsVisible = showOverlayControls && !selecting && (onExpand != null || onAppearance != null || canRomanize || showTranslateButton)
+                    val showKaraokeButton = KaraokePrefs.featureEnabled && !tvOptimized
+                    val controlsVisible = showOverlayControls && !selecting && (onExpand != null || onAppearance != null || canRomanize || showTranslateButton || showKaraokeButton)
+                    val reduceMotion = rememberReduceMotion()
+                    var translationTrigger by remember(trackKey) { mutableIntStateOf(0) }
                     // Other lyrics for the same song (the line-timed ones shown first, then the
                     // word-timed ones): each has its own list, opened on the line being sung, and the
-                    // new one fades in over the old. Reported: the lines jumped when the words came,
-                    // the new list starting at its top for a frame before it found its line.
-                    androidx.compose.animation.Crossfade(
-                        targetState = current.lyrics, animationSpec = tween(LYRICS_SWAP_MS), label = "lyricsSwap",
+                    // new one fades in over the old.
+                    LyricsTranslationMotion(
+                        trigger = translationTrigger,
+                        reduceMotion = reduceMotion,
                         modifier = Modifier.fillMaxSize(),
-                    ) { shown ->
-                        val live = shown === current.lyrics
-                        // The translation the song options sheet turned on, line for line with the source's.
-                        LyricsList(
-                            shown, trackKey,
-                            Modifier.fillMaxSize().padding(end = if (controlsVisible) 48.dp else 0.dp),
-                            contentPadding, vm,
-                            translations = current.translations.takeIf { live && current.showTranslation },
-                            romanizing = LyricsRomanizationPref.on && shown.hasRomanization,
-                            centerFocus = centerFocus,
-                            tvInteractive = tvInteractive,
-                            tvOptimized = tvOptimized,
-                        )
+                    ) { translationProgress ->
+                        androidx.compose.animation.Crossfade(
+                            targetState = current.lyrics, animationSpec = tween(LYRICS_SWAP_MS), label = "lyricsSwap",
+                            modifier = Modifier.fillMaxSize(),
+                        ) { shown ->
+                            val live = shown === current.lyrics
+                            LyricsList(
+                                shown, trackKey,
+                                Modifier.fillMaxSize().padding(end = if (controlsVisible) 48.dp else 0.dp),
+                                contentPadding, vm,
+                                translations = current.translations.takeIf { live && current.showTranslation },
+                                romanizing = LyricsRomanizationPref.on && shown.hasRomanization,
+                                translationProgress = translationProgress,
+                                centerFocus = centerFocus,
+                                tvInteractive = tvInteractive,
+                                tvOptimized = tvOptimized,
+                            )
+                        }
                     }
                     // Expand the panel, then romanization when present and the Classic screen's translation,
                     // with its language setting and its service: the lyrics are only sent when it is
@@ -291,15 +306,24 @@ fun ImmersiveLyricsPanel(
                                 icon = Icons.Rounded.Abc,
                                 description = stringResource(R.string.lyrics_romanize),
                                 on = LyricsRomanizationPref.on,
-                                onClick = { LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on) },
+                                onClick = {
+                                    LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on)
+                                    translationTrigger++
+                                },
                             )
                             if (showTranslateButton) LyricsToggle(
                                 icon = Icons.Rounded.Translate,
                                 description = stringResource(if (current.showTranslation) R.string.lyrics_hide_translation else R.string.lyrics_fullscreen_chip_label_translate),
                                 on = current.showTranslation,
                                 loading = current.translating && current.translationRequested,
-                                onClick = { vm.toggleTranslation(target) },
+                                onClick = {
+                                    vm.toggleTranslation(target)
+                                    translationTrigger++
+                                },
                             )
+                            if (showKaraokeButton) {
+                                ImmersiveKaraokeButton()
+                            }
                         }
                     }
                     if (selecting) ShareBar(
@@ -531,6 +555,7 @@ private fun LyricsList(
     translations: List<String>? = null,
     /** Shows the lines' romanization under them. */
     romanizing: Boolean = false,
+    translationProgress: State<Float>? = null,
     centerFocus: Boolean = false,
     tvInteractive: Boolean = false,
     tvOptimized: Boolean = false,
@@ -613,6 +638,10 @@ private fun LyricsList(
 
     val reduceMotion = rememberReduceMotion()
     val blurOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion && !tvOptimized
+    val romanizeReveal = rememberSubReveal(romanizing, reduceMotion, trackKey)
+    val translateReveal = rememberSubReveal(translations != null, reduceMotion, trackKey)
+    var heldTranslations by remember(trackKey) { mutableStateOf(translations) }
+    if (translations != null) heldTranslations = translations
 
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
@@ -788,10 +817,16 @@ private fun LyricsList(
                 browsing = browsing || selecting,
                 blurOk = blurOk && com.music.spotui.data.preferences.LyricsBlurPref.on,
                 glowing = blurOk,
+                reduceMotion = reduceMotion,
                 clock = clock,
                 noteMeasurer = noteMeasurer,
-                translation = translations?.getOrNull(row.sourceIndex)?.trim()?.takeIf { it.isNotEmpty() && !it.equals(row.text.trim(), ignoreCase = true) },
+                translation = heldTranslations?.getOrNull(row.sourceIndex)?.trim()?.takeIf { it.isNotEmpty() && !it.equals(row.text.trim(), ignoreCase = true) },
                 romanizing = romanizing,
+                romanizeReveal = romanizeReveal,
+                translateReveal = translateReveal,
+                translationProgress = translationProgress.takeIf {
+                    if (isSynced) abs(index - focusLine) <= 1 else index < 4
+                },
                 duet = duet,
                 onNote = notes[index]?.let { n -> { noteOpen = n } },
                 // A line Genius explains opens its note; any other starts picking lines to share.
@@ -814,7 +849,7 @@ private fun LyricsList(
                     if (selecting) return@PanelRow
                     val seekTarget = com.music.spotui.ui.components.adjustedLyricsSeekTargetMs(
                         lineTimeMs = timeMs,
-                        outputLagMs = com.music.spotui.di.OutputLag.ms(),
+                        outputLagMs = effectiveLyricsOutputLagMs(),
                         userOffsetMs = com.music.spotui.ui.components.LyricsAppearancePrefs.offsetMs(context),
                     )
                     SongPlayer.logLyricJump(seekTarget)
@@ -849,12 +884,16 @@ private fun PanelRow(
     browsing: Boolean,
     blurOk: Boolean,
     glowing: Boolean,
+    reduceMotion: Boolean,
     clock: MutableLongState,
     noteMeasurer: TextMeasurer,
     /** The line in the reader's language, shown small under it; null when there is none. */
     translation: String?,
     /** The romanization under the line is shown (the row has one to show: see [PanelLine.romanization]). */
     romanizing: Boolean,
+    romanizeReveal: State<Float>,
+    translateReveal: State<Float>,
+    translationProgress: State<Float>?,
     /** The song has two singers: see [endLane]. */
     duet: Boolean,
     /** Opens the Genius note on this line; null when Genius has none. */
@@ -909,7 +948,7 @@ private fun PanelRow(
     )
 
     if (row.isGap) {
-        GapRow(row, clock, isActive, blur, lineAlpha, onSeek)
+        GapRow(row, clock, isActive, glowing, blur, lineAlpha, onSeek)
         return
     }
 
@@ -1071,28 +1110,76 @@ private fun PanelRow(
             // them: the backing vocals, then the romanization, then the translation. The romanization
             // in italics and the translation a little apart: one says how the line sounds, the other
             // what it means.
-            val romanized = row.romanization.takeIf { romanizing }
+            val romanized = row.romanization.takeIf { romanizing || romanizeReveal.value > 0.001f }
+            val shownTranslation = translation.takeIf { translateReveal.value > 0.001f }
             if (row.background != null) {
-                PanelBackground(
-                    row = row, clock = clock, style = secondaryStyle(BACKGROUND_STYLE.copy(fontSize = BACKGROUND_STYLE.fontSize * appearance.scale, lineHeight = BACKGROUND_STYLE.lineHeight * appearance.scale), lane),
-                    isActive = isActive, sung = sung, synced = synced, lane = lane,
-                    modifier = Modifier.fillMaxWidth().padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = if (romanized != null || translation != null) 4.dp else GLOW_ROOM),
+                val backingSwept = row.backgroundSwept
+                val backingDue by remember(backingSwept, clock) {
+                    derivedStateOf {
+                        if (backingSwept == null) false
+                        else {
+                            val now = clock.longValue
+                            now >= backingSwept.timeMs - BACKING_LEAD_MS && now < backingSwept.endMs
+                        }
+                    }
+                }
+                val backingWanted = !synced || onPick != null || if (backingSwept != null) {
+                    backingDue
+                } else {
+                    isActive || index == focusLine
+                }
+                val backingOpen = animateFloatAsState(
+                    targetValue = if (backingWanted) 1f else 0f,
+                    animationSpec = when {
+                        reduceMotion || tvOptimized -> tween(0)
+                        backingWanted -> tween(BACKING_OPEN_MS, easing = LYRIC_EASING)
+                        else -> tween(
+                            BACKING_CLOSE_MS,
+                            delayMillis = if (index < focusLine) run.durationMs else 0,
+                            easing = FastOutSlowInEasing,
+                        )
+                    },
+                    label = "backingOpen",
                 )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .revealBacking(backingOpen, lane == true),
+                ) {
+                    PanelBackground(
+                        row = row, clock = clock,
+                        style = secondaryStyle(BACKGROUND_STYLE.copy(fontSize = BACKGROUND_STYLE.fontSize * appearance.scale, lineHeight = BACKGROUND_STYLE.lineHeight * appearance.scale), lane),
+                        isActive = isActive, sung = sung, synced = synced, lane = lane,
+                        modifier = Modifier.fillMaxWidth().padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = if (romanized != null || shownTranslation != null) 4.dp else GLOW_ROOM),
+                    )
+                }
             }
             if (romanized != null) {
+                var romLayout by remember(romanized) { mutableStateOf<TextLayoutResult?>(null) }
                 Text(
                     text = romanized,
                     style = secondaryStyle(ROMANIZATION_STYLE.copy(fontSize = ROMANIZATION_STYLE.fontSize * appearance.scale, lineHeight = ROMANIZATION_STYLE.lineHeight * appearance.scale), lane),
                     color = Immersive.TextSecondary,
-                    modifier = Modifier.fillMaxWidth().padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = if (translation != null) 10.dp else GLOW_ROOM),
+                    onTextLayout = { romLayout = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .revealBelow(romanizeReveal)
+                        .lyricParticles(romLayout, translationProgress, 0.dp)
+                        .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = if (shownTranslation != null) 10.dp else GLOW_ROOM),
                 )
             }
-            if (translation != null) {
+            if (shownTranslation != null) {
+                var trLayout by remember(shownTranslation) { mutableStateOf<TextLayoutResult?>(null) }
                 Text(
-                    text = translation,
+                    text = shownTranslation,
                     style = secondaryStyle(TRANSLATION_STYLE.copy(fontSize = TRANSLATION_STYLE.fontSize * appearance.scale, lineHeight = TRANSLATION_STYLE.lineHeight * appearance.scale), lane),
                     color = Immersive.TextSecondary,
-                    modifier = Modifier.fillMaxWidth().padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = GLOW_ROOM),
+                    onTextLayout = { trLayout = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .revealBelow(translateReveal)
+                        .lyricParticles(trLayout, translationProgress, 0.dp)
+                        .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = GLOW_ROOM),
                 )
             }
         }
@@ -1368,6 +1455,62 @@ private fun PanelBackground(
     }
 }
 
+private const val BACKING_LEAD_MS = 220L
+private const val BACKING_OPEN_MS = 280
+private const val BACKING_CLOSE_MS = 240
+private const val BACKING_REST_SCALE = 0.94f
+private const val BACKING_FADE_LEAD = 1.35f
+private val BACKING_RISE = 5.dp
+private const val SUB_LYRIC_OPEN_MS = 320
+private const val SUB_LYRIC_CLOSE_MS = 220
+
+@Composable
+private fun rememberSubReveal(shown: Boolean, reduceMotion: Boolean, trackKey: String): State<Float> {
+    val progress = remember(trackKey) { Animatable(if (shown) 1f else 0f) }
+    LaunchedEffect(shown, reduceMotion, trackKey) {
+        if (reduceMotion) {
+            progress.snapTo(if (shown) 1f else 0f)
+        } else if (shown) {
+            progress.animateTo(1f, tween(SUB_LYRIC_OPEN_MS, easing = LYRIC_EASING))
+        } else {
+            progress.animateTo(0f, tween(SUB_LYRIC_CLOSE_MS, easing = FastOutSlowInEasing))
+        }
+    }
+    return progress.asState()
+}
+
+private fun Modifier.revealBelow(progress: State<Float>): Modifier = this.layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val open = progress.value
+    val height = (placeable.height * open).roundToInt()
+    layout(placeable.width, height) {
+        if (open > 0.001f) {
+            placeable.placeWithLayer(0, 0) {
+                translationY = -placeable.height * (1f - open) * 0.6f
+                alpha = open * open
+            }
+        }
+    }
+}
+
+private fun Modifier.revealBacking(progress: State<Float>, alignEnd: Boolean): Modifier = this.layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val open = progress.value
+    val rise = BACKING_RISE.toPx()
+    layout(placeable.width, (placeable.height * open).roundToInt()) {
+        if (open > 0.001f) {
+            placeable.placeWithLayer(0, 0) {
+                alpha = (open * BACKING_FADE_LEAD).coerceAtMost(1f)
+                translationY = rise * (1f - open)
+                val grow = BACKING_REST_SCALE + (1f - BACKING_REST_SCALE) * open
+                scaleX = grow
+                scaleY = grow
+                transformOrigin = TransformOrigin(if (alignEnd) 1f else 0f, 0f)
+            }
+        }
+    }
+}
+
 /**
  * A break counts itself out rather than being marked: three dots lighting in turn across the
  * interlude, so a long one reads as time running down. The row itself opens and closes with
@@ -1378,6 +1521,7 @@ private fun GapRow(
     row: PanelLine,
     clock: MutableLongState,
     isActive: Boolean,
+    glowing: Boolean,
     blur: State<Dp>,
     lineAlpha: State<Float>,
     onSeek: (Long) -> Unit,
@@ -1437,12 +1581,21 @@ private fun GapRow(
                     val radius = GAP_DOT_SIZE.toPx() / 2f
                     val stride = (GAP_DOT_SIZE + GAP_DOT_GAP).toPx()
                     repeat(GAP_DOTS) { dot ->
-                        // Each dot owns its share of the break and fills across it.
-                        val lit = (through * GAP_DOTS - dot).coerceIn(0f, 1f)
+                        // Each dot owns its share of the break and fills across it, with subtle bloom.
+                        val rawLit = (through * GAP_DOTS - dot).coerceIn(0f, 1f)
+                        val lit = rawLit * rawLit * (3f - 2f * rawLit)
+                        val center = Offset(radius + dot * stride, size.height / 2f)
+                        if (glowing && lit > 0.04f) {
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.22f * lit),
+                                radius = radius * (1.45f + 0.35f * lit),
+                                center = center,
+                            )
+                        }
                         drawCircle(
                             color = Color.White.copy(alpha = GAP_DOT_REST + (1f - GAP_DOT_REST) * lit),
-                            radius = radius,
-                            center = Offset(radius + dot * stride, size.height / 2f),
+                            radius = radius * (0.94f + 0.06f * lit),
+                            center = center,
                         )
                     }
                 }

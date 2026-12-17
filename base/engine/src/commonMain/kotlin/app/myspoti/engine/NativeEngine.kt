@@ -233,14 +233,18 @@ class NativeEngine(
     )
 
     @kotlin.concurrent.Volatile private var lastDealerRxMs = 0L
+    @kotlin.concurrent.Volatile private var unansweredPings = 0
     @kotlin.concurrent.Volatile private var closing = false
+    private var dealerHost: String = ""
 
     private fun emit(e: EngineEvent) { _events.tryEmit(e) }
 
-    private fun dealerLost(why: String) {
+    private fun dealerLost(why: String, deadSocket: WebSocketConnection? = socket) {
         if (closing) return
         emit(EngineEvent.Failure(why))
-        runCatching { socket?.close() }
+        if (deadSocket != null && (socket === deadSocket || socket == null)) {
+            runCatching { deadSocket.close() }
+        }
     }
 
     // ---------------------------------------------------------------- start / stop
@@ -251,9 +255,11 @@ class NativeEngine(
      */
     suspend fun start() {
         closing = false
+        unansweredPings = 0
         lastDealerRxMs = env.nowMs()
         val ap = EngineJson.decodeFromString(ApResolveResponse.serializer(), sp.send("GET", EngineConfig.APRESOLVE, HeaderProfile.NONE).text())
         val dealer = ap.dealer.firstOrNull()?.substringBefore(':') ?: throw EngineException.Protocol("apresolve: no dealer")
+        dealerHost = dealer
         spclient = "https://" + (ap.spclient.firstOrNull()?.substringBefore(':') ?: throw EngineException.Protocol("apresolve: no spclient"))
         resolver.spclient = spclient
         licences.spclient = spclient
@@ -276,17 +282,22 @@ class NativeEngine(
         }
         jobs += scope.launch { readDealer(ws) }
         jobs += scope.launch {
-            while (true) {
+            while (!closing) {
                 delay(DEALER_PING_MS)
                 if (closing) break
-                val now = env.nowMs()
-                if (lastDealerRxMs > 0L && now - lastDealerRxMs > DEALER_STALE_MS) {
-                    dealerLost("dealer silent for ${(now - lastDealerRxMs) / 1000} s")
-                    break
+                val curWs = socket ?: continue
+                // Count real unanswered pings rather than comparing wall-clock time before sending
+                // a ping: during Android CPU Doze, delay() pauses while System.currentTimeMillis()
+                // advances, which previously tripped DEALER_STALE_MS on wakeup and killed playback.
+                if (unansweredPings >= DEALER_MAX_MISSED_PINGS) {
+                    unansweredPings = 0
+                    dealerLost("dealer silent after $DEALER_MAX_MISSED_PINGS pings", curWs)
+                    continue
                 }
-                if (runCatching { ws.send("""{"type":"ping"}""") }.isFailure) {
-                    dealerLost("dealer ping send failed")
-                    break
+                unansweredPings++
+                if (runCatching { curWs.send("""{"type":"ping"}""") }.isFailure) {
+                    unansweredPings = 0
+                    dealerLost("dealer ping send failed", curWs)
                 }
             }
         }
@@ -347,6 +358,7 @@ class NativeEngine(
     private suspend fun awaitConnectionId(ws: WebSocketConnection): String {
         while (true) {
             val text = ws.receive() ?: throw EngineException.Protocol("dealer closed before its connection id")
+            unansweredPings = 0
             lastDealerRxMs = env.nowMs()
             val f = runCatching { EngineJson.decodeFromString(DealerFrame.serializer(), text) }.getOrNull() ?: continue
             val id = f.headers?.entries?.firstOrNull { it.key.equals("spotify-connection-id", true) }?.value
@@ -354,13 +366,76 @@ class NativeEngine(
         }
     }
 
-    private suspend fun readDealer(ws: WebSocketConnection) {
-        while (true) {
-            val text = ws.receive() ?: break
-            lastDealerRxMs = env.nowMs()
-            runCatching { handleDealerFrame(text) }.onFailure { emit(EngineEvent.Failure("dealer: ${it.message}")) }
+    private suspend fun readDealer(initialWs: WebSocketConnection) {
+        var activeWs = initialWs
+        while (!closing) {
+            while (true) {
+                val text = activeWs.receive() ?: break
+                unansweredPings = 0
+                lastDealerRxMs = env.nowMs()
+                runCatching { handleDealerFrame(text) }.onFailure { emit(EngineEvent.Failure("dealer: ${it.message}")) }
+            }
+            if (closing) return
+            // If a track is loaded/playing, reconnect the dealer WebSocket in-place so the
+            // active Media3DrmPlayer continues uninterrupted through Wi-Fi/LTE handoffs or NAT drops.
+            val reconnected = if (current != null && dealerHost.isNotBlank()) reconnectDealerInPlace() else null
+            if (reconnected != null) {
+                activeWs = reconnected
+                continue
+            }
+            break
         }
         if (!closing) emit(EngineEvent.Disconnected)
+    }
+
+    private suspend fun reconnectDealerInPlace(): WebSocketConnection? {
+        val backoffs = longArrayOf(600L, 2_000L, 4_500L)
+        for (waitMs in backoffs) {
+            if (closing) return null
+            delay(waitMs)
+            if (closing) return null
+            val reconnected = runCatching {
+                val freshWs = sockets.connect("wss://$dealerHost/?access_token=${tokens.accessToken().value}", dealerHeaders())
+                val freshConnId = try {
+                    kotlinx.coroutines.withTimeout(10_000L) { awaitConnectionId(freshWs) }
+                } catch (t: Throwable) {
+                    runCatching { freshWs.close() }
+                    throw t
+                }
+                val hobs = sp.send(
+                    "PUT", "$spclient/connect-state/v1/devices/hobs_${deviceId.take(35)}", HeaderProfile.PLAYER,
+                    body = Bodies.hobs().toString().encodeToByteArray(),
+                    accept = "application/json", contentType = "application/json",
+                    extra = mapOf("x-spotify-connection-id" to freshConnId),
+                )
+                if (hobs.status >= 400) {
+                    val correlation = tokens.clientToken().deviceId
+                    val reg = sp.send(
+                        "POST", "$spclient/track-playback/v1/devices", HeaderProfile.PLAYER,
+                        body = Bodies.register(config, deviceId, freshConnId, correlation).toString().encodeToByteArray(),
+                        contentType = "application/json",
+                    )
+                    runCatching {
+                        val r = EngineJson.decodeFromString(RegisterResponse.serializer(), reg.text())
+                        if (r.initialSeqNum > seq) seq = r.initialSeqNum
+                        formatFilter = r.fileFormatFilter
+                    }
+                    sp.send(
+                        "PUT", "$spclient/connect-state/v1/devices/hobs_${deviceId.take(35)}", HeaderProfile.PLAYER,
+                        body = Bodies.hobs().toString().encodeToByteArray(),
+                        accept = "application/json", contentType = "application/json",
+                        extra = mapOf("x-spotify-connection-id" to freshConnId),
+                    )
+                }
+                connectionId = freshConnId
+                socket = freshWs
+                unansweredPings = 0
+                lastDealerRxMs = env.nowMs()
+                freshWs
+            }.getOrNull()
+            if (reconnected != null) return reconnected
+        }
+        return null
     }
 
     // ---------------------------------------------------------------- user commands
@@ -750,9 +825,13 @@ class NativeEngine(
                         if (tr != null && tr.contentType != "AD" && (tr.metadata.uri.startsWith("spotify:track:") || tr.metadata.uri.startsWith("spotify:episode:"))) st to tr else null
                     }
                     if (nextPair != null) {
-                        lock.withLock {
-                            stateIndex = sm.states.indexOfFirst { it.id == nextPair.first.id }
-                            load(nextPair.first, nextPair.second, 0, paused, "remote", previousPosition)
+                        runCatching {
+                            lock.withLock {
+                                stateIndex = sm.states.indexOfFirst { it.id == nextPair.first.id }
+                                load(nextPair.first, nextPair.second, 0, paused, "remote", previousPosition)
+                            }
+                        }.onFailure { loadErr ->
+                            emit(EngineEvent.Failure("ad fallback load failed: ${loadErr.message}"))
                         }
                     } else {
                         emit(EngineEvent.Failure("ad not passed: ${err.message}"))
@@ -1110,6 +1189,6 @@ class NativeEngine(
         const val STARTED_AFTER_MS = 1_000L
         private const val COMMAND_ACK_TIMEOUT_MS = 2_500L
         private const val DEALER_PING_MS = 30_000L
-        private const val DEALER_STALE_MS = 90_000L
+        private const val DEALER_MAX_MISSED_PINGS = 3
     }
 }

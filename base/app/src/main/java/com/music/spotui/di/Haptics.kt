@@ -12,6 +12,7 @@ object Haptics {
     fun attach(v: View) { view = WeakReference(v) }
 
     private fun perform(constant: Int, fallback: Int = HapticFeedbackConstants.CONTEXT_CLICK) {
+        if (!com.music.spotui.data.preferences.BitChordPlayerPrefs.playbackHaptics) return
         val v = view?.get() ?: return
         // Only while the app is in front (no buzz for notification / headset commands).
         if (v.windowVisibility != View.VISIBLE || !v.hasWindowFocus()) return

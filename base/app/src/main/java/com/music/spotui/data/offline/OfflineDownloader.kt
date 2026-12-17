@@ -90,7 +90,7 @@ object OfflineDownloader {
     /** Two AAC encodes at once at most: the CPU stays free for the rest of the app. */
     private val encodeSlots = kotlinx.coroutines.sync.Semaphore(2)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("offline-dl: ${t.javaClass.simpleName}: ${t.message}") })
     /** Songs queued, downloading, or whose download did not succeed (for the Downloaded list). */
     val requests: SnapshotStateMap<String, Request> = mutableStateMapOf()
     private val queue = Channel<Request>(Channel.UNLIMITED)

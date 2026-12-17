@@ -59,7 +59,7 @@ object CatalogRuntime {
     private const val LAST_RESULT = "last_result"
     private const val BASE_URL = "base_url"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("catalog: ${t.javaClass.simpleName}: ${t.message}") })
     private val updating = Mutex()
     private fun prefs() = Graph.app.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 

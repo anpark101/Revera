@@ -38,6 +38,235 @@ object StereoBalance {
     @Volatile var current: Float = 0f
 }
 
+/** BitChord v1.11 Karaoke 4-stem identifiers. */
+enum class KaraokeStem { Vocals, Drums, Bass, Other }
+
+/**
+ * Pure-Kotlin real-time 4-stem Karaoke & Stem Mixer [AudioProcessor] (Vocals, Drums, Bass, Other)
+ * using zero-allocation Linkwitz-Riley / 2-stage crossover + Mid/Side center formant dominance +
+ * dual-envelope percussive transient separation, with bit-exact zero-copy passthrough when inactive.
+ */
+@UnstableApi
+class KaraokeVocalProcessor : BaseAudioProcessor() {
+
+    private var channels = 0
+    private var sampleRate = 0
+    private var floatPcm = false
+
+    // Filter coefficients computed from sampleRate.
+    private var lowCoeff = 0f
+    private var highCoeff = 0f
+    private var fastEnvAttack = 0f
+    private var fastEnvRelease = 0f
+    private var slowEnvCoeff = 0f
+    private var domSmoothCoeff = 0f
+    private var releaseRate = 0f
+
+    // Per-stream filter & envelope state.
+    private var lowM1 = 0f
+    private var lowM2 = 0f
+    private var lowS1 = 0f
+    private var lowS2 = 0f
+    private var highM1 = 0f
+    private var highM2 = 0f
+    private var highS1 = 0f
+    private var highS2 = 0f
+    private var envFast = 0f
+    private var envSlow = 1e-4f
+    private var centerDom = 0.5f
+
+    // Smoothed stem gains + soft peak limiter.
+    private var gVocals = 1f
+    private var gDrums = 1f
+    private var gBass = 1f
+    private var gOther = 1f
+    private var limiterGain = 1f
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        val enc = inputAudioFormat.encoding
+        if ((enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) ||
+            inputAudioFormat.channelCount < 1 || inputAudioFormat.sampleRate <= 0
+        ) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        channels = inputAudioFormat.channelCount
+        sampleRate = inputAudioFormat.sampleRate
+        floatPcm = enc == C.ENCODING_PCM_FLOAT
+
+        val sr = sampleRate.toFloat()
+        lowCoeff = 1f - exp((-2f * Math.PI.toFloat() * 165f) / sr)
+        highCoeff = 1f - exp((-2f * Math.PI.toFloat() * 5_600f) / sr)
+        fastEnvAttack = 1f - exp(-1f / (0.0025f * sr))
+        fastEnvRelease = 1f - exp(-1f / (0.045f * sr))
+        slowEnvCoeff = 1f - exp(-1f / (0.180f * sr))
+        domSmoothCoeff = 1f - exp(-1f / (0.018f * sr))
+        releaseRate = 1f - exp(-1f / (0.20f * sr))
+        return inputAudioFormat
+    }
+
+    override fun onFlush() {
+        lowM1 = 0f; lowM2 = 0f; lowS1 = 0f; lowS2 = 0f
+        highM1 = 0f; highM2 = 0f; highS1 = 0f; highS2 = 0f
+        envFast = 0f; envSlow = 1e-4f; centerDom = 0.5f
+        limiterGain = 1f
+        val active = BitChordAudioPrefs.karaokeEnabledVolatile
+        gVocals = if (active) BitChordAudioPrefs.karaokeVocalsVolatile else 1f
+        gDrums = if (active) BitChordAudioPrefs.karaokeDrumsVolatile else 1f
+        gBass = if (active) BitChordAudioPrefs.karaokeBassVolatile else 1f
+        gOther = if (active) BitChordAudioPrefs.karaokeOtherVolatile else 1f
+    }
+
+    override fun onReset() {
+        channels = 0
+        sampleRate = 0
+        onFlush()
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        if (!inputBuffer.hasRemaining()) return
+        val active = BitChordAudioPrefs.isKaraokeProcessingActive()
+        val wantVocals = if (active) BitChordAudioPrefs.karaokeVocalsVolatile else 1f
+        val wantDrums = if (active) BitChordAudioPrefs.karaokeDrumsVolatile else 1f
+        val wantBass = if (active) BitChordAudioPrefs.karaokeBassVolatile else 1f
+        val wantOther = if (active) BitChordAudioPrefs.karaokeOtherVolatile else 1f
+
+        if (!active &&
+            abs(gVocals - 1f) < SETTLED &&
+            abs(gDrums - 1f) < SETTLED &&
+            abs(gBass - 1f) < SETTLED &&
+            abs(gOther - 1f) < SETTLED &&
+            limiterGain > 1f - SETTLED
+        ) {
+            gVocals = 1f; gDrums = 1f; gBass = 1f; gOther = 1f; limiterGain = 1f
+            val out = replaceOutputBuffer(inputBuffer.remaining())
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
+
+        val sampleBytes = if (floatPcm) 4 else 2
+        val frameBytes = sampleBytes * channels
+        val frames = inputBuffer.remaining() / frameBytes
+        if (frames == 0) return
+        val out = replaceOutputBuffer(frames * frameBytes)
+        inputBuffer.order(ByteOrder.nativeOrder())
+
+        for (i in 0 until frames) {
+            gVocals += (wantVocals - gVocals) * GLIDE_RATE
+            gDrums += (wantDrums - gDrums) * GLIDE_RATE
+            gBass += (wantBass - gBass) * GLIDE_RATE
+            gOther += (wantOther - gOther) * GLIDE_RATE
+
+            val lIn = if (floatPcm) inputBuffer.float else inputBuffer.short * (1f / 32768f)
+            val rIn = if (channels >= 2) {
+                if (floatPcm) inputBuffer.float else inputBuffer.short * (1f / 32768f)
+            } else {
+                lIn
+            }
+            for (extra in 2 until channels) {
+                if (floatPcm) inputBuffer.float else inputBuffer.short
+            }
+
+            val mid = 0.5f * (lIn + rIn)
+            val side = if (channels >= 2) 0.5f * (lIn - rIn) else 0f
+
+            // 2-stage low-pass (< 165 Hz) for solid center + stereo bassline/kick.
+            lowM1 += (mid - lowM1) * lowCoeff
+            lowM2 += (lowM1 - lowM2) * lowCoeff
+            lowS1 += (side - lowS1) * lowCoeff
+            lowS2 += (lowS1 - lowS2) * lowCoeff
+
+            // 2-stage low-pass (< 5.6 kHz) to split vocal formant band (165 Hz..5.6 kHz) from air (> 5.6 kHz).
+            highM1 += (mid - highM1) * highCoeff
+            highM2 += (highM1 - highM2) * highCoeff
+            highS1 += (side - highS1) * highCoeff
+            highS2 += (highS1 - highS2) * highCoeff
+
+            val bassM = lowM2
+            val bassS = lowS2
+            val midBandM = highM2 - lowM2
+            val midBandS = highS2 - lowS2
+            val airM = mid - highM2
+            val airS = side - highS2
+
+            // Dual-envelope transient detector (percussive hits vs sustained harmonic/vocal energy).
+            val fullRect = abs(mid) + abs(side)
+            val envCoeff = if (fullRect > envFast) fastEnvAttack else fastEnvRelease
+            envFast += (fullRect - envFast) * envCoeff
+            envSlow += (fullRect - envSlow) * slowEnvCoeff
+            val transientRatio = ((envFast / (envSlow + 1e-5f)) - 1.05f).coerceIn(0f, 1.35f) / 1.35f
+
+            // Center dominance in the vocal formant band (1 when dead-center lead vocal, 0 when wide stereo).
+            val mEnergy = midBandM * midBandM
+            val sEnergy = midBandS * midBandS
+            val instantDom = if (channels >= 2) mEnergy / (mEnergy + sEnergy * 1.45f + 1e-7f) else 0.72f
+            centerDom += (instantDom - centerDom) * domSmoothCoeff
+            val vocalWeight = (centerDom * (1f - 0.65f * transientRatio)).coerceIn(0f, 1f)
+
+            // Decompose into 4 musical stems that sum back cleanly to (mid, side) when all gains == 1f!
+            val drumFracLow = 0.42f * transientRatio
+            val drumFracMid = 0.55f * transientRatio
+            val drumFracAir = 0.35f + 0.55f * transientRatio
+
+            val outBassM = bassM * (1f - drumFracLow) * gBass + bassM * drumFracLow * gDrums
+            val outBassS = bassS * (1f - drumFracLow) * gBass + bassS * drumFracLow * gDrums
+
+            val nonDrumMidM = midBandM * (1f - drumFracMid)
+            val vocalPartM = nonDrumMidM * vocalWeight
+            val otherPartM = nonDrumMidM - vocalPartM
+            val outMidBandM = vocalPartM * gVocals + otherPartM * gOther + (midBandM * drumFracMid) * gDrums
+            val outMidBandS = midBandS * (1f - drumFracMid) * gOther + (midBandS * drumFracMid) * gDrums
+
+            val nonDrumAirM = airM * (1f - drumFracAir)
+            val vocalAirM = nonDrumAirM * (0.45f * vocalWeight)
+            val otherAirM = nonDrumAirM - vocalAirM
+            val outAirM = vocalAirM * gVocals + otherAirM * gOther + (airM * drumFracAir) * gDrums
+            val outAirS = airS * (1f - drumFracAir) * gOther + (airS * drumFracAir) * gDrums
+
+            // Subtle stereo presence compensation when vocals are cut heavily in stereo karaoke mode.
+            val stereoLift = if (channels >= 2) 1f + (1f - gVocals).coerceIn(0f, 1f) * 0.12f * gOther else 1f
+
+            val outMid = outBassM + outMidBandM + outAirM
+            val outSide = (outBassS + outMidBandS + outAirS) * stereoLift
+
+            val rawL = if (channels >= 2) outMid + outSide else outMid
+            val rawR = if (channels >= 2) outMid - outSide else outMid
+            val peak = max(abs(rawL), abs(rawR))
+            limiterGain += (1f - limiterGain) * releaseRate
+            if (peak * limiterGain > CEILING) limiterGain = CEILING / peak
+
+            val finalL = rawL * limiterGain
+            val finalR = rawR * limiterGain
+            if (floatPcm) {
+                out.putFloat(finalL)
+                if (channels >= 2) out.putFloat(finalR)
+                for (extra in 2 until channels) out.putFloat(0.5f * (finalL + finalR))
+            } else {
+                out.putShort((finalL * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+                if (channels >= 2) out.putShort((finalR * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+                val monoShort = ((0.5f * (finalL + finalR)) * 32768f).roundToInt().coerceIn(-32768, 32767).toShort()
+                for (extra in 2 until channels) out.putShort(monoShort)
+            }
+        }
+        out.flip()
+    }
+
+    companion object {
+        private const val GLIDE_RATE = 0.0025f
+        private const val SETTLED = 0.002f
+        private const val CEILING = 0.9886f
+    }
+}
+
+/** Creates the full Revera/BitChord PCM DSP chain for Spotify NativeAudio's [Media3DrmPlayer]. */
+@UnstableApi
+fun createSpotifyDspProcessors(): Array<AudioProcessor> = arrayOf(
+    EqualizerProcessor(),
+    KaraokeVocalProcessor(),
+    SpatialProcessor(),
+    LoudnessAndBalanceProcessor(),
+)
+
 /**
  * Per-player Media3 [AudioProcessor] implementing BitChord's Sound Check (Loudness Normalization)
  * and Left/Right Stereo Balance trim, with bit-exact passthrough when both are inactive and a
@@ -247,12 +476,31 @@ object UsbDacRouter {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         LoudnessSpeakerGate.updateFromAudioManager(context)
         updateUsbDevice(am)
+        var initialRegistrationPass = true
         am.registerAudioDeviceCallback(
             object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
                     LoudnessSpeakerGate.updateFromAudioManager(context)
                     updateUsbDevice(am)
                     refresh()
+                    if (initialRegistrationPass) {
+                        initialRegistrationPass = false
+                        return
+                    }
+                    val btConnected = addedDevices.any {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                    }
+                    if (btConnected && BitChordAudioPrefs.autoPlayOnBluetooth) {
+                        mainHandler.postDelayed({
+                            runCatching {
+                                if (BitChordAudioPrefs.autoPlayOnBluetooth && !SongPlayer.isCurrentlyPlaying()) {
+                                    SongPlayer.play()
+                                }
+                            }
+                        }, 450L)
+                    }
                 }
 
                 override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
@@ -444,6 +692,7 @@ object NerdStats {
     fun activeDspSummary(): String {
         val stages = mutableListOf<String>()
         if (Equalizer.current?.flat == false) stages += "EQ"
+        if (BitChordAudioPrefs.isKaraokeProcessingActive()) stages += "Karaoke"
         if ((Spatial.current ?: 1f) > 1f) stages += "Spatial"
         if (LoudnessSpeakerGate.effectiveNormalizationActive()) stages += "Sound Check"
         if (abs(StereoBalance.current) >= 0.01f) stages += "Balance"

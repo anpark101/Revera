@@ -240,7 +240,9 @@ internal fun PlayerDismissStrip(tint: Color, onClose: () -> Unit) {
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose),
         contentAlignment = Alignment.Center,
     ) {
-        if (com.music.spotui.data.preferences.ImmersiveChromePref.handle) Box(Modifier.width(36.dp).height(5.dp).clip(CircleShape).background(tint.copy(alpha = 0.35f)))
+        if (com.music.spotui.data.preferences.ImmersiveChromePref.handle && !BitChordPlayerPrefs.hidePlayerHandle) {
+            Box(Modifier.width(36.dp).height(5.dp).clip(CircleShape).background(tint.copy(alpha = 0.35f)))
+        }
     }
 }
 
@@ -744,7 +746,8 @@ fun ImmersivePlayer(
                 // keeps the current phone-first artwork treatment.
                 val heroMode = !window.large && (
                     com.music.spotui.data.preferences.ImmersivePlayerCoverPref.fullScreen ||
-                        com.music.spotui.data.preferences.BitChordPlayerPrefs.fullBleedArtwork
+                        (com.music.spotui.data.preferences.BitChordPlayerPrefs.fullBleedArtwork ||
+                            com.music.spotui.data.preferences.BitChordPlayerPrefs.portraitCoverArt)
                     )
                 Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -1093,7 +1096,9 @@ private fun rememberImmersiveCanvas(state: ImmersivePlayerState): String? {
     val context = LocalContext.current
     val vm: com.music.spotui.ui.viewmodel.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val energy by app.myspoti.power.EnergySettings.state.collectAsStateWithLifecycle()
-    val allowed = energy.policy.allowCanvas && !com.music.spotui.data.DataSaver.active &&
+    val allowed = energy.policy.allowCanvas &&
+        !BitChordPlayerPrefs.disableLoopingCanvas &&
+        !com.music.spotui.data.DataSaver.active &&
         !(com.music.spotui.data.DataSaver.metered && com.music.spotui.data.preferences.isCanvasWifiOnly(context))
     val trackId = state.trackId
     LaunchedEffect(trackId, allowed, state.buffering) {

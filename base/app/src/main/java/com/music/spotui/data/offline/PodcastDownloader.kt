@@ -86,7 +86,7 @@ object PodcastDownloader {
     /** A refusal worth telling the user about; [messageRes] is the localized text. */
     private class Unavailable(val messageRes: Int, why: String) : Exception(why)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("podcast-dl: ${t.javaClass.simpleName}: ${t.message}") })
     /** Episode keys queued, downloading, or whose last attempt was refused. */
     val requests: SnapshotStateMap<String, Request> = mutableStateMapOf()
     private val queue = Channel<Request>(Channel.UNLIMITED)

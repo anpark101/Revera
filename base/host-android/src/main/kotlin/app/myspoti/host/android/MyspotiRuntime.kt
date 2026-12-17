@@ -31,7 +31,11 @@ object MyspotiRuntime {
 
     /** The app's wrapper over [spotify], set once [start] made it. */
     fun useApi(api: MyspotiApi) { wrapped = api }
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            AppLog.d("runtime: coroutine error ${t.javaClass.simpleName}: ${t.message}")
+        },
+    )
 
     /** A plan not known yet is asked again after this (a failed or unclear answer). */
     private const val PLAN_ASK_GAP_MS = 60_000L

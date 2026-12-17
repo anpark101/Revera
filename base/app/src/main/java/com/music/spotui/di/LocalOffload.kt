@@ -17,6 +17,7 @@ internal object LocalOffload {
         loudnessNormalization: Boolean = false,
         balance: Float = 0f,
         float32Output: Boolean = false,
+        karaokeActive: Boolean = false,
     ): Boolean =
         eqFlat &&
             (spatialWidth == null || spatialWidth <= 1f) &&
@@ -26,5 +27,6 @@ internal object LocalOffload {
             !skipSilence &&
             !loudnessNormalization &&
             kotlin.math.abs(balance) < 0.005f &&
-            !float32Output
+            !float32Output &&
+            !karaokeActive
 }

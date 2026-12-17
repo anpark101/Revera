@@ -384,11 +384,48 @@ internal fun DiscordPage(back: () -> Unit) {
             }
             row {
                 ImmersiveSwitchRow(
-                    title = "Show Track Button",
-                    detail = "Adds a clickable Listen link button to your Discord activity card.",
+                    title = "Show Track Buttons",
+                    detail = "Adds clickable Listen link buttons to your Discord activity card.",
                     checked = DiscordPrefs.showButtons,
                     onChecked = { DiscordPrefs.setShowButtons(ctx, it) },
                 )
+            }
+            if (DiscordPrefs.showButtons) {
+                row {
+                    ImmersiveInputField(
+                        label = "Button 1 Label ({song_name}, {artist_name}, {album_name})",
+                        value = DiscordPrefs.button1Text,
+                        onValueChange = { DiscordPrefs.setButton1Text(ctx, it) },
+                    )
+                }
+                row {
+                    ImmersiveInputField(
+                        label = "Button 2 Label (optional, e.g. {artist_name})",
+                        value = DiscordPrefs.button2Text,
+                        onValueChange = { DiscordPrefs.setButton2Text(ctx, it) },
+                    )
+                }
+                row {
+                    val sampleTitle = com.music.spotui.di.Graph.currentSongState.title.value.ifBlank { "Midnight City" }
+                    val sampleArtist = com.music.spotui.di.Graph.currentSongState.singer.value.ifBlank { "M83" }
+                    val preview1 = DiscordPrefs.buttonLabel(
+                        DiscordPrefs.button1Text.ifBlank { "Listen on Spotify" },
+                        sampleTitle,
+                        sampleArtist,
+                        "Hurry Up, We're Dreaming",
+                    ) ?: "Listen on Spotify"
+                    val preview2 = DiscordPrefs.buttonLabel(
+                        DiscordPrefs.button2Text,
+                        sampleTitle,
+                        sampleArtist,
+                        "Hurry Up, We're Dreaming",
+                    )
+                    ImmersiveGroupRow(
+                        title = "Button Preview (max 32 chars)",
+                        detail = if (preview2 != null) "1: \"$preview1\" · 2: \"$preview2\"" else "1: \"$preview1\"",
+                        onClick = {},
+                    )
+                }
             }
         }
     }

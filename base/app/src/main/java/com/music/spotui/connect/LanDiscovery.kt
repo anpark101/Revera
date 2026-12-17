@@ -32,7 +32,7 @@ object LanDiscovery {
     /** The devices that answered, newest last (main thread). */
     val devices = mutableStateListOf<LanDevice>()
     private val main = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("lan: ${t.javaClass.simpleName}: ${t.message}") })
     private var nsd: NsdManager? = null
     private var listener: NsdManager.DiscoveryListener? = null
     private var users = 0

@@ -50,8 +50,11 @@ internal class PlaybackLocks(private val wifiHoldMs: Long = WIFI_HOLD_MS) {
         lastAt = now
         lastRunning = info.playing && !info.buffering
         if (!info.streamed) return Held(cpu = true, wifi = false)
-        // Buffering: held until a state says it is over, then [wifiHoldMs] more.
-        if (info.buffering) return Held(cpu = true, wifi = true)
+        // Hold the Wi-Fi lock continuously while a network stream is actively playing or buffering:
+        // releasing Wi-Fi into deep power-save 20 s into a streamed song starves segment/range fetches
+        // once the screen locks. When paused during the between-songs/foreground window, hold for
+        // [wifiHoldMs] after the last load sign so resumes or prefetches complete cleanly.
+        if (info.playing || info.buffering) return Held(cpu = true, wifi = true)
         val left = loadAt + wifiHoldMs - now
         return if (left > 0) Held(cpu = true, wifi = true, recheckInMs = left) else Held(cpu = true, wifi = false)
     }

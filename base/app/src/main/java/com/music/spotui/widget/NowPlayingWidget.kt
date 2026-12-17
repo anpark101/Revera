@@ -46,7 +46,7 @@ class NowPlayingWidget : AppWidgetProvider() {
         @Volatile private var shown = Shown("", "", null, false)
         @Volatile private var cover: Bitmap? = null
         @Volatile private var coverUrl: String? = null
-        private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("widget: ${t.javaClass.simpleName}: ${t.message}") })
         private val http by lazy { OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build() }
 
         /** The track on screen changed (or its play state): redraw the widgets, if any. */

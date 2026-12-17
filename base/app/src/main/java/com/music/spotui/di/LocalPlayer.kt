@@ -73,11 +73,21 @@ object LocalPlayer {
     private val segueStages = java.util.WeakHashMap<ExoPlayer, com.music.spotui.automix.SegueProcessor>()
     private var lastSegueStage: com.music.spotui.automix.SegueProcessor? = null
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun farBufferingLoadControl(): androidx.media3.exoplayer.LoadControl =
+        androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(50_000, 180_000, 1_500, 3_000)
+            .setBackBuffer(30_000, true)
+            .build()
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun build(main: Boolean, deck: Boolean = false): ExoPlayer = ExoPlayer.Builder(Graph.app, if (deck) DeckRenderers else Renderers)
         // The fading-out copy of a crossfade owns neither the audio focus nor the noisy-audio pause:
         // the main player has them and the fade follows its play state.
         .setAudioAttributes(audioAttributes, main && managesAudioFocus)
         .setHandleAudioBecomingNoisy(main)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .setLoadControl(farBufferingLoadControl())
         // Downloaded songs are encrypted files: the player reads them through the decrypting source.
         // An extension's songs go through the media cache (see ExtStreamCache).
         .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
@@ -106,7 +116,7 @@ object LocalPlayer {
             lastSegueStage = stage
             return com.music.spotui.automix.SegueSink(
                 builder.setAudioProcessors(
-                    arrayOf(stage, EqualizerProcessor(), SpatialProcessor(), LoudnessAndBalanceProcessor()),
+                    arrayOf(stage, EqualizerProcessor(), KaraokeVocalProcessor(), SpatialProcessor(), LoudnessAndBalanceProcessor()),
                 ).build(),
                 stage,
             )
@@ -167,6 +177,7 @@ object LocalPlayer {
             loudnessNormalization = LoudnessSpeakerGate.effectiveNormalizationActive(),
             balance = StereoBalance.current,
             float32Output = com.music.spotui.data.preferences.BitChordAudioPrefs.outputFloat32,
+            karaokeActive = com.music.spotui.data.preferences.BitChordAudioPrefs.isKaraokeProcessingActive(),
         )
         val mode = if (on) androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
             else androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
@@ -299,6 +310,8 @@ object LocalPlayer {
         // Moves the player makes by itself (not a seek, not a song's end): logged, so a song
         // jumping elsewhere shows where it went and why.
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+            localDiscontinuities++
+            captureMainSnapshot()
             if (reason == Player.DISCONTINUITY_REASON_SEEK) { mixMoved(); return }
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) return
             log("moved by the player from ${old.positionMs} to ${new.positionMs} ms (reason $reason), item ${new.mediaItemIndex + 1}")
@@ -307,8 +320,15 @@ object LocalPlayer {
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = applyRepeat(p)
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             log("isPlaying $isPlaying at ${p.currentPosition} ms")
-            if (isPlaying) errors.played()
-            if (isPlaying) tick.run()
+            captureMainSnapshot()
+            if (isPlaying) {
+                errors.played()
+                handler.removeCallbacks(snapshotSampler)
+                handler.postDelayed(snapshotSampler, LYRIC_SAMPLE_MS)
+                tick.run()
+            } else {
+                handler.removeCallbacks(snapshotSampler)
+            }
             // A station that plays on for a while has its reconnect tries back (see reconnectRadio).
             handler.removeCallbacks(radioSteady)
             if (isPlaying && current()?.isRadio == true) handler.postDelayed(radioSteady, RADIO_STEADY_MS)
@@ -345,17 +365,43 @@ object LocalPlayer {
             if (item.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME) com.music.spotui.extensions.Extensions.noteAttempt(item.lastPathSegment) { it.copy(error = "${error.errorCodeName}: ${error.cause ?: error.message.orEmpty()}") }
             // A file that is gone (a download deleted while the queue played): never left stopped on it.
             if (item.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME && DeletedDownloads.isMissingFile(error.errorCode, error.cause)) return fileGone(p, item)
-            if (item.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return
+            if (item.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) {
+                // Direct HTTP(S) stream (e.g. podcast/audio URL) interrupted mid-play: retry once with backoff.
+                if ((item.scheme == "http" || item.scheme == "https") && !errors.alreadyRetried(item.toString())) {
+                    val at = p.currentPosition.coerceAtLeast(0L)
+                    val wantPlay = p.playWhenReady
+                    handler.postDelayed({
+                        if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item) {
+                            p.prepare()
+                            p.seekTo(at)
+                            if (wantPlay) p.play()
+                        }
+                    }, 800L)
+                }
+                return
+            }
             val t = current() ?: return
             val noAudio = com.music.spotui.extensions.AudioRoute.isNoAudio(error)
             // No extension had it (the data source already asked twice): Spotify, no new ask.
             val again = errors.alreadyRetried(item.toString())
             if (!noAudio && !again) {
                 log("${t.title}: the stream failed, the extensions are asked again once")
-                val at = p.currentPosition
+                val at = p.currentPosition.coerceAtLeast(0L)
+                val wantPlay = p.playWhenReady
                 prefetch.launch {
-                    runCatching { com.music.spotui.extensions.ExtensionAudio.resolve(item, again = true) }
-                    handler.post { if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item) { p.prepare(); p.seekTo(at) } }
+                    val resolved = runCatching { com.music.spotui.extensions.ExtensionAudio.resolve(item, again = true) }.getOrNull()
+                    if (resolved == null) {
+                        // Network may still be switching (Wi-Fi -> cellular); wait briefly and try once more.
+                        kotlinx.coroutines.delay(900L)
+                        runCatching { com.music.spotui.extensions.ExtensionAudio.resolve(item, again = true) }
+                    }
+                    handler.post {
+                        if (exo === p && p.currentMediaItem?.localConfiguration?.uri == item) {
+                            p.prepare()
+                            p.seekTo(at)
+                            if (wantPlay) p.play()
+                        }
+                    }
                 }
                 return
             }
@@ -386,7 +432,13 @@ object LocalPlayer {
             if (com.music.spotui.extensions.AudioRoute.isNoAudio(info.exception)) C.TIME_UNSET else super.getRetryDelayMsFor(info)
     }
 
-    private val prefetch = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private val prefetch = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() +
+            kotlinx.coroutines.Dispatchers.IO +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+                log("prefetch error: ${t.javaClass.simpleName}: ${t.message}")
+            },
+    )
 
     private var ahead: kotlinx.coroutines.Job? = null
 
@@ -642,9 +694,11 @@ object LocalPlayer {
         SongPlayer.unmuteMirror()
         forgetRadio(); continues = false; deletedDownloads.clear()
         handler.removeCallbacks(radioSteady)
+        handler.removeCallbacks(snapshotSampler)
         exo?.let { it.stop(); it.clearMediaItems() }
         tracks.clear(); unshuffled = null
         queued.clear(); playingQueued = null; radioSongs.clear()
+        snap = MainSnapshot()
         SongPlayer.restoreEngineQueue()
     }
 
@@ -1804,6 +1858,7 @@ object LocalPlayer {
 
     /** The Spotify ids of the songs before and after the current one ("" when none or no id). */
     fun neighbourIds(): Pair<String, String> {
+        if (!isMainLooper()) return snap.prevSpotifyId to snap.nextSpotifyId
         val i = exo?.currentMediaItemIndex ?: return "" to ""
         return spotifyId(tracks.getOrNull(i - 1)) to spotifyId(tracks.getOrNull(i + 1))
     }
@@ -1813,7 +1868,13 @@ object LocalPlayer {
         exo?.let { p ->
             // A seek into the tail of a song is the user's choice: that song then ends as usual.
             if (CrossfadeRamp.shouldStart(CrossfadePref.seconds, duration(), ms)) noFadeFor = p.currentMediaItemIndex
-            if (CastPlayback.active) { CastPlayback.seek(ms); p.seekTo(ms); return }
+            if (CastPlayback.active) {
+                CastPlayback.seek(ms)
+                p.seekTo(ms)
+                localDiscontinuities++
+                captureMainSnapshot()
+                return
+            }
             val known = knownLength()
             // To the song's end: it ended, and plays again as its repeat says (never the next song then).
             if (LocalRepeat.seekEnds(ms, known) && playAgain(p, seekAt = ms)) return
@@ -1821,6 +1882,8 @@ object LocalPlayer {
             val to = LocalRepeat.seekTarget(ms, known)
             if (to != ms) log("seek to $ms ms kept within the audio's $known ms")
             p.seekTo(to)
+            localDiscontinuities++
+            captureMainSnapshot()
             // The crossfade's next look was timed from the old place.
             if (p.isPlaying) { handler.removeCallbacks(tick); handler.post(tick) }
         }
@@ -2281,21 +2344,147 @@ object LocalPlayer {
         }, delayMs)
     }
 
-    fun isPlaying() = if (CastPlayback.active) CastPlayback.isPlaying() else exo?.isPlaying == true
+    private const val LYRIC_SAMPLE_MS = 500L
+    private var localDiscontinuities = 0L
+
+    internal data class MainSnapshot(
+        val track: LocalTrack? = null,
+        val prevSpotifyId: String = "",
+        val nextSpotifyId: String = "",
+        val positionMs: Long = 0L,
+        val sampledAtNanos: Long = 0L,
+        val durationMs: Long = 0L,
+        val knownLengthMs: Long? = null,
+        val bufferedAheadMs: Long? = null,
+        val isPlaying: Boolean = false,
+        val isBuffering: Boolean = false,
+        val playWhenReady: Boolean = false,
+        val playbackState: String = "none",
+        val audioFormat: androidx.media3.common.Format? = null,
+        val speed: Float = 1f,
+        val discontinuities: Long = 0L,
+    )
+
+    @Volatile private var snap = MainSnapshot()
+
+    private fun isMainLooper(): Boolean =
+        android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun captureMainSnapshot() {
+        if (!isMainLooper()) return
+        val p = exo
+        if (p == null) {
+            snap = MainSnapshot(discontinuities = localDiscontinuities)
+            return
+        }
+        val idx = p.currentMediaItemIndex
+        val tr = tracks.getOrNull(idx)
+        val cast = CastPlayback.active
+        val pos = if (cast) CastPlayback.position() else p.currentPosition.coerceAtLeast(0L)
+        val atNanos = System.nanoTime()
+        val playingNow = if (cast) CastPlayback.isPlaying() else p.isPlaying
+        val bufferingNow = if (cast) CastPlayback.isBuffering() else p.playbackState == Player.STATE_BUFFERING
+        val pwr = if (cast) CastPlayback.playWhenReady() else p.playWhenReady
+        val stName = if (cast) CastPlayback.state() else stateName(p.playbackState)
+        val known = if (cast) null else p.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+        val dur = known ?: tr?.durationMs ?: 0L
+        val ahead = if (cast) null else (p.bufferedPosition - p.currentPosition).coerceAtLeast(0L)
+        val spd = if (cast) 1f else p.playbackParameters.speed.coerceAtLeast(0.25f)
+        snap = MainSnapshot(
+            track = tr,
+            prevSpotifyId = spotifyId(tracks.getOrNull(idx - 1)),
+            nextSpotifyId = spotifyId(tracks.getOrNull(idx + 1)),
+            positionMs = pos,
+            sampledAtNanos = atNanos,
+            durationMs = dur,
+            knownLengthMs = known,
+            bufferedAheadMs = ahead,
+            isPlaying = playingNow,
+            isBuffering = bufferingNow,
+            playWhenReady = pwr,
+            playbackState = stName,
+            audioFormat = if (cast) null else p.audioFormat,
+            speed = spd,
+            discontinuities = localDiscontinuities,
+        )
+    }
+
+    private val snapshotSampler: Runnable = object : Runnable {
+        override fun run() {
+            handler.removeCallbacks(this)
+            if (!active.value) return
+            captureMainSnapshot()
+            if (snap.isPlaying) handler.postDelayed(this, LYRIC_SAMPLE_MS)
+        }
+    }
+
+    /** BitChord-style nanoTime-stamped playhead reading for [LyricClock], safe from any thread. */
+    internal fun lyricSnapshot(): MainSnapshot {
+        if (isMainLooper()) captureMainSnapshot()
+        return snap
+    }
+
+    private fun extrapolatedPosition(s: MainSnapshot): Long {
+        if (!s.isPlaying || s.isBuffering || s.sampledAtNanos == 0L) return s.positionMs
+        val elapsedMs = ((System.nanoTime() - s.sampledAtNanos).coerceAtLeast(0L) / 1_000_000L)
+        val advanced = s.positionMs + (elapsedMs * s.speed).toLong()
+        return if (s.durationMs > 0L) advanced.coerceAtMost(s.durationMs) else advanced
+    }
+
+    fun isPlaying(): Boolean =
+        if (CastPlayback.active) CastPlayback.isPlaying()
+        else if (isMainLooper()) exo?.isPlaying == true
+        else snap.isPlaying
+
     /** Waiting for audio (a stream that does not keep up, a seek still loading). */
-    fun isBuffering() = if (CastPlayback.active) CastPlayback.isBuffering() else exo?.playbackState == Player.STATE_BUFFERING
+    fun isBuffering(): Boolean =
+        if (CastPlayback.active) CastPlayback.isBuffering()
+        else if (isMainLooper()) exo?.playbackState == Player.STATE_BUFFERING
+        else snap.isBuffering
+
     /** For the diagnostic (`status`): whether it is to play, and its state (idle, buffering, ready, ended). */
-    fun playWhenReady() = if (CastPlayback.active) CastPlayback.playWhenReady() else exo?.playWhenReady == true
-    fun playbackState(): String = if (CastPlayback.active) CastPlayback.state() else exo?.let { stateName(it.playbackState) } ?: "none"
-    fun position() = if (CastPlayback.active) CastPlayback.position() else exo?.currentPosition ?: 0L
-    fun duration() = exo?.duration?.takeIf { it > 0 } ?: current()?.durationMs ?: 0L
+    fun playWhenReady(): Boolean =
+        if (CastPlayback.active) CastPlayback.playWhenReady()
+        else if (isMainLooper()) exo?.playWhenReady == true
+        else snap.playWhenReady
+
+    fun playbackState(): String =
+        if (CastPlayback.active) CastPlayback.state()
+        else if (isMainLooper()) exo?.let { stateName(it.playbackState) } ?: "none"
+        else snap.playbackState
+
+    fun position(): Long =
+        if (CastPlayback.active) CastPlayback.position()
+        else if (isMainLooper()) exo?.currentPosition ?: 0L
+        else extrapolatedPosition(snap)
+
+    fun duration(): Long =
+        if (isMainLooper()) exo?.duration?.takeIf { it > 0 } ?: current()?.durationMs ?: 0L
+        else snap.durationMs
+
     /** The format the decoder reports for the song playing (its input; Android may resample), or null. */
-    fun audioFormat(): androidx.media3.common.Format? = if (CastPlayback.active) null else exo?.audioFormat
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun audioFormat(): androidx.media3.common.Format? =
+        if (CastPlayback.active) null
+        else if (isMainLooper()) exo?.audioFormat
+        else snap.audioFormat
+
     /** The length the player knows of the audio itself (null: not known), never Spotify's. */
-    fun knownLength(): Long? = if (CastPlayback.active) null else exo?.duration?.takeIf { it != C.TIME_UNSET && it > 0 }
+    fun knownLength(): Long? =
+        if (CastPlayback.active) null
+        else if (isMainLooper()) exo?.duration?.takeIf { it != C.TIME_UNSET && it > 0 }
+        else snap.knownLengthMs
+
     /** How far ahead of the position the song is loaded, ms (null: nothing playing here); read by "Stats for nerds" only. */
-    fun bufferedAheadMs(): Long? = if (CastPlayback.active) null else exo?.let { (it.bufferedPosition - it.currentPosition).coerceAtLeast(0L) }
-    fun current(): LocalTrack? = exo?.currentMediaItemIndex?.let { tracks.getOrNull(it) }
+    fun bufferedAheadMs(): Long? =
+        if (CastPlayback.active) null
+        else if (isMainLooper()) exo?.let { (it.bufferedPosition - it.currentPosition).coerceAtLeast(0L) }
+        else snap.bufferedAheadMs
+
+    fun current(): LocalTrack? =
+        if (isMainLooper()) exo?.currentMediaItemIndex?.let { tracks.getOrNull(it) }
+        else snap.track
 
     /**
      * For the diagnostic: what plays (an extension and how it streams, a download, a file), whether
@@ -2406,6 +2595,7 @@ object LocalPlayer {
     private var arranging = false
 
     private fun publish() {
+        captureMainSnapshot()
         if (!active.value || arranging) return
         val t = current() ?: return
         // A queued song that started (or was skipped past) leaves the queue: it plays from there now.

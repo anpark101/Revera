@@ -1,7 +1,7 @@
 /*
  * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
- * sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerLyrics.kt at edc1e6f.
- * Modified for Myspoti, 2026-10 / Revera, 2026-11.
+ * sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerLyrics.kt at v1.11 (2e7d9d37).
+ * Integrated for Revera.
  */
 package com.music.spotui.ui.immersive.lyrics
 
@@ -22,144 +22,147 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.LyricsAppearancePrefs
 import com.music.spotui.ui.components.adjustedLyricsPositionMs
 import com.music.spotui.ui.look.LyricClock
+import com.music.spotui.ui.look.LyricClockReading
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
 
-/**
- * The lyric playhead of one track: [clock] is the song position in milliseconds, ticking on
- * every frame while playing (read it in draw lambdas, never in composition), steered by the
- * player's own position through a [LyricClock].
- */
-internal class LyricsPlayhead(startMs: Long) {
-    val clock: MutableLongState = mutableLongStateOf(startMs)
-    internal val engine = LyricClock(startMs)
-
-    /** Changes whenever the lyrics are meant to jump: a seek, or a tap on a line. */
-    var discontinuity: Long = 0L
-        private set
-
-    /** The panel is about to seek: the next reading is where the song landed, not a bad one. */
-    fun announceJump() {
-        discontinuity++
-    }
-
-    internal var lastReadMs = startMs
-    internal var lastReadAtMs = Double.NaN
-}
-
-private fun nanosToMs(nanos: Long): Double = nanos / 1_000_000.0
+private const val NANOS_PER_MS = 1_000_000L
 
 /** A frame time this close to [System.nanoTime] is on the same clock. */
 private const val SAME_CLOCK_NANOS = 250_000_000L
 
-/** Maximum age of a raw [SongPlayer] sample anchor on [System.nanoTime] before falling back. */
-private const val MAX_SAMPLE_AGE_NANOS = 30_000_000_000L
+/** How often the position is observed while paused, for a seek or sync-offset tweak. */
+private const val PAUSED_POLL_MS = 100L
 
-/** A reading this far from where the last one carried on to is a seek, not playback. */
-private const val SEEK_JUMP_MS = 800L
-
-/** How often the position is looked at while paused, for a seek or sync-offset tweak. */
-private const val PAUSED_POLL_MS = 120L
-
-/** The word sweep's top rate (word-synced lyrics); the line-synced ones need far fewer (see [LYRICS_LINE_FPS]). */
-internal const val LYRICS_WORD_FPS = 60
-/** Line-synced lyrics: 30 fps keeps line handovers crisp without holding 120 Hz. */
-internal const val LYRICS_LINE_FPS = 30
+/** Unthrottled native display vsync (60–120 Hz) matching BitChord v1.11. */
+internal const val LYRICS_WORD_FPS = 120
+internal const val LYRICS_LINE_FPS = 60
 
 internal fun defaultPlayerPosition(): Long = SongPlayer.getCurrentPosition().coerceAtLeast(0L)
 
 /** Where the song whose words are shown is: during the first half of a mix, the song going out. */
 internal var lyricsPosition: () -> Long = ::defaultPlayerPosition
 
+/**
+ * Output latency not already compensated by the active audio player:
+ * Media3's DefaultAudioSink (used by both [com.music.spotui.di.LocalPlayer] and
+ * [com.music.spotui.di.NativeAudio]) already subtracts AudioTrack / Bluetooth A2DP latency from
+ * `currentPosition`, just like BitChord's ExoPlayer. Only the non-Media3 WebView/Connect fallback
+ * needs manual Bluetooth latency compensation.
+ */
+internal fun effectiveLyricsOutputLagMs(sample: SongPlayer.LyricSample? = SongPlayer.lyricSample()): Long =
+    if (sample?.fromHardwareClock == true) 0L else OutputLag.ms()
+
+/**
+ * The lyric playhead of one track: [clock] is the song position in milliseconds, ticking smoothly
+ * on every display vsync frame while playing (read it in draw lambdas, never in composition),
+ * steered by Media3's live hardware AudioTrack playout clock through BitChord v1.11's [LyricClock].
+ */
+internal class LyricsPlayhead(startMs: Long) {
+    val clock: MutableLongState = mutableLongStateOf(startMs)
+    internal val engine = LyricClock().also { it.hold(startMs, System.nanoTime() / NANOS_PER_MS, 0L) }
+
+    /** Changes whenever the lyrics are meant to jump: a seek, or a tap on a line. */
+    var discontinuity: Long = 0L
+        private set
+
+    /** The panel is about to seek: the next reading snaps cleanly to where the song landed. */
+    fun announceJump() {
+        discontinuity++
+    }
+}
+
 @Composable
-internal fun rememberLyricsPlayhead(trackKey: Any, playing: Boolean, fps: Int = LYRICS_WORD_FPS): LyricsPlayhead {
+internal fun rememberLyricsPlayhead(
+    trackKey: Any,
+    playing: Boolean,
+    fps: Int = LYRICS_WORD_FPS,
+): LyricsPlayhead {
     val context = LocalContext.current
-    fun currentShiftPair(): Pair<Long, Int> = OutputLag.ms() to LyricsAppearancePrefs.offsetMs(context)
     fun initialAdjusted(): Long {
-        val (lag, userOffset) = currentShiftPair()
-        return adjustedLyricsPositionMs(lyricsPosition(), lag, userOffset)
+        val customBlend = lyricsPosition !== ::defaultPlayerPosition
+        val sample = if (customBlend) null else SongPlayer.lyricSample()
+        val raw = if (!customBlend && sample != null) sample.rawPositionMs else lyricsPosition()
+        val lag = effectiveLyricsOutputLagMs(sample)
+        val userOffset = LyricsAppearancePrefs.offsetMs(context)
+        return adjustedLyricsPositionMs(raw, lag, userOffset)
     }
 
     val head = remember(trackKey) { LyricsPlayhead(initialAdjusted()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val energy by app.myspoti.power.EnergySettings.state.collectAsStateWithLifecycle()
-    val effectiveFps = minOf(fps, energy.policy.lyricsFps).coerceIn(1, 120)
-    val minFrameIntervalNanos = if (effectiveFps >= 60) 14_000_000L else (1_000_000_000L / effectiveFps) - 2_000_000L
+    // Run at full native display vsync (60 / 90 / 120 Hz) like BitChord unless low-power battery saver explicitly caps FPS < 60.
+    val lowPowerCap = energy.policy.lyricsFps.takeIf { it in 1..59 }
+    val minFrameIntervalNanos = if (lowPowerCap != null) (1_000_000_000L / lowPowerCap) - 1_500_000L else 0L
 
     LaunchedEffect(head, playing, lifecycle, minFrameIntervalNanos) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            fun readAt(nowNanos: Long): Pair<LyricClockReading, Float> {
+                val nowMs = nowNanos / NANOS_PER_MS
+                val userOffset = LyricsAppearancePrefs.offsetMs(context)
+                val customBlend = lyricsPosition !== ::defaultPlayerPosition
+                if (customBlend) {
+                    val lag = OutputLag.ms()
+                    val pos = adjustedLyricsPositionMs(lyricsPosition(), lag, userOffset)
+                    val disc = (head.discontinuity shl 36) xor ((lag - userOffset.toLong()) and 0xFFFFFL)
+                    return LyricClockReading(
+                        positionMs = pos,
+                        sampledAtMs = nowMs,
+                        discontinuity = disc,
+                        isPlaying = playing && SongPlayer.positionMoving(),
+                    ) to 1f
+                }
+                val sample = SongPlayer.lyricSample()
+                val lag = effectiveLyricsOutputLagMs(sample)
+                val adjusted = adjustedLyricsPositionMs(sample.rawPositionMs, lag, userOffset)
+                val sampledAtMs = if (sample.hasNanosAnchor && sample.sampledAtNanos != 0L) {
+                    (sample.sampledAtNanos / NANOS_PER_MS).coerceAtMost(nowMs)
+                } else {
+                    nowMs
+                }
+                val disc = (head.discontinuity shl 36) xor
+                    (sample.discontinuity shl 16) xor
+                    ((lag - userOffset.toLong()) and 0xFFFFL)
+                return LyricClockReading(
+                    positionMs = adjusted,
+                    sampledAtMs = sampledAtMs,
+                    discontinuity = disc,
+                    isPlaying = playing && sample.playing,
+                ) to sample.rate
+            }
+
             if (!playing) {
                 while (isActive) {
-                    val (lag, userOffset) = currentShiftPair()
-                    val position = adjustedLyricsPositionMs(lyricsPosition(), lag, userOffset)
-                    head.engine.hold(position, nanosToMs(System.nanoTime()))
-                    head.clock.longValue = position
-                    head.lastReadMs = position
-                    head.lastReadAtMs = Double.NaN
+                    val nowNanos = System.nanoTime()
+                    val (reading, _) = readAt(nowNanos)
+                    head.clock.longValue = head.engine.observe(
+                        reading = reading,
+                        nowMs = nowNanos / NANOS_PER_MS,
+                        active = false,
+                    )
                     delay(PAUSED_POLL_MS)
                 }
             } else {
-                head.engine.restart()
-                head.lastReadAtMs = Double.NaN
                 var lastTickNanos = 0L
                 var lastDisc = Long.MIN_VALUE
                 while (isActive) {
                     withFrameNanos { frameNanos ->
                         val system = System.nanoTime()
                         val alignedNanos = if (abs(system - frameNanos) < SAME_CLOCK_NANOS) frameNanos else system
-                        val (lag, userOffset) = currentShiftPair()
-                        val customBlend = lyricsPosition !== ::defaultPlayerPosition
-                        val sample = if (customBlend) null else SongPlayer.lyricSample()
-                        val disc = (head.discontinuity shl 36) xor
-                            ((sample?.discontinuity ?: 0L) shl 20) xor
-                            ((lag - userOffset.toLong()) and 0xFFFFFL)
-
-                        if (disc == lastDisc && alignedNanos - lastTickNanos < minFrameIntervalNanos) {
+                        val (reading, rate) = readAt(alignedNanos)
+                        if (minFrameIntervalNanos > 0L &&
+                            reading.discontinuity == lastDisc &&
+                            alignedNanos - lastTickNanos < minFrameIntervalNanos
+                        ) {
                             return@withFrameNanos
                         }
                         lastTickNanos = alignedNanos
-                        lastDisc = disc
-
-                        val now = nanosToMs(alignedNanos)
-                        val moving = if (customBlend) SongPlayer.positionMoving() else (sample?.playing == true)
-                        if (!moving) {
-                            val rawHeld = if (!customBlend && sample != null && sample.hasNanosAnchor) sample.rawPositionMs else lyricsPosition()
-                            val held = adjustedLyricsPositionMs(rawHeld, lag, userOffset)
-                            head.engine.hold(held, now)
-                            head.clock.longValue = held
-                            head.lastReadMs = held
-                            head.lastReadAtMs = Double.NaN
-                            return@withFrameNanos
-                        }
-
-                        val ageNanos = if (sample != null && sample.hasNanosAnchor) alignedNanos - sample.sampledAtNanos else Long.MAX_VALUE
-                        val validAnchor = sample != null && sample.hasNanosAnchor && ageNanos in -SAME_CLOCK_NANOS..MAX_SAMPLE_AGE_NANOS
-                        val reportedMs: Long
-                        val sampledAtMs: Double
-                        if (validAnchor) {
-                            reportedMs = adjustedLyricsPositionMs(sample!!.rawPositionMs, lag, userOffset)
-                            sampledAtMs = nanosToMs(sample.sampledAtNanos)
-                        } else {
-                            val extrapolated = adjustedLyricsPositionMs(lyricsPosition(), lag, userOffset)
-                            if (!head.lastReadAtMs.isNaN() &&
-                                abs(extrapolated - (head.lastReadMs + (now - head.lastReadAtMs))) > SEEK_JUMP_MS
-                            ) {
-                                head.announceJump()
-                            }
-                            head.lastReadMs = extrapolated
-                            head.lastReadAtMs = now
-                            reportedMs = extrapolated
-                            sampledAtMs = Double.NaN
-                        }
-
+                        lastDisc = reading.discontinuity
                         head.clock.longValue = head.engine.frame(
-                            nowMs = now,
-                            reportedMs = reportedMs,
-                            sampledAtMs = sampledAtMs,
-                            discontinuity = (head.discontinuity shl 36) xor
-                                ((sample?.discontinuity ?: 0L) shl 20) xor
-                                ((lag - userOffset.toLong()) and 0xFFFFFL),
+                            nowMs = alignedNanos / NANOS_PER_MS,
+                            reading = reading,
+                            rate = rate,
                         )
                     }
                 }

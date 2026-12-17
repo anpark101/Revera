@@ -513,6 +513,22 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                     onChecked = { BitChordAudioPrefs.setSleepTimerFadeOut(ctx, it) },
                 )
             }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Auto-Play on Bluetooth Connect",
+                    detail = "Automatically resume playback when Bluetooth headphones or car audio connect.",
+                    checked = BitChordAudioPrefs.autoPlayOnBluetooth,
+                    onChecked = { BitChordAudioPrefs.setAutoPlayOnBluetooth(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Karaoke 4-Stem Mixer (Beta)",
+                    detail = "Show the real-time Vocals, Drums, Bass & Instruments stem mixer mic button on Lyrics.",
+                    checked = com.music.spotui.data.preferences.KaraokePrefs.featureEnabled,
+                    onChecked = { com.music.spotui.data.preferences.KaraokePrefs.setFeatureEnabled(ctx, it) },
+                )
+            }
         }
         // What keeps the music going and what the headset buttons do.
         immersiveGroup("controls", headerRes = R.string.settings_section_controls) {
@@ -1219,6 +1235,38 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     detail = "Show live codec, bit depth, sample rate, and DSP pipeline pill on Now Playing.",
                     checked = BitChordPlayerPrefs.showNerdStats,
                     onChecked = { BitChordPlayerPrefs.setShowNerdStats(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Portrait Cover Art",
+                    detail = "Fill the upper Now Playing portrait canvas with tall hero cover artwork.",
+                    checked = BitChordPlayerPrefs.portraitCoverArt,
+                    onChecked = { BitChordPlayerPrefs.setPortraitCoverArt(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Hide Player Grab Handle",
+                    detail = "Hide the top pill handle above the Now Playing artwork while keeping drag-to-close.",
+                    checked = BitChordPlayerPrefs.hidePlayerHandle,
+                    onChecked = { BitChordPlayerPrefs.setHidePlayerHandle(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Disable Looping Canvas",
+                    detail = "Always display static or hero album cover art instead of looping Canvas videos.",
+                    checked = BitChordPlayerPrefs.disableLoopingCanvas,
+                    onChecked = { BitChordPlayerPrefs.setDisableLoopingCanvas(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Playback Button Haptics",
+                    detail = "Subtle tactile click feedback on transport, queue, and lyrics controls.",
+                    checked = BitChordPlayerPrefs.playbackHaptics,
+                    onChecked = { BitChordPlayerPrefs.setPlaybackHaptics(ctx, it) },
                 )
             }
         }

@@ -27,47 +27,56 @@ class PlaybackLocksTest {
         assertEquals(PlaybackLocks.Held(cpu = true, wifi = false), l.decide(info(streamed = false), sounding = true, remote = false, now = 0))
     }
 
-    @Test fun aStreamHoldsTheWifiWhileItLoadsThenLetsItGo() {
+    @Test fun anActiveStreamHoldsCpuAndWifiContinuously() {
         val l = PlaybackLocks()
-        // A song starts: the Wi-Fi is held, and the service is told when to look again.
-        val start = l.decide(info(), sounding = true, remote = false, now = 0)
-        assertTrue(start.cpu && start.wifi)
-        assertEquals(hold, start.recheckInMs)
-        // Its window over, the same song playing on: the Wi-Fi goes, the CPU stays.
-        assertEquals(PlaybackLocks.Held(cpu = true, wifi = false), l.decide(info(position = hold), sounding = true, remote = false, now = hold))
+        val start = l.decide(info(playing = true), sounding = true, remote = false, now = 0)
+        assertEquals(PlaybackLocks.Held(cpu = true, wifi = true), start)
+        // Even well past the 20 s window, an actively playing network stream keeps Wi-Fi awake so
+        // mid-song CDN segment fetches never stall in screen-off Wi-Fi power-save mode.
+        val midSong = l.decide(info(playing = true, position = 90_000), sounding = true, remote = false, now = 90_000)
+        assertEquals(PlaybackLocks.Held(cpu = true, wifi = true), midSong)
     }
 
-    @Test fun bufferingHoldsTheWifiUntilItEndsAndForTheWindowAfter() {
+    @Test fun aPausedStreamKeepsWifiForWindowThenLetsWifiGo() {
         val l = PlaybackLocks()
-        l.decide(info(), sounding = true, remote = false, now = 0)
-        assertEquals(PlaybackLocks.Held(cpu = true, wifi = true), l.decide(info(buffering = true, position = 60_000), sounding = true, remote = false, now = 60_000))
-        val after = l.decide(info(position = 70_000), sounding = true, remote = false, now = 70_000)
+        l.decide(info(playing = true), sounding = true, remote = false, now = 0)
+        // Paused while service is still briefly sounding: holds Wi-Fi for the grace window, then drops Wi-Fi.
+        val paused = l.decide(info(playing = false, position = 5_000), sounding = true, remote = false, now = 5_000)
+        assertTrue(paused.cpu && paused.wifi)
+        assertEquals(PlaybackLocks.Held(cpu = true, wifi = false), l.decide(info(playing = false, position = 5_000), sounding = true, remote = false, now = 5_000 + hold))
+    }
+
+    @Test fun bufferingHoldsTheWifiUntilItEndsAndForTheWindowAfterWhenPaused() {
+        val l = PlaybackLocks()
+        l.decide(info(playing = false), sounding = true, remote = false, now = 0)
+        assertEquals(PlaybackLocks.Held(cpu = true, wifi = true), l.decide(info(playing = false, buffering = true, position = 60_000), sounding = true, remote = false, now = 60_000))
+        val after = l.decide(info(playing = false, position = 60_000), sounding = true, remote = false, now = 70_000)
         assertTrue(after.wifi)
         assertEquals(hold, after.recheckInMs)
-        assertFalse(l.decide(info(position = 70_000 + hold), sounding = true, remote = false, now = 70_000 + hold).wifi)
+        assertFalse(l.decide(info(playing = false, position = 60_000), sounding = true, remote = false, now = 70_000 + hold).wifi)
     }
 
-    @Test fun aSeekOrANewSongLoadsAgain() {
+    @Test fun aSeekOrANewSongWhilePausedLoadsAgain() {
         val l = PlaybackLocks()
-        l.decide(info(), sounding = true, remote = false, now = 0)
-        assertFalse(l.decide(info(position = 30_000), sounding = true, remote = false, now = 30_000).wifi)
-        // A seek: the position is far from where the clock had it.
-        assertTrue(l.decide(info(position = 150_000), sounding = true, remote = false, now = 31_000).wifi)
-        assertFalse(l.decide(info(position = 150_000 + hold), sounding = true, remote = false, now = 31_000 + hold).wifi)
-        assertTrue(l.decide(info(id = "spotify:track:b"), sounding = true, remote = false, now = 200_000).wifi)
+        l.decide(info(playing = false), sounding = true, remote = false, now = 0)
+        assertFalse(l.decide(info(playing = false, position = 0), sounding = true, remote = false, now = 30_000).wifi)
+        // A seek while paused: the position jumped, so Wi-Fi is held for the grace window.
+        assertTrue(l.decide(info(playing = false, position = 150_000), sounding = true, remote = false, now = 31_000).wifi)
+        assertFalse(l.decide(info(playing = false, position = 150_000), sounding = true, remote = false, now = 31_000 + hold).wifi)
+        assertTrue(l.decide(info(id = "spotify:track:b", playing = false), sounding = true, remote = false, now = 200_000).wifi)
     }
 
     @Test fun aFetchAheadIsCovered() {
         val l = PlaybackLocks()
-        l.decide(info(), sounding = true, remote = false, now = 0)
+        l.decide(info(playing = false), sounding = true, remote = false, now = 0)
         l.noteLoad(100_000)
-        assertTrue(l.decide(info(position = 100_000), sounding = true, remote = false, now = 100_000).wifi)
+        assertTrue(l.decide(info(playing = false, position = 0), sounding = true, remote = false, now = 100_000).wifi)
     }
 
     @Test fun aResumeAfterAPauseOrARemoteLoadsAgain() {
         val l = PlaybackLocks()
-        l.decide(info(), sounding = true, remote = false, now = 0)
-        l.decide(info(position = 30_000), sounding = true, remote = true, now = 30_000)
-        assertTrue(l.decide(info(position = 31_000), sounding = true, remote = false, now = 100_000).wifi)
+        l.decide(info(playing = true), sounding = true, remote = false, now = 0)
+        l.decide(info(playing = true, position = 30_000), sounding = true, remote = true, now = 30_000)
+        assertTrue(l.decide(info(playing = true, position = 31_000), sounding = true, remote = false, now = 100_000).wifi)
     }
 }

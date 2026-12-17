@@ -96,6 +96,8 @@ class Media3DrmPlayer(
     looper: Looper? = null,
     /** The phone app's call-scoped policy. Read on the player thread; Wear keeps normal focus. */
     private val relaxAudioFocus: () -> Boolean = { false },
+    /** Optional custom PCM AudioProcessors (EQ, Karaoke Vocal Cut, Spatial, Loudness/Balance). */
+    private val extraAudioProcessors: Array<androidx.media3.common.audio.AudioProcessor> = emptyArray(),
 ) : DrmPlayer {
     /**
      * The player paused itself (audio focus lost for good, headphones unplugged): the caller should
@@ -109,7 +111,11 @@ class Media3DrmPlayer(
     private val thread = if (looper == null) HandlerThread("engine-player").apply { start() } else null
     private val handler = Handler(looper ?: thread!!.looper)
     private val appDispatcher = handler.asCoroutineDispatcher()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            log("player coroutine error: ${t.javaClass.simpleName}: ${t.message}")
+        },
+    )
     /** Calls in the order the engine made them; a load may first wait for the certificate. */
     private val commands = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
@@ -128,6 +134,7 @@ class Media3DrmPlayer(
     private var currentUri = ""
     private var loadedSent = false
     private var endedSent = false
+    private var midSongIoRetries = 0
     private var status: Status? = null
     private var seekPending = false
     private var loadAtMs = 0L
@@ -147,6 +154,43 @@ class Media3DrmPlayer(
     @Volatile private var maxStalledMs = 0L
     @Volatile private var seekStartMs = 0L
     @Volatile private var seekRebufferingMs = 0L
+
+    /** Atomic snapshot of Media3's live hardware AudioTrack playout clock for 60–120fps lyric sync. */
+    data class LiveSnapshot(
+        val trackUri: String = "",
+        val positionMs: Long = 0L,
+        val sampledAtNanos: Long = 0L,
+        val playing: Boolean = false,
+        val buffering: Boolean = false,
+        val speed: Float = 1f,
+        val discontinuity: Long = 0L,
+    )
+
+    @Volatile var liveSnapshot: LiveSnapshot = LiveSnapshot()
+        private set
+    private var liveDiscontinuity = 0L
+
+    private fun publishLiveSnapshot(
+        posMs: Long = if (::exo.isInitialized) position() else 0L,
+        bumpDiscontinuity: Boolean = false,
+        overrideTrackUri: String? = null,
+        overridePlaying: Boolean? = null,
+        overrideBuffering: Boolean? = null,
+    ) {
+        if (bumpDiscontinuity) liveDiscontinuity++
+        val uri = overrideTrackUri ?: current?.media?.trackUri.orEmpty()
+        val isPlayingNow = overridePlaying ?: (status == Status.PLAYING && ::exo.isInitialized && exo.isPlaying)
+        val isBufferingNow = overrideBuffering ?: (status == Status.BUFFERING)
+        liveSnapshot = LiveSnapshot(
+            trackUri = uri,
+            positionMs = posMs.coerceAtLeast(0L),
+            sampledAtNanos = System.nanoTime(),
+            playing = isPlayingNow && !muted,
+            buffering = isBufferingNow,
+            speed = playbackSpeed,
+            discontinuity = liveDiscontinuity,
+        )
+    }
 
     private enum class Status { PLAYING, PAUSED, BUFFERING }
 
@@ -189,14 +233,35 @@ class Media3DrmPlayer(
             .setAudioAttributes(MUSIC, managesAudioFocus)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
-            // The Web Player kept 10-20 s ahead (two segments at start, then one every 10 s).
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 25_000, 1_000, 2_000).build())
+            // Buffer up to 2 min ahead (with 30 s back-buffer) while still fetching 128 KB ranges
+            // at a time so brief screen-off radio transitions never run dry mid-song.
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(45_000, 120_000, 1_000, 2_500)
+                    .setBackBuffer(30_000, true)
+                    .build(),
+            )
             .build()
         exo.addListener(Events())
     }
 
     /** Media3's renderers, the audio one wrapped so a muted mirror is played without being decoded. */
     private inner class Renderers : DefaultRenderersFactory(app) {
+        override fun buildAudioSink(
+            context: Context,
+            enableFloatOutput: Boolean,
+            enableAudioTrackPlaybackParams: Boolean,
+        ): AudioSink? {
+            if (extraAudioProcessors.isEmpty()) {
+                return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+            }
+            return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(extraAudioProcessors)
+                .build()
+        }
+
         override fun buildAudioRenderers(
             context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
             audioSink: AudioSink, eventHandler: Handler, eventListener: AudioRendererEventListener, out: ArrayList<Renderer>,
@@ -258,7 +323,7 @@ class Media3DrmPlayer(
             items.keys.retainAll(setOf(item.uri.toString()))
             current = item
             currentUri = item.uri.toString()
-            loadedSent = false; endedSent = false; status = null; seekPending = false
+            loadedSent = false; endedSent = false; midSongIoRetries = 0; status = null; seekPending = false
             initialBufferingMs = 0; stallStartMs = 0; stalls = 0; stalledMs = 0; maxStalledMs = 0; seekStartMs = 0; seekRebufferingMs = 0
             loadAtMs = System.currentTimeMillis()
             item.loadedAtMs = loadAtMs
@@ -268,6 +333,13 @@ class Media3DrmPlayer(
             wantsPlay = playWhenReady
             exo.playWhenReady = playWhenReady
             exo.prepare()
+            publishLiveSnapshot(
+                posMs = positionMs,
+                bumpDiscontinuity = true,
+                overrideTrackUri = media.trackUri,
+                overridePlaying = false,
+                overrideBuffering = true,
+            )
             log("load ${media.trackUri} @$positionMs play=$playWhenReady${if (preloaded) " (preloaded: session and first segment ready)" else ""}")
             // The player acquires its own reference to the same session; the preload's is released
             // into the manager's keep-alive (5 min), which the held prepare() keeps across switches.
@@ -329,6 +401,7 @@ class Media3DrmPlayer(
         seekPending = true
         seekStartMs = System.currentTimeMillis()
         endedSent = false
+        publishLiveSnapshot(posMs = positionMs, bumpDiscontinuity = true, overridePlaying = false, overrideBuffering = true)
         exo.seekTo(positionMs)
     }
 
@@ -338,6 +411,7 @@ class Media3DrmPlayer(
         current = null
         currentUri = ""
         status = null
+        publishLiveSnapshot(posMs = 0L, bumpDiscontinuity = true, overrideTrackUri = "", overridePlaying = false, overrideBuffering = false)
         preloads.values.forEach(::releaseOnPlayback)
         preloads.clear()
         items.clear()
@@ -413,7 +487,9 @@ class Media3DrmPlayer(
     private val ticker = object : Runnable {
         override fun run() {
             if (current != null && exo.isPlaying) {
-                emit(PlayerEvent.Position(position()))
+                val pos = position()
+                publishLiveSnapshot(posMs = pos, overridePlaying = true, overrideBuffering = false)
+                emit(PlayerEvent.Position(pos))
                 // A track that starts on time, at most 250 ms between reports (the core asks for <= 500).
                 handler.postDelayed(this, 250)
             }
@@ -425,7 +501,9 @@ class Media3DrmPlayer(
         seekPending = false
         if (seekStartMs > 0) seekRebufferingMs += System.currentTimeMillis() - seekStartMs
         seekStartMs = 0
-        emit(PlayerEvent.Seeked(position()))
+        val pos = position()
+        publishLiveSnapshot(posMs = pos, bumpDiscontinuity = true)
+        emit(PlayerEvent.Seeked(pos))
     }
 
     /** One status from Media3's three flags: what Spotify is told depends on audio really playing. */
@@ -439,6 +517,11 @@ class Media3DrmPlayer(
         if (s == status) return
         status = s
         val pos = position()
+        publishLiveSnapshot(
+            posMs = pos,
+            overridePlaying = s == Status.PLAYING,
+            overrideBuffering = s == Status.BUFFERING,
+        )
         when (s) {
             Status.PLAYING -> {
                 if (loadAtMs > 0) {
@@ -460,6 +543,7 @@ class Media3DrmPlayer(
             val now = System.currentTimeMillis()
             when (state) {
                 Player.STATE_READY -> {
+                    midSongIoRetries = 0
                     if (!loadedSent) {
                         loadedSent = true
                         current?.loadedAtMs?.let { initialBufferingMs = now - it }
@@ -510,6 +594,28 @@ class Media3DrmPlayer(
 
         override fun onPlayerError(error: PlaybackException) {
             val why = generateSequence(error.cause) { it.cause }.mapNotNull { it.message }.firstOrNull() ?: error.message
+            val transientIo = loadedSent &&
+                error.errorCode in 2000..2999 &&
+                error.errorCode != PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND &&
+                error.errorCode != PlaybackException.ERROR_CODE_IO_NO_PERMISSION
+            if (transientIo && midSongIoRetries < 3 && current != null && !released) {
+                midSongIoRetries++
+                val resumeAt = position()
+                val delayMs = 800L * midSongIoRetries
+                log("transient stream error ${error.errorCodeName} at ${resumeAt}ms: retrying ($midSongIoRetries/3 in ${delayMs}ms) — $why")
+                handler.removeCallbacks(ticker)
+                status = Status.BUFFERING
+                emit(PlayerEvent.Buffering(resumeAt))
+                val expectedUri = currentUri
+                handler.postDelayed({
+                    if (!released && current != null && currentUri == expectedUri) {
+                        exo.seekTo(resumeAt)
+                        exo.prepare()
+                        if (wantsPlay) exo.play()
+                    }
+                }, delayMs)
+                return
+            }
             log("error ${error.errorCodeName}: $why")
             handler.removeCallbacks(ticker)
             status = null

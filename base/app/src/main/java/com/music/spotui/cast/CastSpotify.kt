@@ -31,7 +31,7 @@ object CastSpotify {
     /** The device being woken (the picker shows it connecting). Main thread. */
     val waking = mutableStateOf<CastDevice?>(null)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("cast: ${t.javaClass.simpleName}: ${t.message}") })
 
     /** The connection kept to the device Spotify plays on: its receiver goes when the last sender leaves. */
     private class Held(val channel: CastChannel, val app: CastProtocol.App)

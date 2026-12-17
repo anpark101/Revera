@@ -104,7 +104,7 @@ object GeniusMeaning {
 
     /** The meaning of the song playing (its track id), looked up as soon as it starts. */
     val current = androidx.compose.runtime.mutableStateOf<Pair<String, Meaning>?>(null)
-    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("genius: ${t.javaClass.simpleName}: ${t.message}") })
     private var prefetchJob: kotlinx.coroutines.Job? = null
     @Volatile private var prefetchFor = ""
 

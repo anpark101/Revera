@@ -53,15 +53,25 @@ class FakeTokens : TokenSource {
 class FakeSocket : WebSocketConnection {
     val incoming = Channel<String>(Channel.UNLIMITED)
     val sent = ArrayList<String>()
+    var autoPong: Boolean = true
     override suspend fun receive(): String? = incoming.receiveCatching().getOrNull()
-    override suspend fun send(text: String) { sent += text }
+    override suspend fun send(text: String) {
+        sent += text
+        if (autoPong && "\"ping\"" in text) incoming.trySend("""{"type":"pong"}""")
+    }
     override fun close() { incoming.close() }
 }
 
 class FakeSockets : WebSockets {
     val socket = FakeSocket().also { it.incoming.trySend(Fixtures.text("dealer-connection.json")) }
+    val nextSockets = ArrayDeque<FakeSocket>()
+    var connects = 0
     var url = ""
-    override suspend fun connect(url: String, headers: Map<String, String>): WebSocketConnection { this.url = url; return socket }
+    override suspend fun connect(url: String, headers: Map<String, String>): WebSocketConnection {
+        this.url = url
+        connects++
+        return nextSockets.removeFirstOrNull() ?: socket
+    }
 }
 
 class FakePlayer : DrmPlayer {

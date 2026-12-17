@@ -263,9 +263,10 @@ fun rememberArtworkColors(imageUrl: String?): MeshPalette {
         }
         var job: kotlinx.coroutines.Job? = null
         val target = loadArtwork(context, imageUrl, PALETTE_PX) { bitmap ->
-            val owned = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return@loadArtwork
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@loadArtwork
+            val owned = runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return@loadArtwork
             job = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
-                val found = MeshPalette(artworkMeshColors(owned))
+                val found = MeshPalette(runCatching { artworkMeshColors(owned) }.getOrDefault(FallbackColors))
                 meshPaletteCache.put(imageUrl, found)
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { palette = found }
             }
@@ -301,12 +302,15 @@ fun PreBlurredArtworkBackdrop(
         }
         var job: kotlinx.coroutines.Job? = null
         val target = loadArtwork(context, imageUrl, 96) { bitmap ->
-            val copy = bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: return@loadArtwork
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@loadArtwork
+            val copy = runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, true) }.getOrNull() ?: return@loadArtwork
             job = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
-                boxBlurInPlace(copy, radius = 14, passes = 3)
-                val img = copy.asImageBitmap()
-                preBlurredCache.put(imageUrl, img)
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { blurred = img }
+                runCatching {
+                    boxBlurInPlace(copy, radius = 14, passes = 3)
+                    val img = copy.asImageBitmap()
+                    preBlurredCache.put(imageUrl, img)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { blurred = img }
+                }
             }
         }
         onDispose { job?.cancel(); Glide.with(context.applicationContext).clear(target) }

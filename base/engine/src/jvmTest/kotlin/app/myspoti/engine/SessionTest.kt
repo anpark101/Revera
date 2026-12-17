@@ -865,4 +865,32 @@ class SessionTest {
         scope.testScheduler.runCurrent()
         return rig
     }
+
+    @Test
+    fun doze_wall_clock_jump_and_dealer_drop_keep_playback_alive() = runTest {
+        val rig = playing(this)
+        val seen = ArrayList<EngineEvent>()
+        val collect = launch { rig.engine.events.collect { seen += it } }
+        runCurrent()
+
+        // Simulate a 10-minute Android CPU Doze jump in wall-clock time before the next ping tick:
+        // must send a ping and stay connected rather than falsely declaring the socket stale.
+        rig.env.now += 600_000L
+        advanceTimeBy(31_000L)
+        runCurrent()
+        assertFalse(seen.any { it is EngineEvent.Disconnected })
+        assertFalse(rig.player.calls.contains("stop"))
+
+        // Now simulate a genuine mid-song dealer WebSocket drop (Wi-Fi -> LTE handoff) with a
+        // fresh dealer socket available on reconnect: DrmPlayer must never stop.
+        val replacement = FakeSocket().also { it.incoming.trySend(Fixtures.text("dealer-connection.json")) }
+        rig.sockets.nextSockets.addLast(replacement)
+        rig.sockets.socket.close()
+        advanceTimeBy(2_000L)
+        runCurrent()
+        assertEquals(2, rig.sockets.connects)
+        assertFalse(seen.any { it is EngineEvent.Disconnected })
+        assertFalse(rig.player.calls.contains("stop"))
+        collect.cancel()
+    }
 }

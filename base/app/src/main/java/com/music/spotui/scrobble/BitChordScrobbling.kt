@@ -403,9 +403,17 @@ object ScrobbleOutbox {
     suspend fun enqueueAndFlush(context: Context, item: QueuedListen) {
         mutex.withLock {
             val list = loadUnlocked(context).toMutableList()
-            list.add(item)
-            while (list.size > MAX_ITEMS) list.removeAt(0)
-            saveUnlocked(context, list)
+            val duplicate = list.any {
+                it.target == item.target &&
+                    it.timestampSec == item.timestampSec &&
+                    it.track.equals(item.track, ignoreCase = true) &&
+                    it.artist.equals(item.artist, ignoreCase = true)
+            }
+            if (!duplicate) {
+                list.add(item)
+                while (list.size > MAX_ITEMS) list.removeAt(0)
+                saveUnlocked(context, list)
+            }
         }
         flush(context)
     }
@@ -509,12 +517,18 @@ object ScrobbleOutbox {
  * Offline Downloads, and Local Files, updating Now Playing and queueing Scrobbles.
  */
 object PlaybackScrobbler {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            app.myspoti.host.android.AppLog.d("scrobble: coroutine error ${t.javaClass.simpleName}: ${t.message}")
+        },
+    )
     private var started = false
     private var timerJob: Job? = null
 
     private var activeKey = ""
     private var activeStartedUnixSec = 0L
+    private var lastSubmittedKey = ""
+    private var lastSubmittedStartedSec = 0L
     private var accumulatedMs = 0L
     private var playSegmentStartedElapsed = 0L
     private var scrobbledCurrent = false
@@ -655,6 +669,9 @@ object PlaybackScrobbler {
             scrobbledCurrent = true
             if (!ScrobblePrefs.anyActive) return@launch
             val startedSec = activeStartedUnixSec.takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L)
+            if (activeKey == lastSubmittedKey && startedSec == lastSubmittedStartedSec) return@launch
+            lastSubmittedKey = activeKey
+            lastSubmittedStartedSec = startedSec
             val cleanTitle = frame.trackTitleClean()
             launch(Dispatchers.IO) {
                 try {

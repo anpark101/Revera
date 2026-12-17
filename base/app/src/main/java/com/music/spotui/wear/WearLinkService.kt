@@ -114,7 +114,7 @@ object WatchAnswers {
 
 /** The Data Layer side of [WatchAnswers]: small answers by message, the extensions (large) through a channel. */
 class WearLinkService : WearableListenerService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("wear: ${t.javaClass.simpleName}: ${t.message}") })
 
     override fun onRequest(nodeId: String, path: String, data: ByteArray): Task<ByteArray>? {
         if (path !in setOf(WatchAnswers.SESSION, WatchAnswers.LIBRARY, WatchAnswers.TRACKS)) return null

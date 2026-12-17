@@ -77,6 +77,12 @@ object BitChordAudioPrefs {
     private const val KEY_FLOAT_32 = "output_pcm_float32"
     private const val KEY_PREFER_USB_DAC = "prefer_usb_dac"
     private const val KEY_SLEEP_FADE = "sleep_timer_fade_out"
+    private const val KEY_AUTO_PLAY_BT = "auto_play_on_bluetooth"
+    private const val KEY_KARAOKE_BUTTON = "karaoke_button_enabled"
+    private const val KEY_KARAOKE_VOCALS = "karaoke_stem_vocals"
+    private const val KEY_KARAOKE_DRUMS = "karaoke_stem_drums"
+    private const val KEY_KARAOKE_BASS = "karaoke_stem_bass"
+    private const val KEY_KARAOKE_OTHER = "karaoke_stem_other"
 
     /** BitChord's Sound Check: levels tracks toward a consistent perceived loudness with peak limiting. */
     var loudnessNormalization by mutableStateOf(
@@ -107,6 +113,93 @@ object BitChordAudioPrefs {
         safeAppPrefs()?.getBoolean(KEY_SLEEP_FADE, true) ?: true,
     )
         private set
+
+    /** Resumes playback automatically when a Bluetooth headphone or speaker connects. */
+    var autoPlayOnBluetooth by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_AUTO_PLAY_BT, false) ?: false,
+    )
+        private set
+
+    /** Shows BitChord's Karaoke mic toggle & stem mixer in the lyrics panel. */
+    var karaokeButtonEnabled by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_KARAOKE_BUTTON, true) ?: true,
+    )
+        private set
+
+    /** Session-scoped active Karaoke state (toggled from the lyrics mic disc or Audio Settings). */
+    @Volatile var karaokeEnabledVolatile: Boolean = false
+        private set
+    var karaokeEnabled by mutableStateOf(false)
+        private set
+
+    @Volatile var karaokeVocalsVolatile: Float = safeAppPrefs()?.getFloat(KEY_KARAOKE_VOCALS, 0.20f)?.coerceIn(0f, 1f) ?: 0.20f
+        private set
+    @Volatile var karaokeDrumsVolatile: Float = safeAppPrefs()?.getFloat(KEY_KARAOKE_DRUMS, 1.0f)?.coerceIn(0f, 1f) ?: 1.0f
+        private set
+    @Volatile var karaokeBassVolatile: Float = safeAppPrefs()?.getFloat(KEY_KARAOKE_BASS, 1.0f)?.coerceIn(0f, 1f) ?: 1.0f
+        private set
+    @Volatile var karaokeOtherVolatile: Float = safeAppPrefs()?.getFloat(KEY_KARAOKE_OTHER, 1.0f)?.coerceIn(0f, 1f) ?: 1.0f
+        private set
+
+    var karaokeVocals by mutableFloatStateOf(karaokeVocalsVolatile)
+        private set
+    var karaokeDrums by mutableFloatStateOf(karaokeDrumsVolatile)
+        private set
+    var karaokeBass by mutableFloatStateOf(karaokeBassVolatile)
+        private set
+    var karaokeOther by mutableFloatStateOf(karaokeOtherVolatile)
+        private set
+
+    fun isKaraokeProcessingActive(): Boolean =
+        karaokeEnabledVolatile && (
+            karaokeVocalsVolatile < 0.995f ||
+                karaokeDrumsVolatile < 0.995f ||
+                karaokeBassVolatile < 0.995f ||
+                karaokeOtherVolatile < 0.995f
+            )
+
+    fun setKaraokeEnabled(on: Boolean) {
+        val next = on && karaokeButtonEnabled
+        karaokeEnabledVolatile = next
+        karaokeEnabled = next
+        runCatching { com.music.spotui.di.LocalPlayer.applyOffload() }
+    }
+
+    fun setKaraokeButtonEnabled(context: Context, on: Boolean) {
+        karaokeButtonEnabled = on
+        bcPrefs(context).edit().putBoolean(KEY_KARAOKE_BUTTON, on).apply()
+        if (!on && karaokeEnabledVolatile) {
+            karaokeEnabledVolatile = false
+            karaokeEnabled = false
+            runCatching { com.music.spotui.di.LocalPlayer.applyOffload() }
+        }
+    }
+
+    fun setKaraokeStem(context: Context, stem: com.music.spotui.di.KaraokeStem, level: Float) {
+        val v = level.coerceIn(0f, 1f)
+        val ed = bcPrefs(context).edit()
+        when (stem) {
+            com.music.spotui.di.KaraokeStem.Vocals -> {
+                karaokeVocalsVolatile = v; karaokeVocals = v; ed.putFloat(KEY_KARAOKE_VOCALS, v)
+            }
+            com.music.spotui.di.KaraokeStem.Drums -> {
+                karaokeDrumsVolatile = v; karaokeDrums = v; ed.putFloat(KEY_KARAOKE_DRUMS, v)
+            }
+            com.music.spotui.di.KaraokeStem.Bass -> {
+                karaokeBassVolatile = v; karaokeBass = v; ed.putFloat(KEY_KARAOKE_BASS, v)
+            }
+            com.music.spotui.di.KaraokeStem.Other -> {
+                karaokeOtherVolatile = v; karaokeOther = v; ed.putFloat(KEY_KARAOKE_OTHER, v)
+            }
+        }
+        ed.apply()
+        runCatching { com.music.spotui.di.LocalPlayer.applyOffload() }
+    }
+
+    fun setAutoPlayOnBluetooth(context: Context, on: Boolean) {
+        autoPlayOnBluetooth = on
+        bcPrefs(context).edit().putBoolean(KEY_AUTO_PLAY_BT, on).apply()
+    }
 
     fun setLoudnessNormalization(context: Context, on: Boolean) {
         loudnessNormalization = on
@@ -145,6 +238,16 @@ object BitChordAudioPrefs {
         outputFloat32 = p.getBoolean(KEY_FLOAT_32, false)
         preferUsbDac = p.getBoolean(KEY_PREFER_USB_DAC, false)
         sleepTimerFadeOut = p.getBoolean(KEY_SLEEP_FADE, true)
+        autoPlayOnBluetooth = p.getBoolean(KEY_AUTO_PLAY_BT, false)
+        karaokeButtonEnabled = p.getBoolean(KEY_KARAOKE_BUTTON, true)
+        karaokeVocalsVolatile = p.getFloat(KEY_KARAOKE_VOCALS, 0.20f).coerceIn(0f, 1f)
+        karaokeDrumsVolatile = p.getFloat(KEY_KARAOKE_DRUMS, 1.0f).coerceIn(0f, 1f)
+        karaokeBassVolatile = p.getFloat(KEY_KARAOKE_BASS, 1.0f).coerceIn(0f, 1f)
+        karaokeOtherVolatile = p.getFloat(KEY_KARAOKE_OTHER, 1.0f).coerceIn(0f, 1f)
+        karaokeVocals = karaokeVocalsVolatile
+        karaokeDrums = karaokeDrumsVolatile
+        karaokeBass = karaokeBassVolatile
+        karaokeOther = karaokeOtherVolatile
     }
 }
 
@@ -174,6 +277,10 @@ object BitChordPlayerPrefs {
     private const val KEY_KEEP_SCREEN_ON = "keep_player_screen_on"
     private const val KEY_TAP_ARTWORK_PAUSE = "tap_artwork_pause"
     private const val KEY_SWIPE_ARTWORK_SKIP = "swipe_artwork_skip"
+    private const val KEY_PORTRAIT_COVER = "portrait_cover_art"
+    private const val KEY_HIDE_HANDLE = "hide_player_handle"
+    private const val KEY_DISABLE_CANVAS = "disable_looping_canvas"
+    private const val KEY_PLAYBACK_HAPTICS = "playback_haptics"
 
     var showNerdStats by mutableStateOf(
         safeAppPrefs()?.getBoolean(KEY_NERD_STATS, false) ?: false,
@@ -228,6 +335,30 @@ object BitChordPlayerPrefs {
 
     var swipeArtworkToSkip by mutableStateOf(
         safeAppPrefs()?.getBoolean(KEY_SWIPE_ARTWORK_SKIP, true) ?: true,
+    )
+        private set
+
+    /** BitChord v1.11 4:3 Tall Cover Art ratio in portrait Now Playing. */
+    var portraitCoverArt by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_PORTRAIT_COVER, false) ?: false,
+    )
+        private set
+
+    /** Hides the top sheet grabber handle on the Now Playing screen. */
+    var hidePlayerHandle by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_HIDE_HANDLE, false) ?: false,
+    )
+        private set
+
+    /** Disables Spotify Canvas looping video backgrounds on Now Playing. */
+    var disableLoopingCanvas by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_DISABLE_CANVAS, false) ?: false,
+    )
+        private set
+
+    /** Enables subtle haptic clicks on transport, lyric-seek, and slider controls. */
+    var playbackHaptics by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_PLAYBACK_HAPTICS, true) ?: true,
     )
         private set
 
@@ -286,6 +417,26 @@ object BitChordPlayerPrefs {
         bcPrefs(context).edit().putBoolean(KEY_SWIPE_ARTWORK_SKIP, on).apply()
     }
 
+    fun setPortraitCoverArt(context: Context, on: Boolean) {
+        portraitCoverArt = on
+        bcPrefs(context).edit().putBoolean(KEY_PORTRAIT_COVER, on).apply()
+    }
+
+    fun setHidePlayerHandle(context: Context, on: Boolean) {
+        hidePlayerHandle = on
+        bcPrefs(context).edit().putBoolean(KEY_HIDE_HANDLE, on).apply()
+    }
+
+    fun setDisableLoopingCanvas(context: Context, on: Boolean) {
+        disableLoopingCanvas = on
+        bcPrefs(context).edit().putBoolean(KEY_DISABLE_CANVAS, on).apply()
+    }
+
+    fun setPlaybackHaptics(context: Context, on: Boolean) {
+        playbackHaptics = on
+        bcPrefs(context).edit().putBoolean(KEY_PLAYBACK_HAPTICS, on).apply()
+    }
+
     fun reload(context: Context) {
         val p = bcPrefs(context)
         showNerdStats = p.getBoolean(KEY_NERD_STATS, false)
@@ -299,6 +450,10 @@ object BitChordPlayerPrefs {
         keepScreenOn = p.getBoolean(KEY_KEEP_SCREEN_ON, false)
         tapArtworkToPause = p.getBoolean(KEY_TAP_ARTWORK_PAUSE, false)
         swipeArtworkToSkip = p.getBoolean(KEY_SWIPE_ARTWORK_SKIP, true)
+        portraitCoverArt = p.getBoolean(KEY_PORTRAIT_COVER, false)
+        hidePlayerHandle = p.getBoolean(KEY_HIDE_HANDLE, false)
+        disableLoopingCanvas = p.getBoolean(KEY_DISABLE_CANVAS, false)
+        playbackHaptics = p.getBoolean(KEY_PLAYBACK_HAPTICS, true)
     }
 }
 

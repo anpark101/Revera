@@ -40,7 +40,7 @@ object ExtensionStore {
     /** One repository's index: [catalog] once read, [error] if it could not be. */
     data class Repo(val url: String, val catalog: Catalog? = null, val error: String? = null, val loading: Boolean = false)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("ext-store: ${t.javaClass.simpleName}: ${t.message}") })
     private val _repos = MutableStateFlow<Map<String, Repo>>(emptyMap())
     val repos: StateFlow<Map<String, Repo>> = _repos.asStateFlow()
 

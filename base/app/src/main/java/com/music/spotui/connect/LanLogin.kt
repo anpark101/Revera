@@ -28,7 +28,7 @@ import java.io.IOException
 object LanLogin {
     /** The device being logged in (the picker shows it connecting). Main thread. */
     val busy = mutableStateOf<LanDevice?>(null)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("lan-login: ${t.javaClass.simpleName}: ${t.message}") })
 
     /** Logs [d] in and moves the song to it (main thread). */
     fun start(d: LanDevice) {

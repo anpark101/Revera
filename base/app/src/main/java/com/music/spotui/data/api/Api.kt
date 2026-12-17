@@ -110,7 +110,7 @@ class Api constructor(
 
     object LikedCache {
         @Volatile var tracks: List<SongsModel>? = null
-        private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+        private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("api: ${t.javaClass.simpleName}: ${t.message}") })
         @Volatile private var loading: kotlinx.coroutines.Deferred<List<SongsModel>?>? = null
 
         /**

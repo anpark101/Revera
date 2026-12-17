@@ -125,7 +125,7 @@ object Extensions {
     private lateinit var ctx: Application
     internal lateinit var dir: File
     private val main by lazy { Handler(Looper.getMainLooper()) }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t -> app.myspoti.host.android.AppLog.d("ext: ${t.javaClass.simpleName}: ${t.message}") })
     private val lock = Any()
 
     private val _registry = MutableStateFlow(Registry())

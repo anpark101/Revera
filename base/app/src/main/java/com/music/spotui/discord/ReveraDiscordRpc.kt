@@ -46,6 +46,9 @@ private fun safeDiscordPrefs() = runCatching { discordPrefs(Graph.app) }.getOrNu
 
 object DiscordPrefs {
     const val DEFAULT_APP_ID = "1543679166967193620"
+    const val DEFAULT_BUTTON_1 = "Listen Along"
+    const val DEFAULT_BUTTON_2 = "Get Revera"
+    const val BUTTON_LABEL_MAX = 32
 
     var enabled by mutableStateOf(safeDiscordPrefs()?.getBoolean("rpc_enabled", false) ?: false)
         private set
@@ -64,6 +67,10 @@ object DiscordPrefs {
     var customActivityName by mutableStateOf(safeDiscordPrefs()?.getString("activity_name", "").orEmpty())
         private set
     var showButtons by mutableStateOf(safeDiscordPrefs()?.getBoolean("show_buttons", true) ?: true)
+        private set
+    var button1Text by mutableStateOf(safeDiscordPrefs()?.getString("button1_text", "").orEmpty())
+        private set
+    var button2Text by mutableStateOf(safeDiscordPrefs()?.getString("button2_text", "").orEmpty())
         private set
 
     var gatewayConnected by mutableStateOf(false)
@@ -134,6 +141,41 @@ object DiscordPrefs {
         discordPrefs(c).edit().putBoolean("show_buttons", on).apply()
         DiscordPresenceManager.refreshNow()
     }
+
+    fun setButton1Text(c: Context, value: String) {
+        button1Text = value
+        discordPrefs(c).edit().putString("button1_text", value).apply()
+        DiscordPresenceManager.refreshNow()
+    }
+
+    fun setButton2Text(c: Context, value: String) {
+        button2Text = value
+        discordPrefs(c).edit().putString("button2_text", value).apply()
+        DiscordPresenceManager.refreshNow()
+    }
+
+    /**
+     * BitChord v1.11 Discord button label formatter: expands `{song_name}`, `{artist_name}`,
+     * `{album_name}`, falls back when empty, and truncates by Unicode code point to 32 chars
+     * so surrogate-pair emoji are never split and Discord never drops the entire Rich Presence card.
+     */
+    fun buttonLabel(
+        template: String,
+        fallback: String,
+        songTitle: String,
+        artistName: String,
+        albumName: String,
+    ): String {
+        val resolved = template.ifEmpty { fallback }
+            .replace("{song_name}", songTitle)
+            .replace("{artist_name}", artistName)
+            .replace("{album_name}", albumName)
+            .trim()
+        if (resolved.isEmpty()) return fallback
+        if (resolved.codePointCount(0, resolved.length) <= BUTTON_LABEL_MAX) return resolved
+        val end = resolved.offsetByCodePoints(0, BUTTON_LABEL_MAX - 1)
+        return resolved.substring(0, end).trimEnd() + "…"
+    }
 }
 
 private val discordHttp: OkHttpClient by lazy {
@@ -203,7 +245,11 @@ object DiscordApiHelper {
 object DiscordPresenceManager {
     private const val DEFAULT_GATEWAY = "wss://gateway.discord.gg/?v=10&encoding=json"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            app.myspoti.host.android.AppLog.d("discord: coroutine error ${t.javaClass.simpleName}: ${t.message}")
+        },
+    )
     private var started = false
 
     @Volatile private var socket: WebSocket? = null
@@ -308,7 +354,13 @@ object DiscordPresenceManager {
             val startMs = nowMs - (posMs / speed).toLong()
             val endMs = if (durMs > posMs) nowMs + ((durMs - posMs) / speed).toLong() else 0L
 
-            val activityName = DiscordPrefs.customActivityName.ifBlank { "Revera" }
+            val activityName = DiscordPrefs.buttonLabel(
+                DiscordPrefs.customActivityName,
+                "Revera",
+                frame.title,
+                frame.artist,
+                frame.album,
+            )
             val titleText = if (speed != 1.0f) {
                 "${frame.title} [${String.format(Locale.US, "%.2fx", speed)}]"
             } else {
@@ -343,7 +395,21 @@ object DiscordPresenceManager {
                     put("large_text", largeText)
                 })
                 if (DiscordPrefs.showButtons) {
-                    put("buttons", JSONArray().put("Listen Along").put("Get Revera"))
+                    val label1 = DiscordPrefs.buttonLabel(
+                        DiscordPrefs.button1Text,
+                        DiscordPrefs.DEFAULT_BUTTON_1,
+                        frame.title,
+                        frame.artist,
+                        frame.album,
+                    )
+                    val label2 = DiscordPrefs.buttonLabel(
+                        DiscordPrefs.button2Text,
+                        DiscordPrefs.DEFAULT_BUTTON_2,
+                        frame.title,
+                        frame.artist,
+                        frame.album,
+                    )
+                    put("buttons", JSONArray().put(label1).put(label2))
                     put(
                         "metadata",
                         JSONObject().put(

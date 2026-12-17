@@ -64,8 +64,18 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainWidth
+import com.music.spotui.ui.immersive.lyrics.effectiveLyricsOutputLagMs
+import com.music.spotui.ui.immersive.lyrics.rememberLyricsPlayhead
+import com.music.spotui.ui.look.GLOW_ROOM
 import com.music.spotui.ui.look.SweptLine
 import com.music.spotui.ui.look.SweptLyricLine
 import com.music.spotui.ui.look.toSwept
@@ -290,6 +300,8 @@ internal fun lyricPreviewHeight() = with(androidx.compose.ui.platform.LocalDensi
 private data class ActiveInlineLyric(
     val index: Int,
     val text: String,
+    val startMs: Long,
+    val endMs: Long,
     val swept: SweptLine?,
     val prevText: String?,
     val nextText: String?,
@@ -297,6 +309,98 @@ private data class ActiveInlineLyric(
 
 private fun previewLineTextOrNull(raw: String?): String? =
     raw?.trim()?.takeUnless { it.isBlank() || it == "♪" || it == "•••" || it == "..." }
+
+private const val STRIP_SCROLL_START = 0.12f
+private const val STRIP_SCROLL_END = 0.82f
+private val STRIP_EDGE_FADE = 22.dp
+
+private fun stripScrollAmount(positionMs: Long, startMs: Long, endMs: Long): Float {
+    if (endMs <= startMs) return 0f
+    val progress = (positionMs - startMs).toFloat() / (endMs - startMs)
+    val t = ((progress - STRIP_SCROLL_START) / (STRIP_SCROLL_END - STRIP_SCROLL_START)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+private fun isStripRtl(text: String): Boolean {
+    var rtl = 0
+    var ltr = 0
+    for (ch in text) {
+        if (ch.code in 0xFB1D..0xFB4F) return true
+        when (Character.getDirectionality(ch)) {
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT,
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> rtl++
+            Character.DIRECTIONALITY_LEFT_TO_RIGHT -> ltr++
+        }
+    }
+    return rtl > ltr
+}
+
+/** BitChord v1.11 smooth horizontal strip marquee with edge-fade gradient and offscreen glyph stabilization. */
+@Composable
+private fun Modifier.lyricStripScroll(
+    rtl: Boolean,
+    rasterizeText: Boolean,
+    amount: () -> Float,
+): Modifier {
+    val overflow = remember { mutableFloatStateOf(0f) }
+    return this
+        .drawWithCache {
+            val outset = GLOW_ROOM.toPx()
+            val bounds = Rect(0f, -outset, size.width, size.height + outset)
+            val paint = Paint()
+            val fadeWidth = minOf(STRIP_EDGE_FADE.toPx(), size.width / 3f)
+            onDrawWithContent {
+                val range = overflow.floatValue
+                if (range <= 0f || fadeWidth <= 0f) {
+                    drawContent()
+                } else {
+                    val consumed = range * amount()
+                    val startFade = (consumed / fadeWidth).coerceIn(0f, 1f)
+                    val endFade = ((range - consumed) / fadeWidth).coerceIn(0f, 1f)
+                    val leftFade = if (rtl) endFade else startFade
+                    val rightFade = if (rtl) startFade else endFade
+                    val edge = fadeWidth / size.width
+                    clipRect(top = bounds.top, bottom = bounds.bottom) {
+                        val canvas = drawContext.canvas
+                        canvas.saveLayer(bounds, paint)
+                        try {
+                            this@onDrawWithContent.drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0f to Color.White.copy(alpha = 1f - leftFade),
+                                    edge to Color.White,
+                                    (1f - edge) to Color.White,
+                                    1f to Color.White.copy(alpha = 1f - rightFade),
+                                ),
+                                topLeft = bounds.topLeft,
+                                size = bounds.size,
+                                blendMode = BlendMode.DstIn,
+                            )
+                        } finally {
+                            canvas.restore()
+                        }
+                    }
+                }
+            }
+        }
+        .layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity))
+            val width = constraints.constrainWidth(placeable.width)
+            val range = (placeable.width - width).coerceAtLeast(0).toFloat()
+            overflow.floatValue = range
+            layout(width, placeable.height) {
+                if (range <= 0f || width == 0) {
+                    placeable.place(0, 0)
+                } else {
+                    placeable.placeWithLayer(0, 0) {
+                        if (rasterizeText) compositingStrategy = CompositingStrategy.Offscreen
+                        val consumed = range * amount()
+                        translationX = if (rtl) consumed - range else -consumed
+                    }
+                }
+            }
+        }
+}
 
 @Composable
 internal fun CurrentLyricLine(
@@ -311,33 +415,17 @@ internal fun CurrentLyricLine(
         Spacer(modifier.height(lyricPreviewHeight()))
         return
     }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val frame = rememberFrameClock(playing && lyricsState is LyricsViewModel.State.Loaded, fps = 12)
-    val currentPosition by androidx.compose.runtime.rememberUpdatedState(position)
-    val adjustedNow = {
-        com.music.spotui.ui.components.adjustedLyricsPositionMs(
-            rawPositionMs = currentPosition(),
-            outputLagMs = com.music.spotui.di.OutputLag.ms(),
-            userOffsetMs = com.music.spotui.ui.components.LyricsAppearancePrefs.offsetMs(context),
-        )
-    }
     val loadedLyrics = (lyricsState as? LyricsViewModel.State.Loaded)?.lyrics
     val wordMode = remember(loadedLyrics) { loadedLyrics?.lines?.any { !it.words.isNullOrEmpty() } == true }
-    val clock = remember { mutableLongStateOf(adjustedNow()) }
-    LaunchedEffect(playing, wordMode, loadedLyrics) {
-        clock.longValue = adjustedNow()
-        if (!playing || !wordMode) return@LaunchedEffect
-        while (true) {
-            withFrameMillis {
-                clock.longValue = adjustedNow()
-            }
-        }
-    }
-    val activeIndex by remember(lyricsState, frame) {
+    val trackKey = "strip|${SongPlayer.nowPlaying.value.uri}|${SongPlayer.currentTrackId}"
+    val head = rememberLyricsPlayhead(
+        trackKey = trackKey,
+        playing = playing && loadedLyrics?.synced == true,
+    )
+    val clock = head.clock
+    val activeIndex by remember(lyricsState, head) {
         derivedStateOf {
-            frame.value
-            val pos = adjustedNow()
-            if (!playing || !wordMode) clock.longValue = pos
+            val pos = clock.longValue
             val lyrics = loadedLyrics ?: return@derivedStateOf -1
             if (!lyrics.synced || lyrics.lines.isEmpty()) return@derivedStateOf -1
             val idx = lyrics.lines.indexOfLast { it.timeMs <= pos }
@@ -353,15 +441,19 @@ internal fun CurrentLyricLine(
             val line = lyrics.lines[activeIndex]
             val nextMs = lyrics.lines.getOrNull(activeIndex + 1)?.timeMs
             val swept = if (wordMode && !line.words.isNullOrEmpty()) line.toSwept(nextMs).takeIf { it.words.isNotEmpty() } else null
+            val endMs = swept?.endMs ?: nextMs ?: (line.timeMs + 4_000L)
             ActiveInlineLyric(
                 index = activeIndex,
                 text = line.text.trim(),
+                startMs = line.timeMs,
+                endMs = endMs,
                 swept = swept,
                 prevText = previewLineTextOrNull(lyrics.lines.getOrNull(activeIndex - 1)?.text),
                 nextText = previewLineTextOrNull(lyrics.lines.getOrNull(activeIndex + 1)?.text),
             )
         }
     }
+    val reduceMotion = rememberReduceMotion()
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -390,24 +482,35 @@ internal fun CurrentLyricLine(
             transitionSpec = {
                 val from = initialState
                 val to = targetState
-                if (previewMaxLines >= 2 && from != null && to != null) {
+                if (reduceMotion) {
+                    fadeIn(tween(0)).togetherWith(fadeOut(tween(0)))
+                } else if (previewMaxLines >= 2 && from != null && to != null) {
                     val direction = to.index - from.index
                     if (kotlin.math.abs(direction) == 1) {
-                        (fadeIn(tween(260)) + slideInVertically(tween(260)) { direction * it / previewMaxLines })
-                            .togetherWith(fadeOut(tween(260)) + slideOutVertically(tween(260)) { -direction * it / previewMaxLines })
+                        (fadeIn(tween(260, easing = FastOutSlowInEasing)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { direction * it / previewMaxLines })
+                            .togetherWith(fadeOut(tween(260, easing = FastOutSlowInEasing)) + slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { -direction * it / previewMaxLines })
                     } else fadeIn(tween(150)).togetherWith(fadeOut(tween(150)))
-                } else (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 })
-                    .togetherWith(fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 })
+                } else {
+                    slideInVertically(tween(320, easing = FastOutSlowInEasing)) { (it * 0.35f).toInt() }
+                        .togetherWith(
+                            fadeOut(tween(320, easing = FastOutSlowInEasing)) +
+                                slideOutVertically(tween(320, easing = FastOutSlowInEasing)) { -(it * 0.35f).toInt() },
+                        )
+                        .using(SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> tween(320, easing = FastOutSlowInEasing) }))
+                }
             },
             label = "currentLyricStrip",
         ) { item ->
             if (item != null) {
+                val rtl = remember(item.text) { isStripRtl(item.text) }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (rtl && previewMaxLines == 1) Arrangement.End else Arrangement.Start,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     val multiLineWindow = previewMaxLines >= 3
                     val showNext = (previewMaxLines == 2 && item.nextText != null) || multiLineWindow
+                    val singleLineStrip = previewMaxLines == 1
                     Column(Modifier.weight(1f, fill = false)) {
                         if (multiLineWindow) {
                             Text(
@@ -423,20 +526,34 @@ internal fun CurrentLyricLine(
                                 line = item.swept,
                                 clock = clock,
                                 style = lyricStyle,
-                                dimAlpha = 0.42f,
-                                maxLines = if (showNext) 1 else previewMaxLines,
-                                overflow = TextOverflow.Ellipsis,
+                                dimAlpha = 0.45f,
+                                maxLines = if (showNext || singleLineStrip) 1 else previewMaxLines,
+                                overflow = if (singleLineStrip) TextOverflow.Clip else TextOverflow.Ellipsis,
                                 feather = true,
                                 rise = false,
                                 color = Color.White,
+                                modifier = if (singleLineStrip && !reduceMotion) {
+                                    Modifier.lyricStripScroll(
+                                        rtl = rtl,
+                                        rasterizeText = false,
+                                        amount = { stripScrollAmount(clock.longValue, item.startMs, item.endMs) },
+                                    )
+                                } else Modifier,
                             )
                         } else {
                             Text(
                                 text = item.text,
                                 color = Color.White.copy(alpha = 0.92f),
                                 style = lyricStyle,
-                                maxLines = if (showNext) 1 else previewMaxLines,
-                                overflow = TextOverflow.Ellipsis,
+                                maxLines = if (showNext || singleLineStrip) 1 else previewMaxLines,
+                                overflow = if (singleLineStrip) TextOverflow.Clip else TextOverflow.Ellipsis,
+                                modifier = if (singleLineStrip && !reduceMotion) {
+                                    Modifier.lyricStripScroll(
+                                        rtl = rtl,
+                                        rasterizeText = true,
+                                        amount = { stripScrollAmount(clock.longValue, item.startMs, item.endMs) },
+                                    )
+                                } else Modifier,
                             )
                         }
                         if (showNext) {

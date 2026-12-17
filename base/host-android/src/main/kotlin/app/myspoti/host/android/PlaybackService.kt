@@ -138,7 +138,11 @@ interface MediaLibrary {
  */
 class PlaybackService : MediaBrowserServiceCompat() {
     private lateinit var session: MediaSessionCompat
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main + kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            AppLog.d("service: coroutine error ${t.javaClass.simpleName}: ${t.message}")
+        },
+    )
     private var foreground = false
     private var lastCoverUrl: String? = null
     private var cover: Bitmap? = null
