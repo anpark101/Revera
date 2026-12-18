@@ -522,7 +522,7 @@ object LyricsApi {
      * on its own, its answer unused. A time limit around the request itself never cut it (nothing
      * in it suspends), so a slow source held the lines of the next ones for up to 20 s.
      */
-    private suspend fun <T> within(ms: Long, block: () -> T?): T? =
+    private suspend fun <T> within(ms: Long, block: suspend () -> T?): T? =
         kotlinx.coroutines.withTimeoutOrNull(ms) { scope.async { block() }.await() }
 
     /**
