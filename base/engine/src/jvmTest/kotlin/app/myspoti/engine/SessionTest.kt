@@ -889,7 +889,7 @@ class SessionTest {
         advanceTimeBy(2_000L)
         runCurrent()
         assertEquals(2, rig.sockets.connects)
-        assertEquals(2, rig.http.count("/track-playback/v1/devices"))
+        assertEquals(2, rig.http.requests.count { it.method == "POST" && it.url.endsWith("/track-playback/v1/devices") })
         assertFalse(seen.any { it is EngineEvent.Disconnected })
         assertFalse(rig.player.calls.contains("stop"))
         collect.cancel()
@@ -902,7 +902,8 @@ class SessionTest {
         val collect = launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { seen += it } }
         rig.start()
         runCurrent()
-        assertEquals(1, rig.http.count("/track-playback/v1/devices"))
+        fun registrations() = rig.http.requests.count { it.method == "POST" && it.url.endsWith("/track-playback/v1/devices") }
+        assertEquals(1, registrations())
 
         val second = FakeSocket().also { it.incoming.trySend(Fixtures.text("dealer-connection.json")) }
         rig.sockets.nextSockets.addLast(second)
@@ -911,7 +912,7 @@ class SessionTest {
         runCurrent()
 
         assertEquals(2, rig.sockets.connects)
-        assertEquals(2, rig.http.count("/track-playback/v1/devices"))
+        assertEquals(2, registrations())
         assertEquals(2, rig.http.count("/connect-state/v1/devices/hobs_"))
         assertFalse(seen.any { it is EngineEvent.Disconnected })
 
@@ -920,7 +921,7 @@ class SessionTest {
         val refreshed = rig.engine.refreshDealer(2_000L)
         assertTrue(refreshed)
         assertEquals(3, rig.sockets.connects)
-        assertEquals(3, rig.http.count("/track-playback/v1/devices"))
+        assertEquals(3, registrations())
         collect.cancel()
     }
 
