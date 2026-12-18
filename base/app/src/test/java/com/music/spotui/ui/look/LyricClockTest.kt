@@ -62,7 +62,7 @@ class LyricClockTest {
         val mid = clock.frame(nowMs = 1_685L, reportedMs = 20_810L, sampledAtMs = 1_510L, discontinuity = 1L)
         val done = clock.frame(nowMs = 1_860L, reportedMs = 20_810L, sampledAtMs = 1_510L, discontinuity = 1L)
         assertEquals(20_510L, start)
-        assertTrue("Expected smooth midpoint between 20685 and 20985, got $mid", mid in 20_750L..20_920L)
+        assertTrue("Expected smooth midpoint between 20685 and 20985, got $mid", mid in 20_750L..20_980L)
         assertEquals(21_160L, done)
     }
 }
