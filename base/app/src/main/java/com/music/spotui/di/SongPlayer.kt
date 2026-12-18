@@ -1930,6 +1930,26 @@ object SongPlayer {
      * the new source where it was, it starts at the user's next play ([putPausedOnExtension],
      * [spotifyDue]). [done] on the main thread.
      */
+    private fun currentEngineSong(trackId: String): SongsModel? {
+        if (trackId.isBlank()) return null
+        _queue.value.current?.takeIf { it.spotifyTrackId == trackId && it.title.isNotBlank() }?.let { return it }
+        api.player.state.value?.item?.takeIf { trackIdOf(it.uri) == trackId && it.name.isNotBlank() }?.let { return songOf(it) }
+        val st = boundState ?: return null
+        val title = st.title.value.takeIf { it.isNotBlank() } ?: return null
+        val singer = st.singer.value
+        val uri = SPOTIFY_TRACK_PREFIX + trackId
+        return SongsModel(
+            id = songIdFor(trackId, uri),
+            title = title,
+            album = st.album.value,
+            singer = singer,
+            coverUri = st.coverUri.value,
+            url = buildSpotifyPlayQuery(trackId, title, singer),
+            spotifyTrackId = trackId,
+            durationMs = durationMs.coerceAtLeast(0L).toInt(),
+        )
+    }
+
     fun switchSource(id: String, done: (SourceSwitch) -> Unit) {
         invalidateHandoff()
         val ext = com.music.spotui.extensions.Extensions
@@ -1959,7 +1979,7 @@ object SongPlayer {
         val song = when {
             trackId.isBlank() || elsewhere -> null
             t != null -> localSong(t)
-            else -> _queue.value.current?.takeIf { it.spotifyTrackId == trackId }
+            else -> currentEngineSong(trackId)
         }
         if (song == null) { ext.setSessionSource(id); done(SourceSwitch.NEXT_SONG); return }
         AppLog.d("audio: ${song.title} asked to $id, picked in the player")
@@ -1980,8 +2000,9 @@ object SongPlayer {
                 val np = _nowPlaying.value
                 val q = _queue.value
                 val songs = (listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song }).takeIf { l -> l.any { it.spotifyTrackId == trackId } }
-                if (!isPlaying()) { putPausedOnExtension(trackId, songs ?: listOf(song), done); return@post }
-                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = getCurrentPosition(), songs = songs, spotifyFirst = false)
+                val queueOrCurrent = songs ?: listOf(song)
+                if (!isPlaying()) { putPausedOnExtension(trackId, queueOrCurrent, done); return@post }
+                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = getCurrentPosition(), songs = queueOrCurrent, spotifyFirst = false)
                 done(SourceSwitch.PLAYING)
             }
         }
@@ -2172,6 +2193,7 @@ object SongPlayer {
         }
         val q = _queue.value
         val songs = (listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song }).takeIf { l -> l.any { it.spotifyTrackId == id } }
+            ?: currentEngineSong(id)?.let(::listOf)
         AppLog.d("audio: resume of $id asked to the extensions")
         playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = getCurrentPosition(), songs = songs)
         return true
@@ -4217,8 +4239,16 @@ object SongPlayer {
                 return@launch
             }
             val (id, t) = m.id to m.track
+            com.music.spotui.extensions.Extensions.rememberIsrc(id, m.isrc)
+            val resolvedSong = Graph.api.songOf(t.copy(uri = SPOTIFY_TRACK_PREFIX + id))
             AppLog.d("catalog: $uri resolved to spotify:track:$id for playback")
-            playSong(buildSpotifyPlayQuery(id, t.name, t.artists.joinToString(", ") { it.name }), context, askExtensions = askExtensions, alone = true)
+            playSong(
+                buildSpotifyPlayQuery(id, t.name, t.artists.joinToString(", ") { it.name }),
+                context,
+                songs = listOf(resolvedSong),
+                askExtensions = askExtensions,
+                alone = true,
+            )
         }
     }
 

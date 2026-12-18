@@ -26,6 +26,7 @@ interface MetadataProvider {
     suspend fun byIsrc(isrc: String): List<Hit>
 
     suspend fun track(id: String): Hit
+    suspend fun isrc(id: String): String? = track(id).isrc
     suspend fun album(id: String): Album
     suspend fun albumTracks(id: String, offset: Int = 0, limit: Int = 50): Page<Hit>
     suspend fun artist(id: String): Artist

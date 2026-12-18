@@ -313,7 +313,7 @@ class ProviderChain(
         ArtistPage(a, null, a.images, top.await().map { TopTrack(it, null) }, albums.await(), emptyList(), related.await())
     }
 
-    override suspend fun isrc(trackUri: Uri): String? = provider(trackUri).let { (p, id) -> guarded(p) { p.track(id).isrc } }
+    override suspend fun isrc(trackUri: Uri): String? = provider(trackUri).let { (p, id) -> guarded(p) { p.isrc(id) } }
     override suspend fun discography(uri: Uri, offset: Int, limit: Int): Page<Album> = provider(uri).let { (p, id) -> guarded(p) { p.discography(id, offset, limit) } }
     override suspend fun relatedArtists(uri: Uri): List<Artist> = provider(uri).let { (p, id) -> guarded(p) { p.related(id) } }
     override suspend fun appearsOn(uri: Uri): List<Album> = emptyList()

@@ -342,4 +342,33 @@ class CatalogWiringTest {
         assertEquals(0, ScriptsSchedule.failuresAfter(UpdateResult.Rejected("x"), 2))
         assertEquals(0, ScriptsSchedule.failuresAfter(UpdateResult.UpToDate(2), 2))
     }
+
+    @Test fun isrcLookupUsesDirectCatalogIsrcWithoutCallingGetTrack() = runBlocking {
+        var getTrackCalls = 0
+        var isrcCalls = 0
+        val emptySearch = java.lang.reflect.Proxy.newProxyInstance(Search::class.java.classLoader, arrayOf(Search::class.java)) { _, m, _ ->
+            throw UnsupportedOperationException(m.name)
+        } as Search
+        val catalog = java.lang.reflect.Proxy.newProxyInstance(app.myspoti.api.Catalog::class.java.classLoader, arrayOf(app.myspoti.api.Catalog::class.java)) { _, m, args ->
+            when (m.name) {
+                "track" -> {
+                    getTrackCalls++
+                    throw IOException("getTrack: PersistedQueryNotFound")
+                }
+                "isrc" -> {
+                    isrcCalls++
+                    val uri = args!![0] as String
+                    if (uri == "spotify:track:abc123") "USRC17607839" else null
+                }
+                else -> throw UnsupportedOperationException(m.name)
+            }
+        } as app.myspoti.api.Catalog
+        val spotify = ApiProvider("spotify", emptySearch, catalog)
+        val chain = ProviderChain(listOf(spotify))
+        val api = MetadataApi(platform(emptySearch, catalog), { chain }, { spotify })
+
+        assertEquals("USRC17607839", api.catalog.isrc("spotify:track:abc123"))
+        assertEquals(0, getTrackCalls)
+        assertEquals(1, isrcCalls)
+    }
 }

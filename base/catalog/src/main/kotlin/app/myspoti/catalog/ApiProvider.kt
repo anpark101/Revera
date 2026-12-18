@@ -89,6 +89,8 @@ class ApiProvider(
         return Hit(catalog.track(u), catalog.isrc(u))
     }
 
+    override suspend fun isrc(id: String): String? = catalog.isrc(uri("track", id))
+
     override suspend fun album(id: String): Album = catalog.album(uri("album", id))
 
     override suspend fun albumTracks(id: String, offset: Int, limit: Int): Page<Hit> {

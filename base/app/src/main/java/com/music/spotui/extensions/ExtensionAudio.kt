@@ -207,7 +207,11 @@ object ExtensionAudio {
                 if (!warming.add(s.spotifyTrackId)) return@forEach
                 try {
                     val a = withContext(Dispatchers.IO) {
-                        Extensions.audio(Extensions.trackInfo(s.spotifyTrackId, s.title, s.singer, s.album, s.durationMs.toLong(), s.coverUri), timeoutMs = Extensions.PICK_AUDIO_MS)
+                        Extensions.audio(
+                            Extensions.trackInfo(s.spotifyTrackId, s.title, s.singer, s.album, s.durationMs.toLong(), s.coverUri),
+                            timeoutMs = Extensions.PICK_AUDIO_MS,
+                            ahead = true,
+                        )
                     } ?: return@forEach
                     keep(s.spotifyTrackId, a)
                     a.manifest?.let { m ->
@@ -304,9 +308,12 @@ object ExtensionAudio {
             val wasStarting = Extensions.starting()
             val info = Extensions.trackInfo(picked.spotifyTrackId, picked.title, picked.singer, picked.album, picked.durationMs.toLong(), picked.coverUri)
             val first = try {
-                cached ?: withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) {
-                    Extensions.audio(info, timeoutMs = Extensions.AUDIO_MS)
-                        ?: if (wasStarting && Extensions.awaitStarted(START_WAIT_MS)) Extensions.audio(info, timeoutMs = Extensions.AUDIO_MS) else null
+                cached ?: run {
+                    if (wasStarting) Extensions.awaitStarted(START_WAIT_MS)
+                    val enriched = Extensions.ensureIsrc(info)
+                    withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_500L) {
+                        Extensions.audio(enriched, timeoutMs = Extensions.AUDIO_MS)
+                    }
                 }
             } finally { picking.decrementAndGet() } ?: run {
                 AppLog.d("audio: no timely extension answer for ${picked.title}")
@@ -396,7 +403,9 @@ object ExtensionAudio {
     private suspend fun lookup(trackId: String): SongsModel? = try {
         withTimeoutOrNull(LOOKUP_MS) {
             val api = app.myspoti.host.android.MyspotiRuntime.api
-            api.ready.first { it }
+            val readyNow = api.ready.value ||
+                runCatching { app.myspoti.host.android.MyspotiRuntime.spotify.http.hasToken() }.getOrDefault(false)
+            if (!readyNow) api.ready.first { it }
             com.music.spotui.di.Graph.api.songOf(api.catalog.track("spotify:track:$trackId"))
         }
     } catch (e: CancellationException) { throw e }

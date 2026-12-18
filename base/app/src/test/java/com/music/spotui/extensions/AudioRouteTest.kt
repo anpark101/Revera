@@ -175,4 +175,12 @@ class AudioRouteTest {
         assertEquals("c", com.music.spotui.data.preferences.HiddenSongs.nextUnblocked(songs, "b", hidden::contains)?.spotifyTrackId)
         assertNull(com.music.spotui.data.preferences.HiddenSongs.nextUnblocked(listOf(song("b"), song("d")), "b", hidden::contains))
     }
+
+    @Test fun pickAudioBudgetAndRememberedIsrcSupportAudioExtensions() {
+        assertEquals(app.myspoti.extensions.HookBudgets.AUDIO, Extensions.PICK_AUDIO_MS)
+        val trackId = "4cOdK2wGLETKBW3PvgPWqT"
+        assertEquals("GBARL9300135", Extensions.rememberIsrc(trackId, "gb-arl-93-00135"))
+        val info = Extensions.trackInfo(trackId, "Never Gonna Give You Up", "Rick Astley", "Whenever You Need Somebody", 213_573L, "https://i.scdn.co/image/1")
+        assertEquals("GBARL9300135", info.isrc)
+    }
 }

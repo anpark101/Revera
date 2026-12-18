@@ -73,6 +73,7 @@ object CatalogRuntime {
     private class Built(val key: String, val chain: ProviderChain)
     @Volatile private var made: Made? = null
     @Volatile private var built: Built? = null
+    @Volatile private var builtIsrc: Built? = null
 
     private val spotify by lazy { ApiProvider(MetadataOrder.SPOTIFY, MyspotiRuntime.spotify.search, MyspotiRuntime.spotify.catalog) }
 
@@ -137,6 +138,25 @@ object CatalogRuntime {
             built = Built(key, chain)
             return chain
         }
+    }
+
+    /**
+     * Exact recording ISRC ([Match.SURE]) from accountless providers that publish ISRCs in track
+     * search (`deezer`, `tidal`, `musicbrainz`), used when Spotify's `metadata/4` lookup is unready
+     * or unavailable so ISRC-matching audio extensions still resolve the recording.
+     */
+    suspend fun isrcFor(title: String, artist: String, durationMs: Long): String? {
+        if (title.isBlank() || artist.isBlank()) return null
+        val set = scripts
+        val key = "isrc|${set?.version ?: 0}"
+        val isrcChain = builtIsrc?.takeIf { it.key == key }?.chain ?: synchronized(this) {
+            builtIsrc?.takeIf { it.key == key }?.chain ?: run {
+                val all = providers(set)
+                val order = listOf("deezer", "tidal", "musicbrainz").filter { it in all }
+                ProviderChain(chainOf(all, order), timeoutMs = 3_500L, graceMs = 150L).also { builtIsrc = Built(key, it) }
+            }
+        }
+        return isrcChain.resolve(title, artist, durationMs)?.isrc?.let(Match::isrc)
     }
 
     // ── Another provider's item, on Spotify ──

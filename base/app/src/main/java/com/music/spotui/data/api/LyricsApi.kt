@@ -558,7 +558,10 @@ object LyricsApi {
         val bini = async {
             within(WORD_WAIT_MS) {
                 asking("binilyrics", track) {
-                    fromBiniLyrics(asked, title, artist, track.album, durationMs) { isrcBox.set(it) }
+                    fromBiniLyrics(asked, title, artist, track.album, durationMs) {
+                        isrcBox.set(it)
+                        runCatching { com.music.spotui.extensions.Extensions.rememberIsrc(track.trackId, it) }
+                    }
                 }
             }
         }

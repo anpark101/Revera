@@ -8,7 +8,7 @@ import kotlinx.coroutines.delay
 
 /** A song of another provider looked up on Spotify (see [CatalogRuntime.spotifyMatchFor]). */
 sealed interface SpotifyMatch {
-    data class Found(val id: String, val track: app.myspoti.api.Track) : SpotifyMatch
+    data class Found(val id: String, val track: app.myspoti.api.Track, val isrc: String? = null) : SpotifyMatch
     /** Spotify answered: it has no such recording. */
     data object Absent : SpotifyMatch
     /** Spotify is not asked because its account is signed out. */
@@ -23,10 +23,10 @@ sealed interface SpotifyMatch {
             val track = try { catalog.track(uri) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 return Unavailable("$uri not read: ${e.message ?: e.javaClass.simpleName}")
             }
-            knownId?.let { return Found(it, track) }
             val isrc = try { catalog.isrc(uri) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            knownId?.let { return Found(it, track, isrc) }
             return when (val answer = spotify.counterpartAnswer("spotify", track.name, track.artists.firstOrNull()?.name.orEmpty(), track.durationMs, isrc)) {
-                is Counterpart.Found -> Found(ItemUri.parse(answer.hit.track.uri).id, track)
+                is Counterpart.Found -> Found(ItemUri.parse(answer.hit.track.uri).id, track, isrc ?: answer.hit.isrc)
                 Counterpart.Absent -> Absent
                 is Counterpart.Unknown -> Unavailable(answer.why)
             }

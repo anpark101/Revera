@@ -52,6 +52,8 @@ class SpotifyListenSync(
     override val provider: String get() = SpotifySyncRules.PROVIDER
 
     private val echo = ListenSyncRules.Echo(clock)
+    private val commandsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+    private fun isEchoQuiet(): Boolean = commandsInFlight.get() > 0 || echo.quiet()
     private val lock = Mutex()
     private val queueSync = SpotifyQueueSync(page, host, scope, ::uriOf, running = { running }, landedOn = ::landedOn)
     private var ignoredLicenceSkips = 0
@@ -216,7 +218,7 @@ class SpotifyListenSync(
         val local = ListenSyncRules.Local(uri, now.playing, now.positionMs, now.durationMs)
         // Another device has Connect: a pause or a seek from here would act on it.
         val elsewhere = page.playsElsewhere.value
-        when (val lead = ListenSyncRules.onLocal(local, w, stalled, echo.quiet(), webAt(w), previousUri)) {
+        when (val lead = ListenSyncRules.onLocal(local, w, stalled, isEchoQuiet(), webAt(w), previousUri)) {
             Lead.Nothing -> {}
             is Lead.Start -> start(lead.uri, lead.positionMs, now.contextUri)
             // A play still waiting (see [start]) is held instead: nothing plays there yet.
@@ -283,9 +285,9 @@ class SpotifyListenSync(
             TRACK_PREFIX + idOf(now.track).orEmpty(), now.playing, now.positionMs, now.knownLengthMs ?: 0L,
             nextUri = now.next?.let(::uriOf), previousUri = now.previous?.let(::uriOf),
         )
-        val quiet = echo.quiet()
+        val quiet = isEchoQuiet()
         // A state the echo window hides is looked at again once it is over (a remote pause right after a command).
-        if (quiet) recheck.schedule(echo.remainingMs() + RECHECK_SLACK_MS)
+        if (quiet) recheck.schedule(echo.remainingMs().coerceAtLeast(ECHO_MS) + RECHECK_SLACK_MS)
         // Recovering from an ad or a reload: a song other than the asked one is the player's own play, sent back.
         val sure = landed && clock() >= recoverUntil
         val f = ListenSyncRules.onRemote(web, w, local, quiet, sure, predicted, previousUri, gap, wantAt, wantLength, recentUris(), now.repeatsCurrent)
@@ -329,7 +331,7 @@ class SpotifyListenSync(
     private fun recheckNow() {
         if (!running || !host.localActive || host.routing) return
         // Renewed meanwhile (the page answered late): looked at once that one is over.
-        if (echo.quiet()) { recheck.schedule(echo.remainingMs() + RECHECK_SLACK_MS); return }
+        if (isEchoQuiet()) { recheck.schedule(echo.remainingMs().coerceAtLeast(ECHO_MS) + RECHECK_SLACK_MS); return }
         val s = page.state.value
         if (s?.item != null) {
             onProviderState(s)
@@ -706,7 +708,12 @@ class SpotifyListenSync(
                 // An ad or a reload: the page refuses commands now. Dropped: the page gets the song
                 // again once it is usable ([pageBack]), what the local player does then included.
                 if (!pageUsable()) { log("held: the page is in an ad or reloading"); return@withLock }
-                runCatching { block(live) }.onFailure { log("command failed: ${it.message}") }
+                commandsInFlight.incrementAndGet()
+                try {
+                    runCatching { block(live) }.onFailure { log("command failed: ${it.message}") }
+                } finally {
+                    commandsInFlight.decrementAndGet()
+                }
                 // Ended while it ran: the ending, queued behind it, puts the page right; nothing more here.
                 if (!live()) return@withLock
                 // Counted from the page's answer: a slow play must not let its own states look remote.

@@ -52,7 +52,16 @@ class SpotifyListenSyncTest {
         override suspend fun pullHere() { calls += "pull" }
         override suspend fun setMirroring(on: Boolean) { calls += "mirroring $on" }
         override suspend fun setLocalMute(on: Boolean) { localMute = on; calls += "mute $on" }
-        override suspend fun play(contextUri: Uri, trackUri: Uri?, positionMs: Long) { calls += "play $contextUri $trackUri $positionMs" }
+        var playDelayMs: Long = 0L
+        var midPlayState: PlayerState? = null
+        override suspend fun play(contextUri: Uri, trackUri: Uri?, positionMs: Long) {
+            calls += "play $contextUri $trackUri $positionMs"
+            if (playDelayMs > 0L) {
+                kotlinx.coroutines.delay(playDelayMs)
+                midPlayState?.let { state.value = it }
+                kotlinx.coroutines.delay(200L)
+            }
+        }
         override suspend fun pause() { calls += "pause" }
         override suspend fun resume() { calls += "resume" }
         override suspend fun seek(positionMs: Long) { calls += "seek $positionMs" }
@@ -409,5 +418,22 @@ class SpotifyListenSyncTest {
         runCurrent()
         assertTrue(r.sync.status().landed)
         assertEquals(null, r.sync.status().failedUri)
+    }
+
+    @Test fun `a slow mirror play holding dealer recovery keeps echo quiet and never stops local playback`() = runTest {
+        val r = rig(own = true)
+        val wrongTrack = "spotify:track:1111111111111111111111"
+        r.page.playDelayMs = SpotifyListenSync.PLAY_ECHO_MS + 2_000L
+        r.page.midPlayState = state(wrongTrack, paused = false, at = 0L, time = testScheduler.currentTime + r.page.playDelayMs)
+        r.host.now = live(idA, at = 0)
+        r.sync.onLocal(r.host.now!!)
+        advanceTimeBy(SpotifyListenSync.START_COALESCE_MS + r.page.playDelayMs + 500L)
+        runCurrent()
+
+        assertEquals(emptyList<String>(), r.host.calls)
+        r.page.state.value = state(a, paused = false, at = r.host.local()!!.positionMs, time = testScheduler.currentTime)
+        runCurrent()
+        assertTrue(r.sync.status().landed)
+        assertEquals(emptyList<String>(), r.host.calls)
     }
 }

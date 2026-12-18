@@ -195,8 +195,9 @@ class SpotifyHttp(
 
     private suspend fun askBridgeToken(force: Boolean): WebToken {
         val args = if (force) buildJsonObject { put("force", true) } else JsonObject(emptyMap())
+        val initialTimeoutMs = if (bridge.ready.value && onStaleToken != null) TOKEN_BRIDGE_TIMEOUT_MS else 20_000L
         val raw = try {
-            bridge.call("token.get", args)
+            bridge.call("token.get", args, timeoutMs = initialTimeoutMs)
         } catch (e: BridgeException) {
             // At the ~1 h mark the WebView may be waking on demand, rebuilding after a renderer kill,
             // or frozen in the background while NativeEngine ran outside the page.
@@ -453,6 +454,8 @@ class SpotifyHttp(
 
         /** How long a signed-in check answers from the token just fetched (see isSignedIn). */
         const val SIGNED_IN_FRESH_MS = 10_000L
+        /** Fast initial bridge timeout when a stale/frozen WebView reload hook is installed. */
+        private const val TOKEN_BRIDGE_TIMEOUT_MS = 6_000L
         /** How long [webToken] waits for a reloading or on-demand WebView bridge to come up. */
         private const val BRIDGE_READY_WAIT_MS = 15_000L
         const val JSON_TYPE = "application/json;charset=UTF-8"
@@ -518,9 +521,18 @@ class HttpGql(private val http: SpotifyHttp, private val source: OpsSource, priv
             if (mutation && code >= 500) throw GqlException(name, "HTTP $code")
             fellBack.incrementAndGet(); return fallback.query(name, variables)
         }
-        direct.incrementAndGet()
         val response = Bridge.json.parseToJsonElement(text)
-        checkErrors(name, response)
+        try {
+            checkErrors(name, response)
+        } catch (e: GqlException) {
+            val msg = e.message.orEmpty()
+            if (!mutation && (msg.contains("PersistedQueryNotFound", ignoreCase = true) || msg.contains("PersistedQueryNotSupported", ignoreCase = true))) {
+                fellBack.incrementAndGet()
+                return fallback.query(name, variables)
+            }
+            throw e
+        }
+        direct.incrementAndGet()
         return response
     }
 }
