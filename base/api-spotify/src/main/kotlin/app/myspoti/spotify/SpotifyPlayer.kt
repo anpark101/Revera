@@ -1751,17 +1751,31 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         _state.value?.item?.uri?.startsWith("spotify:chapter:") != true &&
             audio?.takeIf { it.on && !mirroring }?.holdsPlayback == true
 
-    /** [audio] when it plays the account's songs now: turned on, not mirrored, and not controlling a remote Connect device. */
+    private fun remoteConnectPlaying(): Boolean =
+        remoteControl || (remoteActive && _state.value?.isPaused == false && audio?.now?.value == null)
+
+    /** [audio] for starting a play or [skipTo]: on, not mirrored, not audiobook/chapter, and not remote Connect. */
+    private fun outsideForPlay(contextUri: Uri?, trackUri: Uri?): AccountAudio? = audio?.takeIf {
+        it.on && !mirroring && !remoteConnectPlaying() &&
+            trackUri?.startsWith("spotify:chapter:") != true &&
+            contextUri?.startsWith("spotify:audiobook:") != true
+    }
+
+    /** [audio] when it controls the current song: turned on, not mirrored, not Web-Player-audible, and not remote Connect. */
     private fun outside(): AccountAudio? = audio?.takeIf {
-        it.on && !mirroring && !remoteControl && !remoteActive &&
-            _state.value?.item?.uri?.startsWith("spotify:chapter:") != true
+        it.on && !mirroring && !remoteConnectPlaying() &&
+            _state.value?.item?.uri?.startsWith("spotify:chapter:") != true &&
+            !(lastMedia?.paused == false && !it.holdsPlayback)
     }
 
     override suspend fun play(contextUri: Uri, trackUri: Uri?, index: Int?, positionMs: Long?, order: List<Uri>?) {
         userPlays()
-        outside()?.takeUnless { trackUri?.startsWith("spotify:chapter:") == true || contextUri.startsWith("spotify:audiobook:") }?.let { a ->
+        outsideForPlay(contextUri, trackUri)?.let { a ->
             pausedByUser = false
             userMoveAt = clock()
+            if (lastMedia?.paused == false && !a.holdsPlayback) {
+                runCatching { command("player.pause") }
+            }
             // It could not play (it did not start, the licence was refused): the page plays, as before it existed.
             // The shuffle goes with the play: a set_shuffling sent just before was undone by it.
             val shuffle = shuffleChosen ?: _state.value?.shuffle
@@ -2224,8 +2238,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         userPlays()
         pickBeforeAd = null
         pickAfterReload = null
-        outside()?.let { a ->
-            val ctx = _shown.value?.contextUri ?: _state.value?.contextUri
+        val ctx = _shown.value?.contextUri ?: _state.value?.contextUri
+        outsideForPlay(ctx, item.uri)?.let { a ->
             val order = ctx?.let { c -> lastOrder?.takeIf { it.first == c }?.second }
             val shuffle = shuffleChosen ?: _state.value?.shuffle
             val skipped = runCatching { a.skipTo(item, ctx, order, shuffle) }

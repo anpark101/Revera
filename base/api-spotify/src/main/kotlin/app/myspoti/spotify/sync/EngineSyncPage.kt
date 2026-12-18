@@ -193,7 +193,10 @@ class EngineSyncPage(
             restart?.cancel()
             restart = null
             _ready.value = true
-            engine.current.value?.lowestQuality = false
+            engine.current.value?.let {
+                it.lowestQuality = false
+                if (!muted) it.setMuted(false)
+            }
         }
     }
 
@@ -211,9 +214,27 @@ class EngineSyncPage(
         }
         val target = trackUri ?: contextUri
         val t0 = wallNow()
-        val since = e.clockMs()
+        var since = e.clockMs()
+        val beforeReplace = e.replaceSeq.value
         try {
             e.play(contextUri, trackUri?.takeIf { it != contextUri })
+            val replaced = withTimeoutOrNull(DEALER_ACK_WAIT_MS) { e.replaceSeq.first { it > beforeReplace } } != null
+            if (!replaced && mirroring && e.refreshDealer()) {
+                since = e.clockMs()
+                val retryBefore = e.replaceSeq.value
+                e.play(contextUri, trackUri?.takeIf { it != contextUri })
+                withTimeoutOrNull(DEALER_ACK_WAIT_MS) { e.replaceSeq.first { it > retryBefore } }
+            }
+            if (target.startsWith("spotify:track:") && contextUri != target &&
+                e.replaceSeq.value > beforeReplace && e.now.value?.uri != target
+            ) {
+                since = e.clockMs()
+                val singleBefore = e.replaceSeq.value
+                e.play(target, shuffle = false)
+                withTimeoutOrNull(DEALER_ACK_WAIT_MS) { e.replaceSeq.first { it > singleBefore } }
+            }
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
         } catch (t: Throwable) {
             if (mirroring && engine.current.value == null) dropped()
             throw t
@@ -239,6 +260,7 @@ class EngineSyncPage(
     companion object {
         /** A play is loaded within that, or the mirror's own drift check puts it right. */
         const val LOAD_WAIT_MS = 6_000L
+        const val DEALER_ACK_WAIT_MS = 3_500L
         /** Commands held after an ad break while the engine moves on past it. */
         const val AD_HOLD_MS = 3_000L
         /** Another device's takeover is in the cluster within that after the engine's own `state_clear`. */

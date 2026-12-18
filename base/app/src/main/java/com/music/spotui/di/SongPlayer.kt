@@ -1814,19 +1814,31 @@ object SongPlayer {
      * at the pick does). False: it cannot (no Spotify id, data saver), the caller skips it.
      */
     fun playUnavailableOnSpotify(t: com.music.spotui.data.local.LocalTrack, positionMs: Long): Boolean =
-        playLocalOnSpotify(t, positionMs, "not available from extensions")
+        playLocalOnSpotify(t, positionMs, "not available from extensions", fallback = true)
 
-    private fun playLocalOnSpotify(t: com.music.spotui.data.local.LocalTrack, positionMs: Long, why: String): Boolean {
+    private fun playLocalOnSpotify(
+        t: com.music.spotui.data.local.LocalTrack,
+        positionMs: Long,
+        why: String,
+        fallback: Boolean = true,
+    ): Boolean {
         val id = streamedTrackId(t)
         if (id.isBlank() || com.music.spotui.data.DataSaver.active || !accountPlays) return false
         AppLog.d("local: ${t.title} $why, Spotify plays it")
-        spotifyPlayed.add(id)
-        spotifyFallbackId = id
-        // The local queue after it, for the extensions to go on with once Spotify has played it.
-        fallbackRest = Triple(id, LocalPlayer.upcoming().map { (_, u) -> localSong(u).copy(spotifyTrackId = LocalPlayer.spotifyIdOf(u)) }, LocalPlayer.contextName)
+        if (fallback) {
+            spotifyPlayed.add(id)
+            spotifyFallbackId = id
+            // The local queue after it, for the extensions to go on with once Spotify has played it.
+            fallbackRest = Triple(id, LocalPlayer.upcoming().map { (_, u) -> localSong(u).copy(spotifyTrackId = LocalPlayer.spotifyIdOf(u)) }, LocalPlayer.contextName)
+        } else {
+            fallbackWatch?.cancel()
+            fallbackWatch = null
+            spotifyFallbackId = null
+            fallbackRest = null
+        }
         playSong(buildSpotifyPlayQuery(id, t.title, t.artist), contextUri = LocalPlayer.contextUri.ifBlank { null },
             positionMs = positionMs.takeIf { it > 0 }, askExtensions = false)
-        watchFallback(id, t.title)
+        if (fallback) watchFallback(id, t.title)
         return true
     }
 
@@ -1938,7 +1950,7 @@ object SongPlayer {
                     AppLog.d("local: ${t.title} paused, Spotify plays it at the next play")
                     SourceSwitch.PLAYING
                 }
-                playLocalOnSpotify(t, LocalPlayer.position(), "picked in the player") -> SourceSwitch.PLAYING
+                playLocalOnSpotify(t, LocalPlayer.position(), "picked in the player", fallback = false) -> SourceSwitch.PLAYING
                 else -> SourceSwitch.NEXT_SONG
             })
             return
@@ -2009,7 +2021,7 @@ object SongPlayer {
         val first = com.music.spotui.extensions.Extensions.sourceLine(app.myspoti.extensions.Action.AUDIO_SOURCE).firstOrNull()
         if (!com.music.spotui.extensions.SessionSource.spotifyDue(due, streamedTrackId(t), first)) return false
         if (_activeDevice.value != null || routing || com.music.spotui.cast.CastPlayback.active) return false
-        return playLocalOnSpotify(t, LocalPlayer.position(), "picked in the player while paused")
+        return playLocalOnSpotify(t, LocalPlayer.position(), "picked in the player while paused", fallback = false)
     }
 
     /**

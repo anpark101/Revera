@@ -491,6 +491,8 @@ class SpotifyDevices(private val bridge: Bridge, private val http: SpotifyHttp? 
     /** A device id that is this app too (the native engine's, see [AccountAudio.deviceId]); null: none. */
     @Volatile var ownDeviceId: () -> String? = { null }
     @Volatile var staleOwnDeviceIds: () -> Set<String> = { emptySet() }
+    /** Pulls Connect playback to [ownDeviceId] when native audio is enabled instead of the Web Player. */
+    @Volatile var pullToOwnDevice: (suspend () -> Boolean)? = null
     private val _devices = MutableStateFlow<List<Device>>(emptyList())
     override val devices: StateFlow<List<Device>> = _devices
 
@@ -517,6 +519,10 @@ class SpotifyDevices(private val bridge: Bridge, private val http: SpotifyHttp? 
     }
 
     override suspend fun pullHere() {
+        if (pullToOwnDevice?.invoke() == true) {
+            runCatching { refresh() }
+            return
+        }
         bridge.service("ConnectTransferAPI", "pullToLocalDevice", json(mapOf<String, Any>()))
         refresh()
     }

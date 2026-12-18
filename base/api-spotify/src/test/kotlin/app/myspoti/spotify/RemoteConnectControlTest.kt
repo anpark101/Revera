@@ -17,12 +17,14 @@ class RemoteConnectControlTest {
     private class FakeHost : BridgeHost {
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 64)
         val calls = CopyOnWriteArrayList<String>()
+        val callArgs = CopyOnWriteArrayList<String>()
         var pagePlaying = false
 
         override suspend fun evaluate(script: String) {
             val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
             val method = m.groupValues[2]
             calls += method
+            callArgs += m.groupValues[3]
             if (method == "player.pause") pagePlaying = false
             val value = if (method == "media.state") {
                 """{"paused":${!pagePlaying},"muted":false,"level":1,"own":1,"time":0,"active":$pagePlaying}"""
@@ -130,5 +132,48 @@ class RemoteConnectControlTest {
 
         assertEquals(listOf("next", "pause", "resume", "seek", "previous"), audio.localCalls)
         assertEquals(0, host.calls.count { it.startsWith("player.") })
+    }
+
+    @Test
+    fun `cold or post-extension paused state routes play and resume to native engine`() = time.test {
+        host.pagePlaying = false
+        readyWithTrack(paused = true)
+        audio.holdsPlayback = false
+        player.remoteControl = false
+
+        player.play("spotify:album:X", "spotify:track:Y", 0, null, null)
+        player.resume()
+
+        assertEquals(listOf("play", "resume"), audio.localCalls)
+        assertEquals(0, host.calls.count { it.startsWith("player.") })
+    }
+
+    @Test
+    fun `remote Connect active elsewhere while playing keeps play on page before remoteControl updates`() = time.test {
+        host.pagePlaying = false
+        readyWithTrack(paused = false)
+        audio.holdsPlayback = false
+        player.remoteControl = false
+        time.waitFor("web audio sampled", 4_000) { "media.state" in host.calls }
+        delay(20)
+
+        player.play("spotify:album:X", "spotify:track:Y", 0, null, null)
+
+        assertEquals(emptyList<String>(), audio.localCalls)
+        assertEquals(1, host.calls.count { it == "player.play" })
+    }
+
+    @Test
+    fun `devices pullHere delegates to native pullToOwnDevice when registered`() = time.test {
+        host.post("""{"type":"ready"}""")
+        time.waitFor("page ready", 1_000) { bridge.ready.value }
+        val devices = SpotifyDevices(bridge)
+        var pulled = false
+        devices.pullToOwnDevice = { pulled = true; true }
+
+        devices.pullHere()
+
+        assertEquals(true, pulled)
+        assertEquals(false, host.callArgs.any { "pullToLocalDevice" in it })
     }
 }

@@ -889,8 +889,57 @@ class SessionTest {
         advanceTimeBy(2_000L)
         runCurrent()
         assertEquals(2, rig.sockets.connects)
+        assertEquals(2, rig.http.count("/track-playback/v1/devices"))
         assertFalse(seen.any { it is EngineEvent.Disconnected })
         assertFalse(rig.player.calls.contains("stop"))
         collect.cancel()
+    }
+
+    @Test
+    fun dealer_reconnect_reregisters_track_playback_when_idle_and_on_refresh() = runTest {
+        val rig = Rig(backgroundScope)
+        val seen = ArrayList<EngineEvent>()
+        val collect = launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { seen += it } }
+        rig.start()
+        runCurrent()
+        assertEquals(1, rig.http.count("/track-playback/v1/devices"))
+
+        val second = FakeSocket().also { it.incoming.trySend(Fixtures.text("dealer-connection.json")) }
+        rig.sockets.nextSockets.addLast(second)
+        rig.sockets.socket.close()
+        advanceTimeBy(1_000L)
+        runCurrent()
+
+        assertEquals(2, rig.sockets.connects)
+        assertEquals(2, rig.http.count("/track-playback/v1/devices"))
+        assertEquals(2, rig.http.count("/connect-state/v1/devices/hobs_"))
+        assertFalse(seen.any { it is EngineEvent.Disconnected })
+
+        val third = FakeSocket().also { it.incoming.trySend(Fixtures.text("dealer-connection.json")) }
+        rig.sockets.nextSockets.addLast(third)
+        val refreshed = rig.engine.refreshDealer(2_000L)
+        assertTrue(refreshed)
+        assertEquals(3, rig.sockets.connects)
+        assertEquals(3, rig.http.count("/track-playback/v1/devices"))
+        collect.cancel()
+    }
+
+    @Test
+    fun muted_listen_mirror_finalizes_finished_track_without_auto_advancing() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.engine.lowestQuality = true
+        rig.engine.setMuted(true)
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false, seekTo = 0))
+        rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+        rig.playFor(0, 31_000)
+        rig.engine.handlePlayerEvent(PlayerEvent.Ended(150_227))
+        runCurrent()
+
+        assertTrue("played_threshold_reached" in rig.http.debugSources())
+        assertEquals("track_data_finalized", rig.http.debugSources().last())
+        assertEquals(1, rig.player.calls.count { it.startsWith("load ") })
+        assertEquals("stop", rig.player.calls.last())
+        assertNull(rig.engine.now.value)
     }
 }

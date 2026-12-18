@@ -129,6 +129,11 @@ class NativeEngine(
     /** Another device took the account's playback (an empty `replace_state`), until a state comes here again. */
     val playsElsewhere: kotlinx.coroutines.flow.StateFlow<Boolean> = _playsElsewhere
 
+    private val _replaceSeq = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    /** Increments whenever a playable `replace_state` is processed from the dealer. */
+    val replaceSeq: kotlinx.coroutines.flow.StateFlow<Long> = _replaceSeq
+    private val _dealerEpoch = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
     private val _cluster = kotlinx.coroutines.flow.MutableStateFlow<Cluster?>(null)
     /** The account's devices and the active one's playback, as connect-state last told this device; null before. */
     val cluster: kotlinx.coroutines.flow.StateFlow<Cluster?> = _cluster
@@ -235,6 +240,8 @@ class NativeEngine(
     @kotlin.concurrent.Volatile private var lastDealerRxMs = 0L
     @kotlin.concurrent.Volatile private var unansweredPings = 0
     @kotlin.concurrent.Volatile private var closing = false
+    @kotlin.concurrent.Volatile private var immediateReconnect = false
+    private var consecutiveUnackedCommands = 0
     private var dealerHost: String = ""
 
     private fun emit(e: EngineEvent) { _events.tryEmit(e) }
@@ -245,6 +252,18 @@ class NativeEngine(
         if (deadSocket != null && (socket === deadSocket || socket == null)) {
             runCatching { deadSocket.close() }
         }
+    }
+
+    /**
+     * Forces an in-place dealer WebSocket reconnect and re-registration (`track-playback` + `hobs_*`)
+     * when commands accepted by `connect-state` fail to deliver `replace_state` on the open dealer.
+     */
+    suspend fun refreshDealer(timeoutMs: Long = 8_000L): Boolean {
+        if (closing || dealerHost.isBlank()) return false
+        val before = _dealerEpoch.value
+        immediateReconnect = true
+        dealerLost("dealer refresh requested", socket)
+        return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { _dealerEpoch.first { it > before } } != null
     }
 
     // ---------------------------------------------------------------- start / stop
@@ -376,9 +395,9 @@ class NativeEngine(
                 runCatching { handleDealerFrame(text) }.onFailure { emit(EngineEvent.Failure("dealer: ${it.message}")) }
             }
             if (closing) return
-            // If a track is loaded/playing, reconnect the dealer WebSocket in-place so the
-            // active Media3DrmPlayer continues uninterrupted through Wi-Fi/LTE handoffs or NAT drops.
-            val reconnected = if (current != null && dealerHost.isNotBlank()) reconnectDealerInPlace() else null
+            // Reconnect the dealer WebSocket in-place and re-bind both track-playback and hobs_* to
+            // the new connection_id so playback and idle/mirror sessions survive NAT or network drops.
+            val reconnected = if (dealerHost.isNotBlank()) reconnectDealerInPlace() else null
             if (reconnected != null) {
                 activeWs = reconnected
                 continue
@@ -389,10 +408,12 @@ class NativeEngine(
     }
 
     private suspend fun reconnectDealerInPlace(): WebSocketConnection? {
-        val backoffs = longArrayOf(600L, 2_000L, 4_500L)
+        val fast = immediateReconnect
+        immediateReconnect = false
+        val backoffs = if (fast) longArrayOf(0L, 600L, 2_000L) else longArrayOf(600L, 2_000L, 4_500L)
         for (waitMs in backoffs) {
             if (closing) return null
-            delay(waitMs)
+            if (waitMs > 0L) delay(waitMs)
             if (closing) return null
             val reconnected = runCatching {
                 val freshWs = sockets.connect("wss://$dealerHost/?access_token=${tokens.accessToken().value}", dealerHeaders())
@@ -402,35 +423,33 @@ class NativeEngine(
                     runCatching { freshWs.close() }
                     throw t
                 }
+                val correlation = tokens.clientToken().deviceId
+                val reg = sp.send(
+                    "POST", "$spclient/track-playback/v1/devices", HeaderProfile.PLAYER,
+                    body = Bodies.register(config, deviceId, freshConnId, correlation).toString().encodeToByteArray(),
+                    contentType = "application/json",
+                )
+                runCatching {
+                    val r = EngineJson.decodeFromString(RegisterResponse.serializer(), reg.text())
+                    if (r.initialSeqNum > seq) seq = r.initialSeqNum
+                    formatFilter = r.fileFormatFilter
+                }
                 val hobs = sp.send(
                     "PUT", "$spclient/connect-state/v1/devices/hobs_${deviceId.take(35)}", HeaderProfile.PLAYER,
                     body = Bodies.hobs().toString().encodeToByteArray(),
                     accept = "application/json", contentType = "application/json",
                     extra = mapOf("x-spotify-connection-id" to freshConnId),
                 )
-                if (hobs.status >= 400) {
-                    val correlation = tokens.clientToken().deviceId
-                    val reg = sp.send(
-                        "POST", "$spclient/track-playback/v1/devices", HeaderProfile.PLAYER,
-                        body = Bodies.register(config, deviceId, freshConnId, correlation).toString().encodeToByteArray(),
-                        contentType = "application/json",
-                    )
-                    runCatching {
-                        val r = EngineJson.decodeFromString(RegisterResponse.serializer(), reg.text())
-                        if (r.initialSeqNum > seq) seq = r.initialSeqNum
-                        formatFilter = r.fileFormatFilter
-                    }
-                    sp.send(
-                        "PUT", "$spclient/connect-state/v1/devices/hobs_${deviceId.take(35)}", HeaderProfile.PLAYER,
-                        body = Bodies.hobs().toString().encodeToByteArray(),
-                        accept = "application/json", contentType = "application/json",
-                        extra = mapOf("x-spotify-connection-id" to freshConnId),
-                    )
+                if (hobs.status < 400) {
+                    runCatching { EngineJson.parseToJsonElement(hobs.text()) as? JsonObject }
+                        .getOrNull()?.let(Cluster::parse)?.let { _cluster.value = it }
                 }
                 connectionId = freshConnId
                 socket = freshWs
                 unansweredPings = 0
+                consecutiveUnackedCommands = 0
                 lastDealerRxMs = env.nowMs()
+                _dealerEpoch.value += 1L
                 freshWs
             }.getOrNull()
             if (reconnected != null) return reconnected
@@ -572,9 +591,18 @@ class NativeEngine(
                 if (!cmd.unlocked && cmd in pendingCommands) {
                     val guardJob = scope.launch {
                         delay(COMMAND_ACK_TIMEOUT_MS)
+                        var staleWs: WebSocketConnection? = null
                         lock.withLock {
-                            pendingCommands.remove(cmd)
+                            val timedOut = pendingCommands.remove(cmd)
                             releaseCommandLockLocked(cmd)
+                            if (timedOut && !closing && !_playsElsewhere.value && ++consecutiveUnackedCommands >= 2) {
+                                consecutiveUnackedCommands = 0
+                                staleWs = socket
+                            }
+                        }
+                        staleWs?.let {
+                            immediateReconnect = true
+                            dealerLost("unacknowledged dealer commands (${cmd.type})", it)
                         }
                     }
                     cmd.guard = guardJob
@@ -640,6 +668,7 @@ class NativeEngine(
             return
         }
         _playsElsewhere.value = false
+        consecutiveUnackedCommands = 0
         val state = sm.states[index]
         val paused = cmd.stateRef.paused
         val seekTo = cmd.seekTo?.toLong()
@@ -689,6 +718,7 @@ class NativeEngine(
                 if (track.metadata.duration > 0L && pos >= track.metadata.duration) 0L else pos
             }
             load(state, track, seekTo ?: initial, paused, "remote", cur?.lastPosition, outgoing, acknowledgeAtMs = env.nowMs())
+            _replaceSeq.value += 1L
             return
         }
         ackCommand()
@@ -715,6 +745,7 @@ class NativeEngine(
         }
         // Options or queue changed around the same track (shuffle, repeat, add to queue).
         if (!acted) putState(cur, "modify_current_state", cur.lastPosition, cur.lastPosition)
+        _replaceSeq.value += 1L
     }
 
     private suspend fun setVolume(cmd: TrackPlaybackCommand) {
@@ -993,6 +1024,10 @@ class NativeEngine(
                 // A player whose measured duration overshoots the file's (150274) is clamped to it.
                 val end = if (p.fileDurationMs in shown..e.positionMs) p.fileDurationMs else e.positionMs
                 p.advanceTo(end)
+                if (p.started && !p.thresholdSent && p.msPlayed >= p.track.msPlayedUntilUpdate) {
+                    p.thresholdSent = true
+                    putState(p, "played_threshold_reached", end, end)
+                }
                 p.playing = false
                 trackEnded(p, shown)
             }
@@ -1053,6 +1088,16 @@ class NativeEngine(
 
     /** The natural end: finalize, then follow `advance` of the current state like the Web Player. */
     private suspend fun trackEnded(p: Playback, shownPosition: Long) {
+        if (lowestQuality && muted) {
+            // Unheard listen mirror: finalize the completed local song and stop here so Spotify's
+            // own next/autoplay track is never silently played and recorded in listening history.
+            finalize(p, "trackdone", null, shownPosition, keepMachine = false)
+            current = null
+            takeLookahead()
+            player.stop()
+            publishNow(null, 0, false)
+            return
+        }
         val sm = machine
         val state = sm?.states?.getOrNull(stateIndex)?.takeIf { it.id == p.stateId } ?: sm?.states?.firstOrNull { it.id == p.stateId }
         val resolved = nextAfter(sm, state, p.track)

@@ -198,11 +198,19 @@ class SpotifyHttp(
         val raw = try {
             bridge.call("token.get", args)
         } catch (e: BridgeException) {
-            // At the ~1 h mark the WebView may be waking on demand or rebuilding after a renderer kill.
+            // At the ~1 h mark the WebView may be waking on demand, rebuilding after a renderer kill,
+            // or frozen in the background while NativeEngine ran outside the page.
             if (!bridge.ready.value) {
                 bridge.onCallUnready?.invoke()
                 val up = withTimeoutOrNull(BRIDGE_READY_WAIT_MS) { bridge.ready.first { it } }
                 if (up == true) bridge.call("token.get", args) else throw e
+            } else if (e.message?.startsWith("timeout ") == true && onStaleToken != null) {
+                val beforeGen = bridge.pagesGone
+                onStaleToken?.invoke()
+                val reloaded = withTimeoutOrNull(BRIDGE_READY_WAIT_MS) {
+                    bridge.ready.first { it && bridge.pagesGone > beforeGen }
+                }
+                if (reloaded == true) bridge.call("token.get", args) else throw e
             } else throw e
         }
         val t = raw.jsonObject

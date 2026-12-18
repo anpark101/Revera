@@ -211,7 +211,25 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         spotify.player.audio = this
         spotify.devices.ownDeviceId = { deviceId }
         spotify.devices.staleOwnDeviceIds = { staleDeviceIds }
+        spotify.devices.pullToOwnDevice = {
+            if (!on || mirrors) false
+            else runCatching {
+                foreground()
+                val e = ready()
+                claimAudible(e)
+                val since = e.clockMs()
+                e.transfer("restore")
+                if (e.now.value == null) e.awaitLoaded(null, since, 2_500L)
+                true
+            }.getOrDefault(false)
+        }
         deregisterPreviousDevice()
+    }
+
+    private fun claimAudible(e: NativeEngine) {
+        mirrorHolds = false
+        e.lowestQuality = false
+        if (e.muted) e.setMuted(false)
     }
 
     /** The engine, started and registered first if it was not (the account's player, or the listen mirror's device). */
@@ -224,25 +242,53 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     override suspend fun play(contextUri: String, trackUri: String?, index: Int?, positionMs: Long?, order: List<String>?, shuffle: Boolean?) {
         queuedSteps.set(0)
         val e = runCatching { ready() }.getOrElse { setAside("it did not start (${it.message})"); throw it }
+        claimAudible(e)
         foreground()
         commandAtMs = System.currentTimeMillis()
-        val since = e.clockMs()
-        if (trackUri != null && trackUri != contextUri) e.play(contextUri, trackUri, index, order = order?.takeIf { it.isNotEmpty() }, shuffle = shuffle)
-        else e.play(contextUri, shuffle = shuffle)
+        var since = e.clockMs()
+        val cleanOrder = order?.takeIf { it.isNotEmpty() }
+        suspend fun sendPlay() {
+            if (trackUri != null && trackUri != contextUri) e.play(contextUri, trackUri, index, order = cleanOrder, shuffle = shuffle)
+            else e.play(contextUri, shuffle = shuffle)
+        }
+        val beforeReplace = e.replaceSeq.value
+        sendPlay()
+        var replaced = kotlinx.coroutines.withTimeoutOrNull(DEALER_ACK_WAIT_MS) { e.replaceSeq.first { it > beforeReplace } } != null
+        if (!replaced && e.refreshDealer()) {
+            since = e.clockMs()
+            val retryBefore = e.replaceSeq.value
+            sendPlay()
+            replaced = kotlinx.coroutines.withTimeoutOrNull(DEALER_ACK_WAIT_MS) { e.replaceSeq.first { it > retryBefore } } != null
+        }
+        if (!replaced && e.now.value == null) {
+            throw app.myspoti.engine.EngineException.Protocol("play received no dealer state")
+        }
+        if (replaced && trackUri != null && trackUri.startsWith("spotify:track:") && contextUri != trackUri) {
+            val loaded = e.now.value?.uri
+            if (loaded != null && loaded != trackUri) {
+                log("context $contextUri loaded $loaded instead of $trackUri: playing exact track")
+                since = e.clockMs()
+                val exactBefore = e.replaceSeq.value
+                e.play(trackUri, shuffle = false)
+                kotlinx.coroutines.withTimeoutOrNull(DEALER_ACK_WAIT_MS) { e.replaceSeq.first { it > exactBefore } }
+            }
+        }
         if (positionMs != null && positionMs > 0 && e.awaitLoaded(trackUri ?: contextUri.takeIf { it.startsWith("spotify:track:") }, since, LOAD_WAIT_MS)) e.seekTo(positionMs)
     }
     override suspend fun pause() { queuedSteps.set(0); engine?.pause() }
     override suspend fun resume() {
         val e = ready()
+        claimAudible(e)
         foreground()
+        commandAtMs = System.currentTimeMillis()
         if (ensureActiveSession(e)) e.resume() else SongPlayer.playColdResumeFromNative()
     }
 
     private suspend fun ensureActiveSession(e: NativeEngine): Boolean {
-        if (e.now.value != null) return true
+        if (e.now.value != null && !e.playsElsewhere.value) return true
         val since = e.clockMs()
         runCatching { e.transfer("restore") }
-        return e.awaitLoaded(null, since, 2_500L) || e.now.value != null
+        return e.awaitLoaded(null, since, 2_500L) || (e.now.value != null && !e.playsElsewhere.value)
     }
 
     /** The playback service in the foreground before the engine's player asks for the audio (Android refuses it otherwise). */
@@ -254,21 +300,30 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     }
     private const val FOREGROUND_MS = 2_000L
     private const val LOAD_WAIT_MS = 6_000L
+    private const val DEALER_ACK_WAIT_MS = 3_500L
     override suspend fun seek(positionMs: Long) { queuedSteps.set(0); engine?.seekTo(positionMs) }
     override suspend fun setSpeed(speed: Double) { commandAtMs = System.currentTimeMillis(); ready().setSpeed(speed) }
-    override suspend fun next() { commandAtMs = System.currentTimeMillis(); ready().skipNext() }
-    override suspend fun previous() { commandAtMs = System.currentTimeMillis(); ready().previous() }
+    override suspend fun next() { commandAtMs = System.currentTimeMillis(); val e = ready(); claimAudible(e); e.skipNext() }
+    override suspend fun previous() { commandAtMs = System.currentTimeMillis(); val e = ready(); claimAudible(e); e.previous() }
     override suspend fun skipTo(item: app.myspoti.api.NowPlaying, contextUri: String?, order: List<String>?, shuffle: Boolean?) {
         queuedSteps.set(0)
         val e = runCatching { ready() }.getOrElse { setAside("it did not start (${it.message})"); throw it }
+        claimAudible(e)
         foreground()
         commandAtMs = System.currentTimeMillis()
         if (item.provider == "queue" || !item.uid.isNullOrBlank()) {
+            val beforeReplace = e.replaceSeq.value
             e.skipTo(item.uri, item.uid)
+            val replaced = kotlinx.coroutines.withTimeoutOrNull(DEALER_ACK_WAIT_MS) { e.replaceSeq.first { it > beforeReplace } } != null
+            if (!replaced && e.refreshDealer()) {
+                val retryBefore = e.replaceSeq.value
+                e.skipTo(item.uri, item.uid)
+                kotlinx.coroutines.withTimeoutOrNull(DEALER_ACK_WAIT_MS) { e.replaceSeq.first { it > retryBefore } }
+            }
         } else if (!contextUri.isNullOrBlank() && item.uri != contextUri) {
-            e.play(contextUri, item.uri, null, order = order?.takeIf { it.isNotEmpty() }, shuffle = shuffle)
+            play(contextUri, item.uri, null, null, order, shuffle)
         } else {
-            e.play(item.uri, shuffle = shuffle)
+            play(item.uri, null, null, null, null, shuffle)
         }
     }
 
@@ -331,6 +386,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                             val jumped = try {
                                 foreground()
                                 val e = ready()
+                                claimAudible(e)
                                 val player = MyspotiRuntime.spotify.player
                                 val sent = e.now.value != null && (
                                     e.jumpForward(delta) { forwardQueue(player.queue.value) } ||
@@ -363,6 +419,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                             runCatching {
                                 foreground()
                                 val e = ready()
+                                claimAudible(e)
                                 if (ensureActiveSession(e)) e.skipNext() else {
                                     SongPlayer.playColdStepFromNative(forward = true)
                                     coldStep = true
@@ -376,6 +433,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                             runCatching {
                                 foreground()
                                 val e = ready()
+                                claimAudible(e)
                                 if (ensureActiveSession(e)) e.previous() else {
                                     SongPlayer.playColdStepFromNative(forward = false)
                                     coldStep = true
@@ -529,8 +587,13 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                     }
                 }
                 // Another device (a Web Player or the desktop app) took playback: bring the song
-                // back to this phone unless the user picked that device here (or the mirror owns Connect).
-                if (ev is EngineEvent.PlaybackTaken && !mirrorHolds && ev.uri != null && SongPlayer.chosenRemoteId == null) {
+                // back to this phone only when NativeAudio was actively playing it here (never
+                // while paused, never while LocalPlayer/mirror is active, and never when the user
+                // selected a remote device).
+                if (ev is EngineEvent.PlaybackTaken && !mirrorHolds && !LocalPlayer.active.value &&
+                    lastPlay != null && ev.uri != null &&
+                    SongPlayer.chosenRemoteId == null && SongPlayer.activeDevice.value == null
+                ) {
                     val takenUri = ev.uri.orEmpty()
                     val takenPosition = ev.positionMs
                     scope.launch {
@@ -538,7 +601,9 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                         if (at - lastTakeBackAt < TAKE_BACK_GAP_MS) return@launch
                         lastTakeBackAt = at
                         kotlinx.coroutines.delay(500)
-                        if (engine !== e || !on || mirrorHolds || SongPlayer.chosenRemoteId != null) return@launch
+                        if (engine !== e || !on || mirrorHolds || LocalPlayer.active.value || lastPlay == null ||
+                            SongPlayer.chosenRemoteId != null || SongPlayer.activeDevice.value != null
+                        ) return@launch
                         runCatching {
                             log("playback taken by another device: bringing it back")
                             e.transfer("resume")
