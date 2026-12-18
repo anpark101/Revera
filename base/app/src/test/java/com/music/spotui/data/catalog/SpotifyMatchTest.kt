@@ -73,7 +73,7 @@ class SpotifyMatchTest {
         val spotify = Provider("spotify", Hit(spotifyTrack, "GBDUW0000053"))
         val browsing = ProviderChain(listOf(deezer))
         val result = SpotifyMatch.lookup(sourceTrack.uri, browsing, ProviderChain(listOf(spotify)))
-        assertEquals(SpotifyMatch.Found("S1", sourceTrack), result)
+        assertEquals(SpotifyMatch.Found("S1", sourceTrack, "GBDUW0000053"), result)
         assertEquals(listOf("deezer"), browsing.ids)
         assertEquals(1, spotify.searches)
     }

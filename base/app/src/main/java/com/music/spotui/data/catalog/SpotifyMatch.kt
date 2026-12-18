@@ -23,8 +23,8 @@ sealed interface SpotifyMatch {
             val track = try { catalog.track(uri) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 return Unavailable("$uri not read: ${e.message ?: e.javaClass.simpleName}")
             }
+            knownId?.let { return Found(it, track) }
             val isrc = try { catalog.isrc(uri) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            knownId?.let { return Found(it, track, isrc) }
             return when (val answer = spotify.counterpartAnswer("spotify", track.name, track.artists.firstOrNull()?.name.orEmpty(), track.durationMs, isrc)) {
                 is Counterpart.Found -> Found(ItemUri.parse(answer.hit.track.uri).id, track, isrc ?: answer.hit.isrc)
                 Counterpart.Absent -> Absent
