@@ -56,12 +56,13 @@ class LyricClockTest {
         assertEquals(20_000L, clock.frame(nowMs = 1_000L, reportedMs = 20_000L, sampledAtMs = 1_000L, discontinuity = 1L))
         assertEquals(20_500L, clock.frame(nowMs = 1_500L, reportedMs = 20_000L, sampledAtMs = 1_000L, discontinuity = 1L))
 
-        // Mid-song drift of +300ms (within HARD_DRIFT_MS..SNAP_MS): blends smoothly over CORRECTION_BLEND_MS
+        // Mid-song drift of +300ms (within HARD_DRIFT_MS..SNAP_MS): advances 10ms on the frame
+        // the reading arrives instead of jumping to 20_810ms, then blends over DRIFT_BLEND_MS (350ms).
         val start = clock.frame(nowMs = 1_510L, reportedMs = 20_810L, sampledAtMs = 1_510L, discontinuity = 1L)
-        val mid = clock.frame(nowMs = 1_600L, reportedMs = 20_810L, sampledAtMs = 1_510L, discontinuity = 1L)
-        val done = clock.frame(nowMs = 1_700L, reportedMs = 20_810L, sampledAtMs = 1_510L, discontinuity = 1L)
-        assertEquals(20_500L, start)
-        assertTrue("Expected smooth midpoint between 20500 and 20900, got $mid", mid in 20_580L..20_880L)
-        assertEquals(21_000L, done)
+        val mid = clock.frame(nowMs = 1_685L, reportedMs = 20_810L, sampledAtMs = 1_510L, discontinuity = 1L)
+        val done = clock.frame(nowMs = 1_860L, reportedMs = 20_810L, sampledAtMs = 1_510L, discontinuity = 1L)
+        assertEquals(20_510L, start)
+        assertTrue("Expected smooth midpoint between 20685 and 20985, got $mid", mid in 20_750L..20_920L)
+        assertEquals(21_160L, done)
     }
 }

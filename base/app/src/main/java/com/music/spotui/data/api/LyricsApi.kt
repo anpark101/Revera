@@ -1338,8 +1338,11 @@ object LyricsApi {
                             if (activeTimed != null) {
                                 activeTimed.buf.append(t)
                             } else if (words!!.isNotEmpty()) {
+                                val norm = t.replace(spaces, " ")
                                 // Text between two words (e.g. a space or punctuation): attach to the preceding piece.
-                                words!![words!!.lastIndex] = words!!.last().let { it.copy(text = it.text + t) }
+                                if (norm.isNotEmpty()) {
+                                    words!![words!!.lastIndex] = words!!.last().let { it.copy(text = it.text + norm) }
+                                }
                             }
                             plain.append(t)
                         }
@@ -1349,7 +1352,10 @@ object LyricsApi {
                             if (activeBg != null) {
                                 activeBg.buf.append(t)
                             } else if (bgWords.isNotEmpty()) {
-                                bgWords[bgWords.lastIndex] = bgWords.last().let { it.copy(text = it.text + t) }
+                                val norm = t.replace(spaces, " ")
+                                if (norm.isNotEmpty()) {
+                                    bgWords[bgWords.lastIndex] = bgWords.last().let { it.copy(text = it.text + norm) }
+                                }
                             }
                         }
                         "x-translation" -> inTr.append(t)
@@ -1392,8 +1398,18 @@ object LyricsApi {
                         }
                         tag == "p" && words != null -> {
                             var text = tidy(plain)
-                            var foreground: List<LyricWord>? = words!!.takeIf { it.isNotEmpty() }
-                            var back: List<LyricWord>? = bgWords.takeIf { it.isNotEmpty() }
+                            if (words!!.isNotEmpty()) {
+                                words!![0] = words!![0].let { it.copy(text = it.text.trimStart()) }
+                                val lastIdx = words!!.lastIndex
+                                words!![lastIdx] = words!![lastIdx].let { it.copy(text = it.text.trimEnd()) }
+                            }
+                            if (bgWords.isNotEmpty()) {
+                                bgWords[0] = bgWords[0].let { it.copy(text = it.text.trimStart()) }
+                                val lastBg = bgWords.lastIndex
+                                bgWords[lastBg] = bgWords[lastBg].let { it.copy(text = it.text.trimEnd()) }
+                            }
+                            var foreground: List<LyricWord>? = words!!.filter { it.text.isNotEmpty() }.takeIf { it.isNotEmpty() }
+                            var back: List<LyricWord>? = bgWords.filter { it.text.isNotEmpty() }.takeIf { it.isNotEmpty() }
                             var backText = backingText(tidy(bgPlain))
                             // A line of backing vocals only is a line of its own.
                             if (text.isEmpty() && backText != null) { text = backText; foreground = back; back = null; backText = null }
