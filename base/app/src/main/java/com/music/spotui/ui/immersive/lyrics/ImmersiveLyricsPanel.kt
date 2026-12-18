@@ -186,6 +186,7 @@ fun ImmersiveLyricsPanel(
     tvOptimized: Boolean = false,
     showOverlayControls: Boolean = true,
     onAppearance: (() -> Unit)? = null,
+    fullscreen: Boolean = false,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val vm: LyricsViewModel = viewModel()
@@ -221,10 +222,10 @@ fun ImmersiveLyricsPanel(
 
     when (val current = state) {
         is LyricsViewModel.State.Loading -> LyricsSkeleton(
-            modifier.padding(contentPadding).padding(horizontal = Immersive.Gutter),
+            modifier.padding(contentPadding).padding(horizontal = 24.dp),
         )
         is LyricsViewModel.State.NotFound -> Box(
-            modifier.padding(contentPadding).padding(horizontal = Immersive.Gutter),
+            modifier.padding(contentPadding).padding(horizontal = 24.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -241,8 +242,10 @@ fun ImmersiveLyricsPanel(
                     val target = com.music.spotui.ui.components.readerLanguage()
                     val canRomanize = current.lyrics.hasRomanization
                     val canTranslate = !LyricsViewModel.sameLanguage(current.sourceLanguage, target)
-                    val showTranslateButton = com.music.spotui.data.preferences.LyricsTranslateButtonPref.on && (canTranslate || current.showTranslation)
-                    val showKaraokeButton = KaraokePrefs.featureEnabled && !tvOptimized
+                    val showTranslateButton = !fullscreen &&
+                        com.music.spotui.data.preferences.LyricsTranslateButtonPref.on &&
+                        (canTranslate || current.showTranslation)
+                    val showKaraokeButton = !fullscreen && KaraokePrefs.featureEnabled && !tvOptimized
                     val controlsVisible = showOverlayControls && !selecting && (onExpand != null || onAppearance != null || canRomanize || showTranslateButton || showKaraokeButton)
                     val reduceMotion = rememberReduceMotion()
                     var translationTrigger by remember(trackKey) { mutableIntStateOf(0) }
@@ -261,7 +264,7 @@ fun ImmersiveLyricsPanel(
                             val live = shown === current.lyrics
                             LyricsList(
                                 shown, trackKey,
-                                Modifier.fillMaxSize().padding(end = if (controlsVisible) 48.dp else 0.dp),
+                                Modifier.fillMaxSize(),
                                 contentPadding, vm,
                                 translations = current.translations.takeIf { live && current.showTranslation },
                                 romanizing = LyricsRomanizationPref.on && shown.hasRomanization,
@@ -272,45 +275,28 @@ fun ImmersiveLyricsPanel(
                             )
                         }
                     }
-                    // Expand the panel, then romanization when present and the Classic screen's translation,
-                    // with its language setting and its service: the lyrics are only sent when it is
-                    // tapped. Not offered for a song already in that language.
+                    // Floating pill toggles anchored at BottomEnd like BitChord's LyricsToggles so the
+                    // lyric text column always spans the full panel width without right-column clipping.
                     androidx.compose.animation.AnimatedVisibility(
                         visible = controlsVisible,
                         enter = androidx.compose.animation.fadeIn(tween(220)),
                         exit = androidx.compose.animation.fadeOut(tween(240)),
-                        modifier = Modifier.align(Alignment.TopEnd),
+                        modifier = Modifier.align(Alignment.BottomEnd),
                     ) {
                         val layoutDirection = LocalLayoutDirection.current
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        val endPad = contentPadding.calculateEndPadding(layoutDirection).let { if (it > 0.dp) it else 24.dp }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .padding(
-                                    top = contentPadding.calculateTopPadding(),
-                                    end = Immersive.Gutter + contentPadding.calculateEndPadding(layoutDirection),
+                                    bottom = contentPadding.calculateBottomPadding() + 8.dp,
+                                    end = endPad,
                                 ),
                         ) {
-                            if (onExpand != null) LyricsToggle(
-                                icon = Icons.Rounded.OpenInFull,
-                                description = stringResource(R.string.lyrics_fullscreen),
-                                on = false,
-                                onClick = onExpand,
-                            )
-                            if (onAppearance != null) LyricsToggle(
-                                icon = Icons.Rounded.FormatSize,
-                                description = stringResource(R.string.lyrics_appearance_title),
-                                on = false,
-                                onClick = onAppearance,
-                            )
-                            if (canRomanize) LyricsToggle(
-                                icon = Icons.Rounded.Abc,
-                                description = stringResource(R.string.lyrics_romanize),
-                                on = LyricsRomanizationPref.on,
-                                onClick = {
-                                    LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on)
-                                    translationTrigger++
-                                },
-                            )
+                            if (showKaraokeButton) {
+                                ImmersiveKaraokeButton()
+                            }
                             if (showTranslateButton) LyricsToggle(
                                 icon = Icons.Rounded.Translate,
                                 description = stringResource(if (current.showTranslation) R.string.lyrics_hide_translation else R.string.lyrics_fullscreen_chip_label_translate),
@@ -321,16 +307,34 @@ fun ImmersiveLyricsPanel(
                                     translationTrigger++
                                 },
                             )
-                            if (showKaraokeButton) {
-                                ImmersiveKaraokeButton()
-                            }
+                            if (canRomanize) LyricsToggle(
+                                icon = Icons.Rounded.Abc,
+                                description = stringResource(R.string.lyrics_romanize),
+                                on = LyricsRomanizationPref.on,
+                                onClick = {
+                                    LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on)
+                                    translationTrigger++
+                                },
+                            )
+                            if (onAppearance != null) LyricsToggle(
+                                icon = Icons.Rounded.FormatSize,
+                                description = stringResource(R.string.lyrics_appearance_title),
+                                on = false,
+                                onClick = onAppearance,
+                            )
+                            if (onExpand != null) LyricsToggle(
+                                icon = Icons.Rounded.OpenInFull,
+                                description = stringResource(R.string.lyrics_fullscreen),
+                                on = false,
+                                onClick = onExpand,
+                            )
                         }
                     }
                     if (selecting) ShareBar(
                         canShare = picked != null,
                         onCancel = { vm.stopSelecting() },
                         onShare = { picked?.let { shareLyricLines(context, current.lyrics, it, title, artist); vm.stopSelecting() } },
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(contentPadding).padding(horizontal = Immersive.Gutter),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(contentPadding).padding(horizontal = 24.dp),
                     )
                 }
             }
@@ -406,6 +410,8 @@ private class PanelLine(
 ) {
     val isWordSynced: Boolean get() = !isGap && swept.isWordSynced
 
+    val hasKnownEnd: Boolean get() = !isGap && swept.hasKnownEnd
+
     /** When the line stops being sung, as far as the source says. */
     val endMs: Long get() = if (isGap) untilMs else swept.endMs
 }
@@ -415,12 +421,15 @@ private fun isGapText(text: String): Boolean = text.isBlank() || text.trim() == 
 /** Breaks shorter than this before the first line are not worth counting out. */
 private const val INTRO_GAP_MIN_MS = 3_000L
 
+/** Mid-song silence long enough after a known vocal end to insert an instrumental gap (BitChord LyricGaps.kt). */
+private const val INSTRUMENTAL_GAP_MIN_MS = 4_000L
+
 /** How long a break at the very end is counted over. */
 private const val TRAILING_GAP_MS = 5_000L
 
 private fun panelLines(lyrics: Lyrics, synced: Boolean): List<PanelLine> {
     val source = lyrics.lines
-    val out = ArrayList<PanelLine>(source.size + 1)
+    val out = ArrayList<PanelLine>(source.size + 4)
     if (synced) {
         // An intro: the panel counts it out rather than sitting on nothing.
         val firstSung = source.firstOrNull { !isGapText(it.text) }
@@ -429,18 +438,32 @@ private fun panelLines(lyrics: Lyrics, synced: Boolean): List<PanelLine> {
         }
     }
     source.forEachIndexed { index, line ->
-        val next = source.getOrNull(index + 1)?.timeMs
+        val nextLine = source.getOrNull(index + 1)
+        val next = nextLine?.timeMs
         if (synced && isGapText(line.text)) {
             out += PanelLine(line.timeMs, "", true, next ?: (line.timeMs + TRAILING_GAP_MS), SweptLine(line.timeMs, ""), index)
         } else {
             val background = line.background?.trim()?.takeIf { it.isNotEmpty() }
             val romanization = line.romanization?.trim()?.takeIf { it.isNotEmpty() && !it.equals(line.text.trim(), ignoreCase = true) }
+            val swept = line.toSwept(next)
+            val bgSwept = if (synced && background != null) backgroundSwept(line, next) else null
             out += PanelLine(
-                line.timeMs, line.text, false, 0L, line.toSwept(next), index,
+                swept.timeMs, line.text, false, 0L, swept, index,
                 voice = line.voice, background = background,
-                backgroundSwept = if (synced && background != null) backgroundSwept(line, next) else null,
+                backgroundSwept = bgSwept,
                 romanization = romanization,
             )
+            // BitChord LyricGaps.kt: insert an instrumental gap when a line with a known vocal end
+            // finishes at least 4 seconds before the next sung line begins.
+            val vocalEnd = maxOf(swept.endMs, bgSwept?.endMs ?: Long.MIN_VALUE)
+            if (synced &&
+                swept.hasKnownEnd &&
+                nextLine != null &&
+                !isGapText(nextLine.text) &&
+                nextLine.timeMs - vocalEnd >= INSTRUMENTAL_GAP_MIN_MS
+            ) {
+                out += PanelLine(vocalEnd, "", true, nextLine.timeMs, SweptLine(vocalEnd, ""))
+            }
         }
     }
     return out
@@ -526,20 +549,22 @@ private fun activeRow(rows: List<PanelLine>, positionMs: Long): Int =
     rows.indexOfLast { it.timeMs <= positionMs }
 
 /**
- * BitChord simultaneous-vocal set: keeps all unfinished overlapping vocal rows lit together,
- * falling back to [activeRow] when no explicit overlap spans [positionMs].
+ * BitChord LyricFocus.kt simultaneous-vocal set: keeps all unfinished overlapping vocal rows lit
+ * together when their true end is known, falling back to [activeRow] otherwise.
  */
 private fun activeRowSet(rows: List<PanelLine>, positionMs: Long): Set<Int> {
     val latest = activeRow(rows, positionMs)
     if (latest < 0) return emptySet()
-    val overlapping = buildSet {
+    return buildSet {
         for (i in 0..latest) {
             val r = rows[i]
-            if (!r.isGap && r.timeMs <= positionMs && positionMs < r.endMs - 60L) add(i)
+            val fullEnd = maxOf(r.endMs, r.backgroundSwept?.endMs ?: Long.MIN_VALUE)
+            if (!r.isGap && (r.hasKnownEnd || r.backgroundSwept != null) && r.timeMs <= positionMs && positionMs < fullEnd) {
+                add(i)
+            }
         }
         add(latest)
     }
-    return overlapping
 }
 
 // ─── The list ────────────────────────────────────────────────────────────────────────────
@@ -776,23 +801,25 @@ private fun LyricsList(
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
     val viewportDp = with(density) { viewportHeight.toDp() }
-    val sideGutter = if (tvOptimized) 10.dp else Immersive.Gutter
+    val defaultSide = if (tvOptimized) 10.dp else 24.dp
+    val passedStart = contentPadding.calculateStartPadding(layoutDirection)
+    val passedEnd = contentPadding.calculateEndPadding(layoutDirection)
+    val startPad = (if (passedStart > 0.dp) passedStart else defaultSide) - GLOW_ROOM
+    val endPad = (if (passedEnd > 0.dp) passedEnd else defaultSide) - GLOW_ROOM
     LazyColumn(
         state = listState,
         modifier = modifier
             .nestedScroll(keepScroll)
             .fadingEdges(),
-        // Each row carries GLOW_ROOM of its own inset for the halo, so the list hands that
-        // much back — otherwise the lines would sit a glow's width further apart and further in.
+        // Match BitChord's exact 24.dp horizontal gutter without double-adding Immersive.Gutter
+        // on top of caller contentPadding; each row carries GLOW_ROOM internally for its halo.
         contentPadding = PaddingValues(
-            start = (sideGutter + contentPadding.calculateStartPadding(layoutDirection) - GLOW_ROOM)
-                .coerceAtLeast(0.dp),
+            start = startPad.coerceAtLeast(0.dp),
             top = contentPadding.calculateTopPadding() +
                 (if (centerFocus && isSynced && viewportDp > 0.dp) (viewportDp * 0.46f).coerceAtLeast(40.dp) else 40.dp) - GLOW_ROOM,
-            end = (sideGutter + contentPadding.calculateEndPadding(layoutDirection) - GLOW_ROOM)
-                .coerceAtLeast(0.dp),
+            end = endPad.coerceAtLeast(0.dp),
             bottom = contentPadding.calculateBottomPadding() +
-                if (isSynced) viewportDp * (if (centerFocus) 0.48f else LAST_LINE_ROOM) else 40.dp,
+                if (isSynced) viewportDp * (if (centerFocus) 0.48f else LAST_LINE_ROOM) else 56.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(if (tvOptimized) 6.dp else 0.dp),
     ) {
@@ -1001,6 +1028,10 @@ private fun PanelRow(
     )
     val shape = Modifier
         .fillMaxWidth()
+        .padding(
+            start = if (duet && lane == true) 36.dp else 0.dp,
+            end = if (duet && lane == false) 36.dp else 0.dp,
+        )
         .graphicsLayer {
             scaleX = scale.value
             scaleY = scale.value

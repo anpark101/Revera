@@ -25,7 +25,11 @@ data class LyricLine(
     val voice: Int? = null,
     val background: String? = null,
     val backgroundWords: List<LyricWord>? = null,
-)
+    val sungUntilMs: Long? = null,
+) {
+    val hasKnownEnd: Boolean
+        get() = !words.isNullOrEmpty() || sungUntilMs != null
+}
 
 /** Spotify's per-track lyrics colours (color-lyrics `colors`), ARGB ints. */
 data class LyricsColors(

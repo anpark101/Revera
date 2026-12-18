@@ -235,6 +235,7 @@ object LocalPlayer {
         exo?.let(::tune); outgoing?.let(::tune)
         // A deck in a mix takes its own speed again at the next step.
         mix?.lastSpeed = 0f
+        captureMainSnapshot()
         log("speed ${rate()}×, skip silences ${if (com.music.spotui.data.preferences.EqualizerPref.skipSilence) "on" else "off"}")
         // Duration bounds are elapsed listener time, so a pending plan must use the new rate.
         autoMixSettingsChanged()
@@ -288,11 +289,12 @@ object LocalPlayer {
         override fun onPlaybackStateChanged(state: Int) {
             log("state ${stateName(state)} at ${p.currentPosition} ms, item ${p.currentMediaItemIndex + 1}/${p.mediaItemCount}")
             // Casting: this player keeps the queue only, stopped; the song plays on the device.
-            if (CastPlayback.active && state != Player.STATE_IDLE) { p.stop(); return }
+            if (CastPlayback.active && state != Player.STATE_IDLE) { p.stop(); captureMainSnapshot(); return }
             if (state == Player.STATE_READY) {
                 checkLength(p)
                 if (exo === p) publishNerdStats(p)
             }
+            captureMainSnapshot()
             // A station's server that closes the stream: a drop like any other, never "the end".
             val station = current()?.takeIf { it.isRadio }
             if (state == Player.STATE_ENDED && station != null) { reconnectRadio(p, station); return }
@@ -306,6 +308,7 @@ object LocalPlayer {
             outgoing?.playWhenReady = playWhenReady
             if (!playWhenReady) mixPaused()
             if (playWhenReady && CastPlayback.active) { p.pause(); CastPlayback.play() }
+            captureMainSnapshot()
         }
         // Moves the player makes by itself (not a seek, not a song's end): logged, so a song
         // jumping elsewhere shows where it went and why.
@@ -340,6 +343,8 @@ object LocalPlayer {
         // starts at once instead of waiting for the extension when this one ends.
         // The last one starting asks what goes on after it (see continueIfLast).
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+            localDiscontinuities++
+            captureMainSnapshot()
             // Anything but the transition the fade itself makes (a skip, a tap in the queue) ends the fade.
             if (!startingFade) endFade()
             planned = null; preparationFailures = 0; planningPair = null; segueWork = null
@@ -2408,6 +2413,7 @@ object LocalPlayer {
             speed = spd,
             discontinuities = localDiscontinuities,
         )
+        if (active.value) SongPlayer.notifyLyricSampleChanged()
     }
 
     private val snapshotSampler: Runnable = object : Runnable {
@@ -2419,9 +2425,13 @@ object LocalPlayer {
         }
     }
 
-    /** BitChord-style nanoTime-stamped playhead reading for [LyricClock], safe from any thread. */
+    /**
+     * BitChord-style discrete nanoTime-stamped playhead reading for [LyricClock], safe from any thread.
+     * Deliberately reads the discrete 500 ms + listener snapshot rather than re-polling ExoPlayer on
+     * every 120 Hz UI frame, so [LyricClock] can smoothly extrapolate across AudioTrack steps.
+     */
     internal fun lyricSnapshot(): MainSnapshot {
-        if (isMainLooper()) captureMainSnapshot()
+        if (snap.sampledAtNanos == 0L && isMainLooper()) captureMainSnapshot()
         return snap
     }
 

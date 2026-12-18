@@ -603,9 +603,9 @@ fun LyricsScreen(
                         expanded = menu,
                         onDismiss = { menu = false },
                         onAppearance = { appearanceOpen = true },
-                        canTranslate = state is LyricsViewModel.State.Loaded,
-                        translating = (state as? LyricsViewModel.State.Loaded)?.showTranslation == true,
-                        onTranslate = { vm.toggleTranslation(targetLanguage) },
+                        canTranslate = false,
+                        translating = false,
+                        onTranslate = {},
                         onReload = { SongPlayer.currentLyricsTrack()?.let { vm.load(it, force = true) } },
                         canShare = state is LyricsViewModel.State.Loaded,
                         onShare = { vm.startSelecting() },
@@ -625,6 +625,7 @@ fun LyricsScreen(
                     .fillMaxWidth()
                     .revealIn(reveal, 0.30f, 18f),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+                fullscreen = true,
             )
 
             // ── Bottom Transport & Chips (hidden while picking lines, where ImmersiveLyricsPanel shows ShareBar) ──
@@ -632,14 +633,13 @@ fun LyricsScreen(
                 val l = state.lyrics
                 val adjPos = rememberPosition(playing)
                 val active by remember(l) { derivedStateOf { activeIndexFor(l, adjPos()) } }
-                val sameLanguage = LyricsViewModel.sameLanguage(state.sourceLanguage, targetLanguage)
                 LyricsControls(
                     palette = bitChordPalette,
                     position = rawPosition,
-                    showTranslate = state.translationChecked && !sameLanguage,
-                    translationActive = state.showTranslation,
-                    translating = state.translating && state.translationRequested,
-                    onTranslate = { vm.toggleTranslation(targetLanguage) },
+                    showTranslate = false,
+                    translationActive = false,
+                    translating = false,
+                    onTranslate = {},
                     showRomanize = l.hasRomanization,
                     romanizationActive = LyricsRomanizationPref.on,
                     onRomanize = { LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on) },

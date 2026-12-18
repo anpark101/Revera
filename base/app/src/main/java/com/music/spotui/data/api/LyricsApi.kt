@@ -269,7 +269,7 @@ object LyricsApi {
         val artist = track.artist.substringBefore(",").trim()
         val durationMs = track.durationMs
         val durationSec = (durationMs / 1000).toInt()
-        fun <T> byHand(block: () -> T): T { bypass.set(true); try { return block() } finally { bypass.remove() } }
+        suspend fun <T> byHand(block: suspend () -> T): T { bypass.set(true); try { return block() } finally { bypass.remove() } }
         val spotify = if (sourceId in WORD_SOURCES) runCatching { fromSpotify(track) }.getOrNull() else null
         val found = try {
             when {
@@ -279,7 +279,7 @@ object LyricsApi {
                 sourceId == "amll" -> byHand { fromAmll(track.trackId) }
                 sourceId == "betterlyrics" -> byHand { fromBetterLyrics(asked, artist, durationMs, track.album) }
                 sourceId == "binilyrics" -> byHand { fromBiniLyrics(asked, title, artist, track.album, durationMs) }
-                sourceId == "lyricsplus" -> byHand { fromLyricsPlus(asked, title, artist, durationMs) }
+                sourceId == "lyricsplus" -> byHand { fromLyricsPlus(asked, title, artist, durationMs, track.album, forceBypass = true) }
                 sourceId == "lrcred" -> byHand { fromLrcRed(asked, title, artist, durationMs) }
                 sourceId == "kugou" -> byHand { fromKugou(title, artist, durationMs) }
                 sourceId == "lrclib" -> byHand {
@@ -378,10 +378,11 @@ object LyricsApi {
         private val dir: java.io.File? by lazy {
             runCatching {
                 val files = com.music.spotui.di.Graph.app.filesDir
-                // Drop older cache generations whose word timings were shifted against coarse line lyrics.
+                // Drop older cache generations missing syllable / sungUntilMs / TTML span fixes.
                 java.io.File(files, "lyrics_cache1").takeIf { it.exists() }?.deleteRecursively()
                 java.io.File(files, "lyrics_cache2").takeIf { it.exists() }?.deleteRecursively()
-                java.io.File(files, "lyrics_cache3").also { it.mkdirs() }
+                java.io.File(files, "lyrics_cache3").takeIf { it.exists() }?.deleteRecursively()
+                java.io.File(files, "lyrics_cache4").also { it.mkdirs() }
             }.getOrNull()
         }
         private var writes = 0
@@ -432,6 +433,7 @@ object LyricsApi {
                         line.voice?.let { lo.put("v", it) }
                         line.background?.let { lo.put("bg", it) }
                         line.backgroundWords?.let { lo.put("bw", wordsJson(it)) }
+                        line.sungUntilMs?.let { lo.put("u", it) }
                     })
                 }
             })
@@ -449,7 +451,8 @@ object LyricsApi {
                     LyricLine(lo.getLong("t"), lo.getString("x"), wordsOf(lo.optJSONArray("w")),
                         translation = lo.optString("tr").ifEmpty { null }, romanization = lo.optString("ro").ifEmpty { null },
                         voice = if (lo.has("v")) lo.optInt("v") else null, background = lo.optString("bg").ifEmpty { null },
-                        backgroundWords = wordsOf(lo.optJSONArray("bw")))
+                        backgroundWords = wordsOf(lo.optJSONArray("bw")),
+                        sungUntilMs = if (lo.has("u")) lo.optLong("u").takeIf { it > 0L } else null)
                 }
             }
             return Lyrics(lines, o.getBoolean("synced"), o.optString("language").takeIf { it.isNotEmpty() && it != "null" },
@@ -548,6 +551,7 @@ object LyricsApi {
         val title = cleanTitle(track.title)
         val artist = track.artist.substringBefore(",").trim()
         val durationMs = track.durationMs
+        val durationSec = (durationMs / 1000).toInt()
         val isrcBox = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val spotify = async { fromSpotify(track) }
         val better = async { within(WORD_WAIT_MS) { asking("betterlyrics", track) { fromBetterLyrics(asked, artist, durationMs, track.album) } } }
@@ -558,10 +562,20 @@ object LyricsApi {
                 }
             }
         }
-        val plus = async { within(WORD_WAIT_MS) { asking("lyricsplus", track) { fromLyricsPlus(asked, title, artist, durationMs) } } }
+        val plus = async {
+            within(WORD_WAIT_MS) {
+                asking("lyricsplus", track) {
+                    fromLyricsPlus(asked, title, artist, durationMs, track.album, isrcBox.get())
+                }
+            }
+        }
         val red = async {
             runCatching { kotlinx.coroutines.withTimeoutOrNull(1_400L) { bini.await() } }
             within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs, isrcBox.get()) } }
+        }
+        val simp = async {
+            val vid = ytmVideoId(track.trackId) ?: return@async null
+            within(WORD_WAIT_MS) { asking("simpmusic", track) { fromSimpMusic(vid, durationSec) } }
         }
         val kugou = async { within(WORD_WAIT_MS) { asking("kugou", track) { fromKugou(title, artist, durationMs) } } }
         // Hand-timed syllable by syllable by its community (CC0), found by the song's Spotify id.
@@ -572,21 +586,22 @@ object LyricsApi {
         // lyrics for 300 ms before syllable-synced TTML arrives caused a visible jump & resync.
         if (sp != null && sp.wordSynced && sp.uncapped) {
             showEarly(track, sp)
-            kugou.cancel(); netease.cancel()
+            kugou.cancel(); netease.cancel(); simp.cancel()
             return@coroutineScope withBacks(sp, amll, better, bini, plus, red)
         }
-        // BitChord priority order: BetterLyrics -> BiniLyrics -> AMLL -> LyricsPlus -> lrc.red -> NetEase -> Kugou.
+        // BitChord priority order: BetterLyrics -> BiniLyrics -> AMLL -> LyricsPlus -> lrc.red -> SimpMusic -> NetEase -> Kugou.
         val words = (better.await()?.takeIf { it.wordSynced }
             ?: bini.await()?.takeIf { it.wordSynced }
             ?: amll.await()?.takeIf { it.wordSynced }
             ?: plus.await()?.takeIf { it.wordSynced }
             ?: red.await()?.takeIf { it.wordSynced }
+            ?: simp.await()?.takeIf { it.wordSynced }
             ?: netease.await()?.takeIf { it.wordSynced }
             ?: kugou.await())?.takeIf { it.wordSynced }
         when {
             words != null -> alignTo(words, sp).copy(colors = sp?.colors).let { withBacks(it, amll, better, bini, plus, red) }
             sp != null -> sp
-            else -> lineFallbacks(track)
+            else -> simp.await() ?: lineFallbacks(track)
         }
     }
 
@@ -870,30 +885,82 @@ object LyricsApi {
         return Lyrics(plain.split("\n").map { LyricLine(0L, it) }, synced = false, provider = "LRCLIB")
     }
 
-    // ── Word by word: LyricsPlus (Apple Music's timing, by title / artist / length) ──
+    // ── Word by word: LyricsPlus (Apple Music's timing, concurrent mirror race matching BitChord) ──
     private const val LYRICS_PLUS_ORDER = "apple,lyricsplus,musixmatch-word,qq,deezer,musixmatch"
-    private val LYRICS_PLUS = listOf("https://lyricsplus.binimum.org", "https://lyricsplus.prjktla.my.id")
+    private val LYRICS_PLUS = listOf(
+        "https://lyricsplus.prjktla.my.id",
+        "https://lyricsplus.atomix.one",
+        "https://lyricsplus.binimum.org",
+        "https://lyricsplus-seven.vercel.app",
+        "https://lyrics-plus-backend.vercel.app",
+        "https://lyricsplus.onrender.com",
+    )
+    private val lastGoodLyricsPlus = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
-    private fun fromLyricsPlus(asked: String, title: String, artist: String, durationMs: Long): Lyrics? {
-        // Apple Music first (the source wanted most), then the index's own and the others, word-timed before line-timed.
-        val q = "title=${enc(asked)}&artist=${enc(artist)}&source=$LYRICS_PLUS_ORDER" + if (durationMs > 0) "&duration=${durationMs / 1000}" else ""
-        for (base in LYRICS_PLUS) {
-            val body = httpGet("$base/v2/lyrics/get?$q", timeoutMs = 5000, provider = base) ?: continue
-            val o = runCatching { JSONObject(body) }.getOrNull() ?: continue
-            val meta = o.optJSONObject("metadata")
-            if (meta != null && !sameSong(meta.optString("title"), meta.optString("artist"), parseClock(meta.optString("totalDuration")), title, artist, durationMs)) return null
-            return lyricsPlusLines(o) ?: continue
+    private suspend fun fromLyricsPlus(
+        asked: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String = "",
+        isrc: String? = null,
+        forceBypass: Boolean = bypass.get() == true,
+    ): Lyrics? = kotlinx.coroutines.supervisorScope {
+        val q = buildString {
+            append("title=").append(enc(asked))
+            append("&artist=").append(enc(artist))
+            if (album.isNotBlank()) append("&album=").append(enc(album))
+            if (durationMs > 0) append("&duration=").append(durationMs / 1000)
+            if (!isrc.isNullOrBlank()) append("&isrc=").append(enc(isrc))
+            append("&source=").append(LYRICS_PLUS_ORDER)
         }
-        return null
+        val ordered = lastGoodLyricsPlus.get()?.let { listOf(it) + (LYRICS_PLUS - it) } ?: LYRICS_PLUS
+        val winner = kotlinx.coroutines.CompletableDeferred<Lyrics?>()
+        val remaining = java.util.concurrent.atomic.AtomicInteger(ordered.size)
+        val jobs = ordered.map { base ->
+            launch(kotlinx.coroutines.Dispatchers.IO) {
+                val parsed = runCatching {
+                    if (forceBypass) bypass.set(true)
+                    try {
+                        val body = httpGet("$base/v2/lyrics/get?$q", timeoutMs = 4500, provider = base) ?: return@runCatching null
+                        val o = JSONObject(body)
+                        val meta = o.optJSONObject("metadata")
+                        if (meta != null && !sameSong(
+                                meta.optString("title"),
+                                meta.optString("artist"),
+                                parseClock(meta.optString("totalDuration")),
+                                title,
+                                artist,
+                                durationMs,
+                            )
+                        ) {
+                            return@runCatching null
+                        }
+                        lyricsPlusLines(o)?.also { lastGoodLyricsPlus.set(base) }
+                    } finally {
+                        if (forceBypass) bypass.remove()
+                    }
+                }.getOrNull()
+                if (parsed != null) {
+                    winner.complete(parsed)
+                } else if (remaining.decrementAndGet() == 0) {
+                    winner.complete(null)
+                }
+            }
+        }
+        val result = winner.await()
+        jobs.forEach { it.cancel() }
+        result
     }
 
     /**
      * LyricsPlus's answer as lyrics. A line's backing vocals (`isBackground` syllables) are kept
-     * apart from its words, `element.singer` ("v1", "v2") says who sings, and `translation` /
-     * `transliteration` (a text, or an object with a `text`) are taken when a line has them.
+     * apart from its words, `element.singer` ("v1", "v2") or `element` array ("opposite"/"right")
+     * says who sings, and `translation` / `transliteration` are taken when a line has them.
      */
     internal fun lyricsPlusLines(o: JSONObject): Lyrics? {
         val meta = o.optJSONObject("metadata")
+        val agentsObj = meta?.optJSONObject("agents")
         val arr = o.optJSONArray("lyrics") ?: return null
         var translationLanguage: String? = null
         val lines = ArrayList<LyricLine>()
@@ -912,11 +979,33 @@ object LyricsApi {
             val translation = textOf(tr)?.takeIf { LyricsMatch.key(it) != LyricsMatch.key(text) }
             if (translation != null && translationLanguage == null) translationLanguage = (tr as? JSONObject)?.optString("lang")?.ifBlank { null }
             val roman = textOf(l.opt("transliteration"))?.takeIf { LyricsMatch.key(it) != LyricsMatch.key(text) }
-            lines += LyricLine(l.optLong("time"), text, words, translation, roman,
-                voice = voiceOf(l.optJSONObject("element")?.optString("singer")),
-                background = back?.joinToString("") { it.text }?.let(::backingText), backgroundWords = back)
+            val rawStart = l.optLong("time")
+            val effectiveStart = if (words != null) minOf(rawStart, words.first().startMs) else rawStart
+            val lineDur = l.optLong("duration", 0L)
+            val sungUntil = if (lineDur > 0L) (rawStart + lineDur).takeIf { it > effectiveStart } else null
+            val elem = l.opt("element")
+            val voice = when (elem) {
+                is JSONObject -> {
+                    val singer = elem.optString("singer").takeIf { it.isNotBlank() }
+                    val agentType = singer?.let { agentsObj?.optJSONObject(it)?.optString("type") }
+                    if (agentType != null && !agentType.equals("person", ignoreCase = true)) 0 else voiceOf(singer)
+                }
+                is JSONArray -> {
+                    val tags = (0 until elem.length()).map { idx -> elem.optString(idx).lowercase() }
+                    if (tags.any { "opposite" in it || "right" in it }) 2 else 1
+                }
+                else -> null
+            }
+            lines += LyricLine(
+                effectiveStart, text, words, translation, roman,
+                voice = voice,
+                background = back?.joinToString("") { it.text }?.let(::backingText),
+                backgroundWords = back,
+                sungUntilMs = sungUntil,
+            )
         }
         if (lines.isEmpty()) return null
+        lines.sortBy { it.timeMs }
         val source = meta?.optString("source").orEmpty()
         return Lyrics(lines, synced = true, language = meta?.optString("language")?.takeIf { it.isNotBlank() },
             provider = if (source.contains("apple", true)) "Apple Music · LyricsPlus" else "LyricsPlus",
@@ -996,6 +1085,7 @@ object LyricsApi {
         extractQrcBody(raw).lineSequence().mapNotNull { source ->
             val m = qrcLine.matchEntire(source.trim()) ?: return@mapNotNull null
             val lineStart = m.groupValues[1].toLong()
+            val lineDur = m.groupValues[2].toLong()
             val body = m.groupValues[3]
             val pref = qrcPrefixWord.findAll(body).map { w ->
                 val s = w.groupValues[1].toLong()
@@ -1008,8 +1098,10 @@ object LyricsApi {
             val words = if (pref.sumOf { it.text.length } >= suff.sumOf { it.text.length }) pref else suff
             if (words.isEmpty()) return@mapNotNull null
             val text = decodeEntitiesSinglePass(body.replace(qrcWordStamp, "")).replace(spaces, " ").trim()
+            val effStart = minOf(lineStart, words.first().startMs)
+            val sungUntil = if (lineDur > 0L) (lineStart + lineDur).takeIf { it > effStart } else null
             if (text.isEmpty() || text.contains(" : ")) null
-            else LyricLine(minOf(lineStart, words.first().startMs), text, words)
+            else LyricLine(effStart, text, words, sungUntilMs = sungUntil)
         }.toList()
 
     private fun ytmVideoId(trackId: String): String? {
@@ -1022,6 +1114,8 @@ object LyricsApi {
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
         if (!root.optBoolean("success", false)) return null
         val arr = root.optJSONArray("data") ?: return null
+        var bestWord: List<LyricLine>? = null
+        var bestWordDiff = Int.MAX_VALUE
         var bestSynced: List<LyricLine>? = null
         var bestPlain: List<LyricLine>? = null
         var bestDiff = Int.MAX_VALUE
@@ -1030,6 +1124,11 @@ object LyricsApi {
             val itemDur = item.optInt("duration", 0)
             val diff = if (durationSec > 0 && itemDur > 0) kotlin.math.abs(itemDur - durationSec) else 0
             if (durationSec > 0 && itemDur > 0 && diff > 10) continue
+            val rich = item.optString("richSyncLyrics").takeIf { it.isNotBlank() }?.let(::parseLrc)?.takeIf { lines -> lines.any { !it.words.isNullOrEmpty() } }
+            if (rich != null && diff < bestWordDiff) {
+                bestWord = rich
+                bestWordDiff = diff
+            }
             if (diff < bestDiff) {
                 val synced = item.optString("syncedLyrics").takeIf { it.isNotBlank() }?.let(::parseLrc)?.takeIf { it.isNotEmpty() }
                 if (synced != null) {
@@ -1043,6 +1142,7 @@ object LyricsApi {
             }
         }
         return when {
+            bestWord != null -> Lyrics(bestWord, synced = true, provider = "SimpMusic")
             bestSynced != null -> Lyrics(bestSynced, synced = true, provider = "SimpMusic")
             bestPlain != null -> Lyrics(bestPlain, synced = false, provider = "SimpMusic")
             else -> null
@@ -1130,116 +1230,222 @@ object LyricsApi {
         val p = newParser()
         p.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         p.setInput(java.io.StringReader(xml))
-        fun attr(name: String) = p.getAttributeValue(null, name)
-        fun lineKey() = (0 until p.attributeCount).firstOrNull { p.getAttributeName(it).let { n -> n == "key" || n.endsWith(":key") } }?.let { p.getAttributeValue(it) }
+        fun attr(name: String): String? {
+            p.getAttributeValue(null, name)?.let { return it }
+            val local = name.substringAfterLast(':')
+            for (i in 0 until p.attributeCount) {
+                val n = p.getAttributeName(i) ?: continue
+                if (n == name || n == local || n.endsWith(":$local")) return p.getAttributeValue(i)
+            }
+            return null
+        }
+        fun localTag(): String = p.name?.substringAfterLast(':').orEmpty()
+        fun lineKey() = attr("itunes:key") ?: attr("key")
         fun tidy(sb: CharSequence) = sb.toString().replace(spaces, " ").trim()
-        // Head: only the first translation and the first transliteration, text by line key.
-        val headTranslation = HashMap<String, String>(); val headRoman = HashMap<String, String>()
+
+        class TimedSpan(val start: Long, val end: Long, val buf: StringBuilder = StringBuilder(), var hasTimedChild: Boolean = false)
+
+        // Head: <ttm:agent xml:id="..." type="person|group|other"/> + first translation & transliteration by line key.
+        val agentIsPerson = LinkedHashMap<String, Boolean>()
+        val headTranslation = HashMap<String, String>()
+        val headRoman = HashMap<String, String>()
         var translationLanguage: String? = null
         var headKind = 0; var headSeenTr = false; var headSeenRo = false
         var headKey: String? = null; var headText = StringBuilder(); var headSkip = 0
+
+        data class RawTtmlLine(
+            val line: LyricLine,
+            val rawAgent: String?,
+        )
+
         // Body
-        val lines = ArrayList<LyricLine>()
+        val rawLines = ArrayList<RawTtmlLine>()
         var lineStart = -1L
+        var lineEnd = -1L
         var words: MutableList<LyricWord>? = null
         var plain = StringBuilder()
-        var wordStart = -1L; var wordEnd = 0L; var word = StringBuilder()
+        val spanStack = ArrayDeque<TimedSpan>()
         var role: String? = null; var roleDepth = 0
-        var key: String? = null; var voice: Int? = null
+        var key: String? = null; var rawAgent: String? = null
         var bgWords = ArrayList<LyricWord>(); var bgPlain = StringBuilder()
-        var bgStart = -1L; var bgEnd = 0L; var bgWord = StringBuilder(); var bgSpan = longArrayOf(-1, 0)
+        val bgStack = ArrayDeque<TimedSpan>()
+        var bgSpan = longArrayOf(-1, 0)
         var inTr = StringBuilder(); var inRo = StringBuilder()
         var inBody = false
         while (true) {
             when (p.next()) {
                 org.xmlpull.v1.XmlPullParser.END_DOCUMENT -> break
-                org.xmlpull.v1.XmlPullParser.START_TAG -> when {
-                    p.name == "body" -> inBody = true
-                    !inBody -> when {
-                        headKey != null -> if (headSkip > 0) headSkip++ else if (attr("ttm:role")?.startsWith("x-") == true) headSkip = 1
-                        p.name == "translation" -> if (!headSeenTr) { headSeenTr = true; headKind = 1; translationLanguage = attr("xml:lang") } else headKind = -1
-                        p.name == "transliteration" -> if (!headSeenRo) { headSeenRo = true; headKind = 2 } else headKind = -1
-                        p.name == "text" && headKind > 0 -> { headKey = attr("for"); headText = StringBuilder(); headSkip = 0 }
-                    }
-                    role != null -> {
-                        roleDepth++
-                        if (role == "x-bg" && p.name == "span" && roleDepth == 2) { bgStart = clock(attr("begin")); bgEnd = clock(attr("end")); bgWord = StringBuilder() }
-                    }
-                    attr("ttm:role")?.startsWith("x-") == true -> {
-                        role = attr("ttm:role"); roleDepth = 1
-                        if (role == "x-bg") bgSpan = longArrayOf(clock(attr("begin")), clock(attr("end")))
-                        if (role == "x-translation" && translationLanguage == null) translationLanguage = attr("xml:lang")
-                    }
-                    p.name == "p" -> {
-                        lineStart = clock(attr("begin")); words = ArrayList(); plain = StringBuilder()
-                        key = lineKey(); voice = voiceOf(attr("ttm:agent"))
-                        bgWords = ArrayList(); bgPlain = StringBuilder(); bgStart = -1; inTr = StringBuilder(); inRo = StringBuilder()
-                    }
-                    p.name == "span" && words != null -> {
-                        wordStart = clock(attr("begin")); wordEnd = clock(attr("end")); word = StringBuilder()
+                org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                    val tag = localTag()
+                    when {
+                        tag == "body" -> inBody = true
+                        !inBody -> when {
+                            tag == "agent" -> {
+                                val id = attr("xml:id") ?: attr("id")
+                                val type = attr("type")
+                                if (!id.isNullOrBlank()) {
+                                    agentIsPerson[id.trim()] = type.isNullOrBlank() || type.equals("person", ignoreCase = true)
+                                }
+                            }
+                            headKey != null -> if (headSkip > 0) headSkip++ else if (attr("ttm:role")?.startsWith("x-") == true) headSkip = 1
+                            tag == "translation" -> if (!headSeenTr) { headSeenTr = true; headKind = 1; translationLanguage = attr("xml:lang") } else headKind = -1
+                            tag == "transliteration" -> if (!headSeenRo) { headSeenRo = true; headKind = 2 } else headKind = -1
+                            tag == "text" && headKind > 0 -> { headKey = attr("for"); headText = StringBuilder(); headSkip = 0 }
+                        }
+                        role != null -> {
+                            roleDepth++
+                            if (role == "x-bg" && tag == "span") {
+                                val bs = clock(attr("begin"))
+                                val be = clock(attr("end"))
+                                if (bs >= 0) bgStack.lastOrNull()?.hasTimedChild = true
+                                bgStack.addLast(TimedSpan(bs, be))
+                            }
+                        }
+                        attr("ttm:role")?.startsWith("x-") == true -> {
+                            role = attr("ttm:role"); roleDepth = 1
+                            if (role == "x-bg") {
+                                bgSpan = longArrayOf(clock(attr("begin")), clock(attr("end")))
+                                bgStack.clear()
+                            }
+                            if (role == "x-translation" && translationLanguage == null) translationLanguage = attr("xml:lang")
+                        }
+                        tag == "p" -> {
+                            lineStart = clock(attr("begin"))
+                            lineEnd = clock(attr("end"))
+                            words = ArrayList()
+                            plain = StringBuilder()
+                            spanStack.clear()
+                            key = lineKey()
+                            rawAgent = attr("ttm:agent")?.trim()?.ifEmpty { null }
+                            bgWords = ArrayList(); bgPlain = StringBuilder(); bgStack.clear()
+                            inTr = StringBuilder(); inRo = StringBuilder()
+                        }
+                        tag == "span" && words != null -> {
+                            val ws = clock(attr("begin"))
+                            val we = clock(attr("end"))
+                            if (ws >= 0) spanStack.lastOrNull()?.hasTimedChild = true
+                            spanStack.addLast(TimedSpan(ws, we))
+                        }
                     }
                 }
                 org.xmlpull.v1.XmlPullParser.TEXT -> {
                     val t = p.text
-                    if (!inBody) { if (headKey != null && headSkip == 0) headText.append(t) }
-                    else if (words != null) when (role) {
+                    if (!inBody) {
+                        if (headKey != null && headSkip == 0) headText.append(t)
+                    } else if (words != null) when (role) {
                         null -> {
-                            if (wordStart >= 0) word.append(t)
-                            // Text between two words (a space): it belongs to the word before it.
-                            else if (words!!.isNotEmpty()) words!![words!!.lastIndex] = words!!.last().let { it.copy(text = it.text + t) }
+                            val activeTimed = spanStack.lastOrNull { it.start >= 0 && !it.hasTimedChild }
+                            if (activeTimed != null) {
+                                activeTimed.buf.append(t)
+                            } else if (words!!.isNotEmpty()) {
+                                // Text between two words (e.g. a space or punctuation): attach to the preceding piece.
+                                words!![words!!.lastIndex] = words!!.last().let { it.copy(text = it.text + t) }
+                            }
                             plain.append(t)
                         }
                         "x-bg" -> {
                             bgPlain.append(t)
-                            if (bgStart >= 0) bgWord.append(t)
-                            else if (bgWords.isNotEmpty()) bgWords[bgWords.lastIndex] = bgWords.last().let { it.copy(text = it.text + t) }
+                            val activeBg = bgStack.lastOrNull { it.start >= 0 && !it.hasTimedChild }
+                            if (activeBg != null) {
+                                activeBg.buf.append(t)
+                            } else if (bgWords.isNotEmpty()) {
+                                bgWords[bgWords.lastIndex] = bgWords.last().let { it.copy(text = it.text + t) }
+                            }
                         }
                         "x-translation" -> inTr.append(t)
                         "x-roman" -> inRo.append(t)
                     }
                 }
-                org.xmlpull.v1.XmlPullParser.END_TAG -> when {
-                    !inBody -> when {
-                        headKey != null && headSkip > 0 -> headSkip--
-                        headKey != null && p.name == "text" -> {
-                            val text = tidy(headText).ifEmpty { null }
-                            if (text != null) (if (headKind == 1) headTranslation else headRoman)[headKey!!] = text
-                            headKey = null
+                org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                    val tag = localTag()
+                    when {
+                        !inBody -> when {
+                            headKey != null && headSkip > 0 -> headSkip--
+                            headKey != null && tag == "text" -> {
+                                val text = tidy(headText).ifEmpty { null }
+                                if (text != null) (if (headKind == 1) headTranslation else headRoman)[headKey!!] = text
+                                headKey = null
+                            }
+                            tag == "translation" || tag == "transliteration" -> headKind = 0
                         }
-                        p.name == "translation" || p.name == "transliteration" -> headKind = 0
-                    }
-                    role != null -> {
-                        if (role == "x-bg" && roleDepth == 2 && p.name == "span" && bgStart >= 0) { bgWords.add(LyricWord(bgStart, bgEnd, bgWord.toString())); bgStart = -1 }
-                        roleDepth--
-                        if (roleDepth == 0) {
-                            // One span of backing vocals with no span of words inside: it is the one word.
-                            if (role == "x-bg" && bgWords.isEmpty() && bgSpan[0] >= 0 && bgPlain.isNotBlank()) bgWords.add(LyricWord(bgSpan[0], bgSpan[1], bgPlain.toString()))
-                            role = null
+                        role != null -> {
+                            if (role == "x-bg" && tag == "span" && bgStack.isNotEmpty()) {
+                                val closed = bgStack.removeLast()
+                                if (closed.start >= 0 && !closed.hasTimedChild && closed.buf.isNotEmpty()) {
+                                    bgWords.add(LyricWord(closed.start, maxOf(closed.start, closed.end), closed.buf.toString()))
+                                }
+                            }
+                            roleDepth--
+                            if (roleDepth == 0) {
+                                // One span of backing vocals with no span of words inside: it is the one word.
+                                if (role == "x-bg" && bgWords.isEmpty() && bgSpan[0] >= 0 && bgPlain.isNotBlank()) {
+                                    bgWords.add(LyricWord(bgSpan[0], maxOf(bgSpan[0], bgSpan[1]), bgPlain.toString()))
+                                }
+                                role = null
+                            }
                         }
-                    }
-                    p.name == "span" && wordStart >= 0 -> { words?.add(LyricWord(wordStart, wordEnd, word.toString())); wordStart = -1 }
-                    p.name == "p" && words != null -> {
-                        var text = tidy(plain)
-                        var foreground: List<LyricWord>? = words!!.takeIf { it.isNotEmpty() }
-                        var back: List<LyricWord>? = bgWords.takeIf { it.isNotEmpty() }
-                        var backText = backingText(tidy(bgPlain))
-                        // A line of backing vocals only is a line of its own.
-                        if (text.isEmpty() && backText != null) { text = backText; foreground = back; back = null; backText = null }
-                        if (text.isNotEmpty() && lineStart >= 0) {
-                            val tr = tidy(inTr).ifEmpty { null } ?: key?.let(headTranslation::get)
-                            val ro = tidy(inRo).ifEmpty { null } ?: key?.let(headRoman::get)
-                            lines += LyricLine(lineStart, text, foreground,
-                                translation = tr?.takeIf { LyricsMatch.key(it) != LyricsMatch.key(text) },
-                                romanization = ro?.takeIf { LyricsMatch.key(it) != LyricsMatch.key(text) },
-                                voice = voice, background = backText, backgroundWords = back)
+                        tag == "span" && words != null && spanStack.isNotEmpty() -> {
+                            val closed = spanStack.removeLast()
+                            if (closed.start >= 0 && !closed.hasTimedChild && closed.buf.isNotEmpty()) {
+                                words!!.add(LyricWord(closed.start, maxOf(closed.start, closed.end), closed.buf.toString()))
+                            }
                         }
-                        words = null
+                        tag == "p" && words != null -> {
+                            var text = tidy(plain)
+                            var foreground: List<LyricWord>? = words!!.takeIf { it.isNotEmpty() }
+                            var back: List<LyricWord>? = bgWords.takeIf { it.isNotEmpty() }
+                            var backText = backingText(tidy(bgPlain))
+                            // A line of backing vocals only is a line of its own.
+                            if (text.isEmpty() && backText != null) { text = backText; foreground = back; back = null; backText = null }
+                            val fallbackStart = if (lineStart >= 0) lineStart else (foreground?.firstOrNull()?.startMs ?: -1L)
+                            if (text.isNotEmpty() && fallbackStart >= 0) {
+                                val effStart = if (foreground != null) minOf(fallbackStart, foreground.first().startMs) else fallbackStart
+                                val sungUntil = if (lineEnd > effStart) lineEnd else null
+                                val tr = tidy(inTr).ifEmpty { null } ?: key?.let(headTranslation::get)
+                                val ro = tidy(inRo).ifEmpty { null } ?: key?.let(headRoman::get)
+                                rawLines += RawTtmlLine(
+                                    line = LyricLine(
+                                        effStart, text, foreground,
+                                        translation = tr?.takeIf { LyricsMatch.key(it) != LyricsMatch.key(text) },
+                                        romanization = ro?.takeIf { LyricsMatch.key(it) != LyricsMatch.key(text) },
+                                        voice = voiceOf(rawAgent),
+                                        background = backText,
+                                        backgroundWords = back,
+                                        sungUntilMs = sungUntil,
+                                    ),
+                                    rawAgent = rawAgent,
+                                )
+                            }
+                            words = null
+                        }
                     }
                 }
             }
         }
-        if (lines.isEmpty()) null
-        else Lyrics(lines, synced = true, translationLanguage = translationLanguage.takeIf { lines.any { it.translation != null } })
+        if (rawLines.isEmpty()) return@runCatching null
+        rawLines.sortBy { it.line.timeMs }
+        // Resolve <ttm:agent> voices cleanly: group/other ("v1000") -> 0; named non-numeric agents or 3+ singers alternate sides like BitChord's LyricAlignments.
+        val personIds = LinkedHashSet<String>()
+        for (rl in rawLines) {
+            val a = rl.rawAgent ?: continue
+            val isPerson = agentIsPerson[a] ?: (voiceOf(a) != 0)
+            if (isPerson) personIds.add(a)
+        }
+        val lines = rawLines.map { rl ->
+            val a = rl.rawAgent
+            val resolvedVoice = when {
+                a == null -> null
+                agentIsPerson[a] == false || voiceOf(a) == 0 -> 0
+                voiceOf(a) != null && personIds.size <= 2 -> voiceOf(a)
+                personIds.size >= 2 -> {
+                    val idx = personIds.indexOf(a).coerceAtLeast(0)
+                    (idx % 2) + 1
+                }
+                else -> voiceOf(a) ?: 1
+            }
+            rl.line.copy(voice = resolvedVoice)
+        }
+        Lyrics(lines, synced = true, translationLanguage = translationLanguage.takeIf { lines.any { it.translation != null } })
     }.getOrNull()
 
     /** TTML times: "11.859", "1:02.345" or "00:01:02.345" → ms. */
@@ -1358,7 +1564,7 @@ object LyricsApi {
         return minStr.toLong() * 60_000 + secStr.toLong() * 1_000 + ms
     }
 
-    private fun parseEnhancedWords(rawBody: String, lineTimeMs: Long): List<LyricWord>? {
+    private fun parseEnhancedWords(rawBody: String, lineTimeMs: Long, nextLineTimeMs: Long? = null): List<LyricWord>? {
         val matches = lrcWordStamp.findAll(rawBody).toList()
         if (matches.isEmpty()) return null
         val runs = ArrayList<Pair<Long, String>>(matches.size)
@@ -1370,18 +1576,24 @@ object LyricsApi {
             val segText = decodeEntitiesSinglePass(rawBody.substring(segStart, segEnd))
             runs.add(start to segText)
         }
+        // Drop trailing closing stamps (`<mm:ss.xx>` with blank text) while preserving their start as the preceding word's end!
+        val lastContentIdx = runs.indexOfLast { it.second.isNotBlank() }
+        if (lastContentIdx < 0) return null
         val words = ArrayList<LyricWord>()
-        for (i in runs.indices) {
+        for (i in 0..lastContentIdx) {
             val (start, txt) = runs[i]
             if (txt.isBlank()) continue
-            val nextStart = runs.drop(i + 1).firstOrNull()?.first ?: (start + 600L)
-            words.add(LyricWord(maxOf(lineTimeMs.coerceAtMost(start), 0L).let { start }, maxOf(start, nextStart), txt))
+            val nextStart = runs.drop(i + 1).firstOrNull()?.first
+                ?: nextLineTimeMs?.takeIf { it > start }
+                ?: (start + 600L)
+            words.add(LyricWord(start, maxOf(start, nextStart), txt))
         }
         return words.takeIf { it.isNotEmpty() }
     }
 
     private fun parseLrc(lrc: String): List<LyricLine> {
-        val out = ArrayList<LyricLine>()
+        data class PendingLrc(val timeMs: Long, val stripped: String, val body: String, val voice: Int?)
+        val rawParsed = ArrayList<PendingLrc>()
         for (raw in lrc.split("\n")) {
             val tags = lrcTag.findAll(raw).toList()
             if (tags.isEmpty()) continue
@@ -1392,13 +1604,18 @@ object LyricsApi {
             val stripped = decodeEntitiesSinglePass(body.replace(lrcWordStamp, "")).trim().ifEmpty { "♪" }
             for (m in tags) {
                 val timeMs = stampPartsToMs(m.groupValues[1], m.groupValues[2], m.groupValues[3])
-                val words = if (stripped == "♪") null else parseEnhancedWords(body, timeMs)
-                out.add(LyricLine(timeMs, stripped, words = words, voice = voice))
+                rawParsed.add(PendingLrc(timeMs, stripped, body, voice))
             }
         }
+        val sortedPending = rawParsed.sortedBy { it.timeMs }
         // Collapse runs of empty (instrumental) lines into one ♪.
-        val sorted = out.sortedBy { it.timeMs }
-        return sorted.filterIndexed { i, l -> !(l.text == "♪" && i > 0 && sorted[i - 1].text == "♪") }
+        val deduped = sortedPending.filterIndexed { i, l -> !(l.stripped == "♪" && i > 0 && sortedPending[i - 1].stripped == "♪") }
+        return deduped.mapIndexed { idx, item ->
+            val nextTimeMs = deduped.getOrNull(idx + 1)?.timeMs
+            val words = if (item.stripped == "♪") null else parseEnhancedWords(item.body, item.timeMs, nextTimeMs)
+            val effTimeMs = if (words != null) minOf(item.timeMs, words.first().startMs) else item.timeMs
+            LyricLine(effTimeMs, item.stripped, words = words, voice = item.voice)
+        }
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")

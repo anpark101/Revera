@@ -142,6 +142,15 @@ object SongPlayer {
     @Volatile private var positionAtNanos = 0L
     @Volatile private var positionConfirmed = false
     @Volatile private var lyricDiscontinuityCounter = 0L
+    private val _lyricReportTick = androidx.compose.runtime.mutableLongStateOf(0L)
+    val lyricReportTick: State<Long> get() = _lyricReportTick
+    internal fun notifyLyricSampleChanged() {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            _lyricReportTick.longValue++
+        } else {
+            main.post { _lyricReportTick.longValue++ }
+        }
+    }
     /** The page says it plays, but nothing is heard (see [onSoundStalled]): the clock waits. */
     @Volatile private var soundStalled = false
     @Volatile var currentTrackId: String = ""
@@ -486,7 +495,10 @@ object SongPlayer {
         durationMs = p.getLong("duration", 0L)
         positionMs = p.getLong("position", 0L)
         positionAt = SystemClock.elapsedRealtime()
+        positionAtNanos = System.nanoTime()
+        lyricDiscontinuityCounter++
         playing = false
+        notifyLyricSampleChanged()
         // The list it was played in, with its name and queue: a resume through the extensions plays
         // the song in it (alone, the list was lost at every launch).
         val contextUri = p.getString("contextUri", "").orEmpty()
@@ -588,6 +600,8 @@ object SongPlayer {
         seekSeq++; seekJob?.cancel(); seekUntil = 0L; seekUri = ""
         stateSeen = false
         playing = false; bufferingState.value = false; adState.value = false; durationMs = 0L; positionMs = 0L
+        positionAt = SystemClock.elapsedRealtime(); positionAtNanos = System.nanoTime(); lyricDiscontinuityCounter++
+        notifyLyricSampleChanged()
         currentTrackId = ""; currentContextUri = ""
         contextRegistry.clear(); contextRows.clear(); contextNames.clear(); library.clear()
         synchronized(wantedSaved) { wantedSaved.clear() }
@@ -636,7 +650,9 @@ object SongPlayer {
         // Read before the flag changes: the running clock as it stands, or the held one.
         positionMs = getCurrentPosition()
         positionAt = SystemClock.elapsedRealtime()
+        positionAtNanos = System.nanoTime()
         soundStalled = on
+        notifyLyricSampleChanged()
         // A song shown before the page plays it is waiting already (see [markPending]).
         if (LocalPlayer.active.value || pendingTrackId != null) return
         val s = api.player.state.value ?: return
@@ -811,6 +827,9 @@ object SongPlayer {
             positionAt = SystemClock.elapsedRealtime()
             positionAtNanos = System.nanoTime()
             positionConfirmed = !isBuffering && !(playing && s.isPaused)
+            notifyLyricSampleChanged()
+        } else if (wasPlaying != playing || wasBuffering != isBuffering || trackChanged) {
+            notifyLyricSampleChanged()
         }
         // Repeat once on a Spotify song: the page's repeat-track loops for good. The page seen
         // starting the song again is its one replay: repeat goes off there, and that replay ends
@@ -2787,7 +2806,9 @@ object SongPlayer {
         val clamped = (kotlin.math.round(speed.coerceIn(0.5, 3.5) * 20.0) / 20.0)
         positionMs = getCurrentPosition()
         positionAt = SystemClock.elapsedRealtime()
+        positionAtNanos = System.nanoTime()
         _speed.value = clamped
+        notifyLyricSampleChanged()
         speedWanted = clamped
         speedWantedUntil = SystemClock.elapsedRealtime() + 4_000L
         runCatching {
@@ -2963,6 +2984,7 @@ object SongPlayer {
         positionAt = now
         positionAtNanos = System.nanoTime()
         positionConfirmed = false
+        notifyLyricSampleChanged()
         seekUri = _nowPlaying.value.uri
         seekTarget = ms
         seekAt = now
@@ -4034,6 +4056,7 @@ object SongPlayer {
             // A download keeps its Spotify id too (likes, menu): only a file of the device has none.
             currentTrackId = trackId.ifBlank { localSpotifyUri(t)?.let(::trackIdOf).orEmpty() }
             playing = isPlaying; positionMs = pos; positionAt = SystemClock.elapsedRealtime(); positionAtNanos = System.nanoTime(); positionConfirmed = true; durationMs = dur
+            notifyLyricSampleChanged()
             // Played on here (another device's resume through the Connect mirror): Spotify no longer waits for a play.
             if (isPlaying) spotifyDue = null
             bufferingState.value = false

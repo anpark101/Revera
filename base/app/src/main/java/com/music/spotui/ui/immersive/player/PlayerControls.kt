@@ -430,8 +430,16 @@ internal fun CurrentLyricLine(
             if (!lyrics.synced || lyrics.lines.isEmpty()) return@derivedStateOf -1
             val idx = lyrics.lines.indexOfLast { it.timeMs <= pos }
             if (idx < 0) return@derivedStateOf -1
-            val text = lyrics.lines[idx].text.trim()
-            if (text.isBlank() || text == "♪" || text == "•••" || text == "...") -1 else idx
+            val line = lyrics.lines[idx]
+            val text = line.text.trim()
+            if (text.isBlank() || text == "♪" || text == "•••" || text == "...") return@derivedStateOf -1
+            val nextMs = lyrics.lines.getOrNull(idx + 1)?.timeMs
+            val knownEnd = line.words?.lastOrNull()?.endMs?.takeIf { it > line.timeMs } ?: line.sungUntilMs
+            if (knownEnd != null && nextMs != null && nextMs - knownEnd >= 4_000L && pos >= knownEnd) {
+                -1
+            } else {
+                idx
+            }
         }
     }
     val activeLine = remember(loadedLyrics, activeIndex, wordMode) {

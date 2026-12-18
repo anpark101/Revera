@@ -586,6 +586,7 @@ fun ImmersivePlayer(
                 Modifier.fillMaxSize(), insets,
                 onExpand = if (lyricsFullscreen) null else ({ lyricsFullscreen = true }),
                 onAppearance = if (lyricsFullscreen) null else ({ showLyricsAppearance = true }),
+                fullscreen = lyricsFullscreen,
             )
         }
     }
@@ -790,9 +791,12 @@ fun ImmersivePlayer(
                             .graphicsLayer { alpha = panelAlpha() },
                         label = "playerPanel",
                     ) { shown ->
+                        val lyricsContentWidth = minOf(maxWidth - 24.dp * 2, PLAYER_MAX_WIDTH)
+                        val lyricsLeft = ((maxWidth - lyricsContentWidth) / 2).coerceAtLeast(24.dp)
+                        val lyricsInset = PaddingValues(start = lyricsLeft, end = lyricsLeft, top = 12.dp, bottom = 12.dp)
                         val inset = PaddingValues(start = left, end = left, top = 12.dp, bottom = 12.dp)
                         when (shown) {
-                            Panel.LYRICS -> lyricsContent(inset)
+                            Panel.LYRICS -> lyricsContent(lyricsInset)
                             Panel.QUEUE -> ImmersiveQueuePanel(Modifier.fillMaxSize(), inset)
                             else -> Box(Modifier.fillMaxSize())
                         }

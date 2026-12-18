@@ -58,7 +58,29 @@ data class SweptSyllable(
     val endMs: Long,
     val startChar: Int,
     val endChar: Int,
-)
+) {
+    companion object {
+        /**
+         * Tidies a word's syllables into what [SweptWord.charsSungAt] expects: in order,
+         * end to end with no characters between them, and covering the whole of a
+         * [length]-character word. Empty when there is nothing to split.
+         */
+        fun normalized(parts: List<SweptSyllable>, length: Int): List<SweptSyllable> {
+            val usable = parts
+                .filter { it.endChar > it.startChar && it.startChar < length }
+                .sortedBy { it.startChar }
+            if (usable.size < 2) return emptyList()
+            return usable.mapIndexed { index, part ->
+                SweptSyllable(
+                    startMs = part.startMs,
+                    endMs = maxOf(part.startMs, part.endMs),
+                    startChar = if (index == 0) 0 else part.startChar,
+                    endChar = usable.getOrNull(index + 1)?.startChar ?: length,
+                )
+            }
+        }
+    }
+}
 
 /**
  * One synced line. [timeMs] is when it starts; [words] is filled only when
@@ -173,6 +195,8 @@ data class SweptLine(
         return liftHeight(word) * smooth(minOf(rising, falling))
     }
 
+    val hasKnownEnd: Boolean get() = words.isNotEmpty() || sungUntilMs != null
+
     /**
      * When the last word finishes — or the line's own end where the source
      * gave one, or [timeMs] when nothing did.
@@ -259,18 +283,134 @@ data class SweptLine(
  */
 private const val UNKNOWN_WORD_MAX_MS = 700L
 
+/** Scripts written without spaces between words (BitChord SyllableRuns.kt). */
+private fun Char.isUnspacedScript(): Boolean =
+    this in '\u3400'..'\u9FFF' || // Han
+        this in '\u3040'..'\u30FF' || // hiragana and katakana
+        this in '\u3000'..'\u303F' || // CJK punctuation
+        this in '\uFF00'..'\uFFEF' || // full-width forms
+        this in '\u0E00'..'\u0E7F' // Thai
+
 /**
- * Myspoti's lyric line as the sweep draws it. A word whose end is unknown (0) runs until
- * the next word starts, or [nextLineMs] for the last one, for [UNKNOWN_WORD_MAX_MS] at most.
+ * Myspoti's lyric line as the sweep draws it. Glues adjacent syllables of a single word into
+ * one [SweptWord] carrying per-syllable [SweptSyllable] timings (matching BitChord's TtmlLyrics
+ * and SyllableRuns), while keeping unspaced CJK scripts distinct. A word whose end is unknown (0)
+ * runs until the next word starts, or [nextLineMs] for the last one, for [UNKNOWN_WORD_MAX_MS] at most.
  */
 fun com.music.spotui.data.entity.LyricLine.toSwept(nextLineMs: Long? = null): SweptLine {
     val source = words.orEmpty()
-    val swept = source.mapIndexed { index, word ->
-        val next = source.getOrNull(index + 1)?.startMs ?: nextLineMs ?: (word.startMs + 500L)
+    if (source.isEmpty()) {
+        return SweptLine(timeMs, text, emptyList(), sungUntilMs = sungUntilMs)
+    }
+    data class ResolvedPiece(val startMs: Long, val endMs: Long, val raw: String, val trimmed: String)
+    val pieces = source.mapIndexedNotNull { index, word ->
+        val trimmed = word.text.trim()
+        if (trimmed.isEmpty()) return@mapIndexedNotNull null
+        val next = source.drop(index + 1).firstOrNull { it.text.isNotBlank() }?.startMs
+            ?: nextLineMs
+            ?: (word.startMs + 500L)
         val end = if (word.endMs > word.startMs) word.endMs else minOf(next, word.startMs + UNKNOWN_WORD_MAX_MS)
-        SweptWord(word.startMs, end, word.text.trim())
-    }.filter { it.text.isNotEmpty() }
-    return SweptLine(timeMs, text, swept)
+        ResolvedPiece(word.startMs, maxOf(word.startMs, end), word.text, trimmed)
+    }
+    if (pieces.isEmpty()) {
+        return SweptLine(timeMs, text, emptyList(), sungUntilMs = sungUntilMs)
+    }
+
+    val swept = ArrayList<SweptWord>(pieces.size)
+    val current = StringBuilder()
+    val parts = ArrayList<SweptSyllable>(4)
+    var wordStart = 0L
+    var wordEnd = 0L
+    var cursorInLine = 0
+    var lastMatchedEnd = -1
+    val rawHasSpaces = pieces.any { p -> p.raw.any(Char::isWhitespace) }
+
+    fun attachTrailingInlinePunctuation() {
+        if (current.isEmpty() || lastMatchedEnd < 0 || lastMatchedEnd >= text.length) return
+        var p = lastMatchedEnd
+        while (p < text.length && !text[p].isWhitespace() && !text[p].isLetterOrDigit() && !text[p].isUnspacedScript()) {
+            p++
+        }
+        if (p > lastMatchedEnd) {
+            // Only attach if no upcoming piece starts inside [lastMatchedEnd, p)
+            current.append(text, lastMatchedEnd, p)
+            lastMatchedEnd = p
+            cursorInLine = p
+        }
+    }
+
+    fun flush() {
+        if (current.isNotEmpty()) {
+            val built = current.toString()
+            swept += SweptWord(
+                startMs = wordStart,
+                endMs = maxOf(wordStart, wordEnd),
+                text = built,
+                syllables = SweptSyllable.normalized(parts, built.length),
+            )
+        }
+        current.setLength(0)
+        parts.clear()
+        lastMatchedEnd = -1
+    }
+
+    for (i in pieces.indices) {
+        val piece = pieces[i]
+        val foundAt = text.indexOf(piece.trimmed, cursorInLine)
+        val betweenInLine = if (foundAt >= 0 && lastMatchedEnd in 0..foundAt) {
+            text.substring(lastMatchedEnd, foundAt)
+        } else {
+            null
+        }
+        val separatedByRawSpace = rawHasSpaces && (
+            piece.raw.first().isWhitespace() ||
+                (i > 0 && pieces[i - 1].raw.last().isWhitespace())
+            )
+        val canJoinScript = current.isNotEmpty() &&
+            !current.last().isUnspacedScript() &&
+            !piece.trimmed.first().isUnspacedScript()
+        val joinsInLine = when {
+            betweenInLine != null -> betweenInLine.none(Char::isWhitespace) && betweenInLine.length <= 2
+            else -> rawHasSpaces && !separatedByRawSpace
+        }
+        val joins = canJoinScript && !separatedByRawSpace && joinsInLine
+
+        if (!joins) {
+            if (current.isNotEmpty() && (foundAt < 0 || foundAt > lastMatchedEnd)) {
+                val limit = if (foundAt >= 0) foundAt else text.length
+                var p = lastMatchedEnd
+                while (p in 0 until limit && !text[p].isWhitespace() && !text[p].isLetterOrDigit() && !text[p].isUnspacedScript()) {
+                    p++
+                }
+                if (p > lastMatchedEnd && lastMatchedEnd >= 0) {
+                    current.append(text, lastMatchedEnd, p)
+                    lastMatchedEnd = p
+                    cursorInLine = p
+                }
+            }
+            flush()
+        } else if (!betweenInLine.isNullOrEmpty()) {
+            current.append(betweenInLine)
+        }
+
+        if (current.isEmpty()) {
+            wordStart = piece.startMs
+            wordEnd = piece.startMs
+        }
+        val from = current.length
+        current.append(piece.trimmed)
+        parts += SweptSyllable(piece.startMs, piece.endMs, from, current.length)
+        wordEnd = maxOf(wordEnd, piece.endMs)
+        if (foundAt >= 0) {
+            lastMatchedEnd = foundAt + piece.trimmed.length
+            cursorInLine = lastMatchedEnd
+        }
+    }
+    attachTrailingInlinePunctuation()
+    flush()
+
+    val effectiveStart = minOf(timeMs, swept.first().startMs)
+    return SweptLine(effectiveStart, text, swept, sungUntilMs = sungUntilMs)
 }
 
 /**

@@ -389,12 +389,26 @@ class Media3DrmPlayer(
     override fun pause() = onPlayer {
         wantsPlay = false
         // Already paused (by itself, or before the engine's command came back): confirm it.
-        if (!exo.playWhenReady) { status = Status.PAUSED; emit(PlayerEvent.Paused(position())) } else exo.pause()
+        if (!exo.playWhenReady) {
+            status = Status.PAUSED
+            val pos = position()
+            publishLiveSnapshot(posMs = pos, overridePlaying = false, overrideBuffering = false)
+            emit(PlayerEvent.Paused(pos))
+        } else {
+            exo.pause()
+        }
     }
 
     override fun resume() = onPlayer {
         wantsPlay = true
-        if (exo.isPlaying) { status = Status.PLAYING; emit(PlayerEvent.Playing(position())) } else exo.play()
+        if (exo.isPlaying) {
+            status = Status.PLAYING
+            val pos = position()
+            publishLiveSnapshot(posMs = pos, overridePlaying = true, overrideBuffering = false)
+            emit(PlayerEvent.Playing(pos))
+        } else {
+            exo.play()
+        }
     }
 
     override fun seekTo(positionMs: Long) = onPlayer {
@@ -425,6 +439,7 @@ class Media3DrmPlayer(
     override fun setSpeed(speed: Double) = onPlayer {
         this.playbackSpeed = speed.toFloat().coerceIn(0.5f, 3.5f)
         exo.setPlaybackSpeed(this.playbackSpeed)
+        if (current != null) publishLiveSnapshot(posMs = position())
     }
 
     /**
@@ -586,6 +601,12 @@ class Media3DrmPlayer(
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (current != null) {
+                publishLiveSnapshot(
+                    posMs = newPosition.positionMs.coerceAtLeast(0L),
+                    bumpDiscontinuity = reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+                )
+            }
             // A seek inside buffered data may not leave READY: report it once the position moved.
             if (reason == Player.DISCONTINUITY_REASON_SEEK && exo.playbackState == Player.STATE_READY) handler.post {
                 if (exo.playbackState == Player.STATE_READY) seeked()

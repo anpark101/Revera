@@ -41,9 +41,13 @@ abstract class FullscreenLyricsTest(private val size: String) : AdaptiveScreensh
         @Suppress("UNCHECKED_CAST")
         val state = vm.javaClass.getDeclaredField("_state").apply { isAccessible = true }.get(vm)
             as MutableStateFlow<LyricsViewModel.State>
-        state.value = LyricsViewModel.State.Loaded(Lyrics(
-            List(30) { LyricLine(0L, "A lyric line number $it") }, synced = false,
-        ))
+        state.value = LyricsViewModel.State.Loaded(
+            lyrics = Lyrics(
+                List(30) { LyricLine(0L, "A lyric line number $it with natural multi-word wrapping across the panel") },
+                synced = false,
+            ),
+            sourceLanguage = "es",
+        )
         rule.mainClock.autoAdvance = false
         rule.setContent {
             SpotuiTheme {
@@ -79,7 +83,12 @@ abstract class FullscreenLyricsTest(private val size: String) : AdaptiveScreensh
             assertTrue("Width should animate through an intermediate value in $size", during.width > before.width + 1 && during.width < expanded.width - 1)
         }
         rule.onNodeWithContentDescription("Play").assertDoesNotExist()
-        rule.onNodeWithText("A lyric line number 8").assertIsDisplayed()
+        // Both Translate and Karaoke buttons must be absent in full-view lyrics.
+        rule.onNodeWithContentDescription("Translate").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Hide translation").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Sing along: lower vocals").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Stop karaoke").assertDoesNotExist()
+        rule.onNodeWithText("A lyric line number 8 with natural multi-word wrapping across the panel").assertIsDisplayed()
         rule.onNodeWithText("About You").assertIsDisplayed()
         // LazyColumn fills the newly exposed viewport after the resize's final measure.
         rule.mainClock.advanceTimeByFrame()
