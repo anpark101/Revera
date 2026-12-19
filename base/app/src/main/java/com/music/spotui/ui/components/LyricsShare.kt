@@ -96,7 +96,7 @@ private fun loadQuoteCover(context: Context, uri: String): Bitmap? {
 private fun resolveShareTypeface(fontRes: Int, fallbackFamily: String, fallbackStyle: Int): Typeface =
     runCatching {
         if (com.music.spotui.data.preferences.AppFontPref.system) null
-        else androidx.core.content.res.ResourcesCompat.getFont(Graph.context, fontRes)
+        else androidx.core.content.res.ResourcesCompat.getFont(Graph.app, fontRes)
     }.getOrNull() ?: Typeface.create(fallbackFamily, fallbackStyle)
 
 internal fun renderLyricQuoteCard(

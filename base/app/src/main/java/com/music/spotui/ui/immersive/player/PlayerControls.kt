@@ -493,8 +493,7 @@ internal fun CurrentLyricLine(
             ),
         )
         val glowing = !reduceMotion &&
-            com.music.spotui.data.preferences.BitChordPlayerPrefs.lyricsBlur &&
-            !com.music.spotui.data.preferences.BitChordPlayerPrefs.reduceDynamicBlur &&
+            com.music.spotui.data.preferences.LyricsBlurPref.on &&
             android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
         val stripGlow by androidx.compose.animation.core.animateFloatAsState(
             targetValue = if (glowing) com.music.spotui.ui.look.GLOW_ALPHA else 0f,

@@ -101,7 +101,7 @@ object ShareCard {
         val arabicArtist = com.music.spotui.ui.theme.usesArabicScript(artist)
         fun cardTypeface(fontRes: Int, fallbackStyle: Int): Typeface = runCatching {
             if (com.music.spotui.data.preferences.AppFontPref.system) null
-            else androidx.core.content.res.ResourcesCompat.getFont(com.music.spotui.di.Graph.context, fontRes)
+            else androidx.core.content.res.ResourcesCompat.getFont(com.music.spotui.di.Graph.app, fontRes)
         }.getOrNull() ?: Typeface.create(Typeface.DEFAULT, fallbackStyle)
 
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
