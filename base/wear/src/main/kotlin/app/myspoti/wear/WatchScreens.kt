@@ -72,12 +72,33 @@ internal class WatchPlaying(
     val positionMs: Long = 0L, val durationMs: Long = 0L, val atElapsedMs: Long = 0L, val buffering: Boolean = false,
 )
 
-/** The watch's Material 3 theme: the system's dynamic colours where the watch has them. */
+private val WatchSFProDisplay = androidx.compose.ui.text.font.FontFamily(
+    androidx.compose.ui.text.font.Font(R.font.sf_pro_display_regular, androidx.compose.ui.text.font.FontWeight.W400),
+    androidx.compose.ui.text.font.Font(R.font.sf_pro_display_regular, androidx.compose.ui.text.font.FontWeight.W500),
+    androidx.compose.ui.text.font.Font(R.font.sf_pro_display_medium, androidx.compose.ui.text.font.FontWeight.W600),
+    androidx.compose.ui.text.font.Font(R.font.sf_pro_display_semibold, androidx.compose.ui.text.font.FontWeight.W700),
+    androidx.compose.ui.text.font.Font(R.font.sf_pro_display_bold, androidx.compose.ui.text.font.FontWeight.W800),
+)
+
+private val WatchVazirmatn = androidx.compose.ui.text.font.FontFamily(
+    androidx.compose.ui.text.font.Font(R.font.vazirmatn_regular, androidx.compose.ui.text.font.FontWeight.W400),
+    androidx.compose.ui.text.font.Font(R.font.vazirmatn_medium, androidx.compose.ui.text.font.FontWeight.W500),
+    androidx.compose.ui.text.font.Font(R.font.vazirmatn_semibold, androidx.compose.ui.text.font.FontWeight.W600),
+    androidx.compose.ui.text.font.Font(R.font.vazirmatn_bold, androidx.compose.ui.text.font.FontWeight.W700),
+    androidx.compose.ui.text.font.Font(R.font.vazirmatn_extrabold, androidx.compose.ui.text.font.FontWeight.W800),
+)
+
+private val WatchArabicLocales = setOf("fa", "ar", "ur", "ps", "ckb")
+
+/** The watch's Material 3 theme: dynamic colours + BitChord's SF Pro Display (Vazirmatn for Persian/Arabic). */
 @Composable
 internal fun WatchTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val colors = remember(context) { runCatching { dynamicColorScheme(context) }.getOrNull() ?: ColorScheme() }
-    MaterialTheme(colorScheme = colors, content = content)
+    val lang = java.util.Locale.getDefault().language.lowercase(java.util.Locale.ROOT)
+    val family = if (lang in WatchArabicLocales) WatchVazirmatn else WatchSFProDisplay
+    val typography = remember(family) { androidx.wear.compose.material3.Typography(defaultFontFamily = family) }
+    MaterialTheme(colorScheme = colors, typography = typography, content = content)
 }
 
 /** The volume as the player shows it: its level, the moments the level indicator shows, and its changes. */

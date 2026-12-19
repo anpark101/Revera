@@ -1073,6 +1073,7 @@ fun ExplicitBadge(modifier: Modifier = Modifier) {
             color = Color.Black,
             fontWeight = FontWeight.Bold,
             style = androidx.compose.ui.text.TextStyle(
+                fontFamily = com.music.spotui.ui.theme.AppSans,
                 fontSize = 10.sp,
                 lineHeight = 10.sp,
                 platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),

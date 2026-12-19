@@ -114,7 +114,7 @@ private fun ActionsList(asks: List<Ask>) {
 private fun Detail(label: Int, value: String, mono: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
         Text(stringResource(label), color = AppMuted, fontSize = 12.sp, modifier = Modifier.width(110.dp))
-        Text(value, color = AppText, fontSize = 12.sp, fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default)
+        Text(value, color = AppText, fontSize = 12.sp, fontFamily = if (mono) FontFamily.Monospace else com.music.spotui.ui.theme.AppSans)
     }
 }
 

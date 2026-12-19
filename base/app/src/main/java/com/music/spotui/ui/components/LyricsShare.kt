@@ -93,6 +93,12 @@ private fun loadQuoteCover(context: Context, uri: String): Bitmap? {
     return if (bmp.config == Bitmap.Config.HARDWARE) bmp.copy(Bitmap.Config.ARGB_8888, false) else bmp
 }
 
+private fun resolveShareTypeface(fontRes: Int, fallbackFamily: String, fallbackStyle: Int): Typeface =
+    runCatching {
+        if (com.music.spotui.data.preferences.AppFontPref.system) null
+        else androidx.core.content.res.ResourcesCompat.getFont(Graph.context, fontRes)
+    }.getOrNull() ?: Typeface.create(fallbackFamily, fallbackStyle)
+
 internal fun renderLyricQuoteCard(
     title: String,
     artist: String,
@@ -102,13 +108,20 @@ internal fun renderLyricQuoteCard(
     val w = 1080
     val pad = 84f
     val innerW = (w - pad * 2).toInt()
+    val joinedLyrics = lines.joinToString("\n\n")
+    val arabicLyrics = com.music.spotui.ui.theme.usesArabicScript(joinedLyrics)
+    val arabicHeader = com.music.spotui.ui.theme.usesArabicScript(title) || com.music.spotui.ui.theme.usesArabicScript(artist)
 
     val lyricPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = if (lines.sumOf { it.length } > 140) 52f else 62f
-        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        letterSpacing = if (arabicLyrics) 0f else -0.012f
+        typeface = resolveShareTypeface(
+            if (arabicLyrics) R.font.vazirmatn_extrabold else R.font.sf_pro_display_bold,
+            "sans-serif",
+            Typeface.BOLD,
+        )
     }
-    val joinedLyrics = lines.joinToString("\n\n")
     val lyricLayout = StaticLayout.Builder
         .obtain(joinedLyrics, 0, joinedLyrics.length, lyricPaint, innerW)
         .setAlignment(Layout.Alignment.ALIGN_NORMAL)
@@ -161,12 +174,21 @@ internal fun renderLyricQuoteCard(
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 40f
-        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        letterSpacing = if (arabicHeader) 0f else -0.01f
+        typeface = resolveShareTypeface(
+            if (arabicHeader) R.font.vazirmatn_bold else R.font.sf_pro_display_semibold,
+            "sans-serif",
+            Typeface.BOLD,
+        )
     }
     val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(196, 255, 255, 255)
         textSize = 32f
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = resolveShareTypeface(
+            if (arabicHeader) R.font.vazirmatn_medium else R.font.sf_pro_display_regular,
+            "sans-serif-medium",
+            Typeface.NORMAL,
+        )
     }
     val clippedTitle = TextUtils.ellipsize(title, titlePaint, maxTitleW, TextUtils.TruncateAt.END).toString()
     val clippedArtist = TextUtils.ellipsize(artist, subPaint, maxTitleW, TextUtils.TruncateAt.END).toString()
@@ -183,8 +205,8 @@ internal fun renderLyricQuoteCard(
     val brandPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(180, 255, 255, 255)
         textSize = 30f
-        letterSpacing = 0.06f
-        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        letterSpacing = 0.04f
+        typeface = resolveShareTypeface(R.font.sf_pro_display_semibold, "sans-serif", Typeface.BOLD)
     }
     c.drawText("Revera", pad, h - pad, brandPaint)
     return out

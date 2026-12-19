@@ -262,7 +262,7 @@ fun LibraryScreen(navController: NavController) {
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = AppText, fontSize = 15.sp),
+                    textStyle = TextStyle(fontFamily = com.music.spotui.ui.theme.AppSans, color = AppText, fontSize = 15.sp),
                     modifier = Modifier
                         .weight(1f)
                         .padding(8.dp, 10.dp)

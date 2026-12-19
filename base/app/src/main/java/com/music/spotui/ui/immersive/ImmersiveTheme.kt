@@ -21,8 +21,8 @@ import com.music.spotui.ui.look.ImmersiveSans
 
 /*
  * The Immersive look's tokens, shared by every Immersive screen so they read as one app:
- * a black page, Inter, large bold titles, rounded covers, translucent "glass" bars and an
- * accent taken from the playing cover where there is one.
+ * a black page, BitChord's SF Pro Display (Vazirmatn for Persian/Arabic), large bold titles,
+ * rounded covers, translucent "glass" bars and an accent taken from the playing cover.
  */
 object Immersive {
     // Colours.
@@ -62,17 +62,18 @@ object Immersive {
     val Card: Shape = RoundedCornerShape(14.dp)
     val Button: Shape = RoundedCornerShape(14.dp)
 
-    // Type (BitChord's SF Pro Display, or the phone's system font when chosen in the settings: AppFontPref).
+    // Type (BitChord's SF Pro Display / Vazirmatn, or the phone's system font when chosen in Settings: AppFontPref).
     private class Type(val sans: androidx.compose.ui.text.font.FontFamily) {
+        private val zeroTrack = sans === com.music.spotui.ui.theme.Vazirmatn
         private val base = TextStyle(fontFamily = sans, color = Text)
-        val largeTitle = base.copy(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.5).sp)
-        val title = base.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.25).sp)
-        val headline = base.copy(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.2).sp)
-        val body = base.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.W400, letterSpacing = 0.2.sp)
-        val bodyStrong = base.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.W600, letterSpacing = 0.05.sp)
-        val subhead = base.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.W400, letterSpacing = 0.25.sp, color = TextSecondary)
-        val caption = base.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.W600, letterSpacing = 0.25.sp, color = TextSecondary)
-        val lyric = base.copy(fontSize = 34.sp, lineHeight = 41.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.4).sp)
+        val largeTitle = base.copy(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.W800, letterSpacing = if (zeroTrack) 0.sp else (-0.5).sp)
+        val title = base.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.W700, letterSpacing = if (zeroTrack) 0.sp else (-0.25).sp)
+        val headline = base.copy(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.W700, letterSpacing = if (zeroTrack) 0.sp else (-0.2).sp)
+        val body = base.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.W400, letterSpacing = if (zeroTrack) 0.sp else 0.2.sp)
+        val bodyStrong = base.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.W600, letterSpacing = if (zeroTrack) 0.sp else 0.05.sp)
+        val subhead = base.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.W400, letterSpacing = if (zeroTrack) 0.sp else 0.3.sp, color = TextSecondary)
+        val caption = base.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.W600, letterSpacing = if (zeroTrack) 0.sp else 0.25.sp, color = TextSecondary)
+        val lyric = base.copy(fontSize = 34.sp, lineHeight = 41.sp, fontWeight = FontWeight.W800, letterSpacing = if (zeroTrack) 0.sp else (-0.4).sp)
     }
     // The styles of the font in use, made again only when the font changes. Reading the font reads
     // its setting: a screen drawn with these styles redraws when it changes.

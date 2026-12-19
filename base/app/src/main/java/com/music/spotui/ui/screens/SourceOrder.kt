@@ -51,8 +51,14 @@ internal class SourceLook(
     val name: TextStyle, val line: TextStyle,
 ) {
     companion object {
-        val Classic = SourceLook(AppText, AppMuted, AppAccent,
-            TextStyle(color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold), TextStyle(color = AppMuted, fontSize = 12.sp))
+        val Classic: SourceLook
+            get() = SourceLook(
+                AppText,
+                AppMuted,
+                AppAccent,
+                TextStyle(fontFamily = com.music.spotui.ui.theme.AppSans, color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                TextStyle(fontFamily = com.music.spotui.ui.theme.AppSans, color = AppMuted, fontSize = 12.sp),
+            )
     }
 }
 

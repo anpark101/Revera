@@ -202,3 +202,11 @@ cards, focus look (border, scale, glow), focus restoring rows, the seek bar, the
 the tab bar's sliding indicator and gradient placeholders. Modified for Myspoti, 2026-11. Files
 holding adapted code say so at their top. Licensed under the Apache License, Version 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). Neither sample ships a NOTICE file.
+
+## Vazirmatn — SIL Open Font License 1.1
+https://github.com/rastikerdar/vazirmatn
+
+Copyright 2015 The Vazirmatn Project Authors (Saber Rastikerdar). Bundled in
+`base/app/src/main/res/font/vazirmatn_*.ttf` (matching BitChord's Persian/Arabic UI and lyric
+typeface) under the SIL Open Font License, Version 1.1 (`licenses/Vazirmatn-OFL.txt`).
+

@@ -107,13 +107,15 @@ fun WelcomeScreen(onLogin: () -> Unit) {
                         .background(tone(0xFF181818)),
                 )
                 Spacer(Modifier.height(28.dp))
-                val welcomeFont = if (com.music.spotui.data.preferences.LookPref.look == com.music.spotui.data.preferences.Look.IMMERSIVE) {
-                    com.music.spotui.ui.theme.BitChordDisplayFont
+                val ctxTop = androidx.compose.ui.platform.LocalContext.current
+                val tvTop = remember { com.music.spotui.ui.tv.Tv.isTv(ctxTop) }
+                val welcomeFont = if (tvTop && !com.music.spotui.data.preferences.AppFontPref.system && !com.music.spotui.ui.theme.isArabicScriptLocale()) {
+                    com.music.spotui.ui.theme.TvSFProDisplay
                 } else {
                     AppSans
                 }
                 Text(stringResource(R.string.brand_name), color = AppText, fontFamily = welcomeFont, fontWeight = FontWeight.ExtraBold, fontSize = 40.sp,
-                    letterSpacing = (-0.8).sp, modifier = Modifier.rise(1))
+                    letterSpacing = if (welcomeFont === com.music.spotui.ui.theme.Vazirmatn) 0.sp else (-0.8).sp, modifier = Modifier.rise(1))
                 Spacer(Modifier.height(12.dp))
                 Box(Modifier.rise(2)) { Features() }
             }
@@ -126,7 +128,11 @@ fun WelcomeScreen(onLogin: () -> Unit) {
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 val tv = remember { com.music.spotui.ui.tv.Tv.isTv(ctx) }
                 val immersiveWelcome = tv || com.music.spotui.data.preferences.LookPref.look == com.music.spotui.data.preferences.Look.IMMERSIVE
-                val welcomeFont = if (immersiveWelcome) com.music.spotui.ui.theme.BitChordDisplayFont else AppSans
+                val welcomeFont = if (tv && !com.music.spotui.data.preferences.AppFontPref.system && !com.music.spotui.ui.theme.isArabicScriptLocale()) {
+                    com.music.spotui.ui.theme.TvSFProDisplay
+                } else {
+                    AppSans
+                }
                 // The account is chosen before any sign-in: Spotify's is no longer the first thing asked.
                 val choosesAccount = Onboarding.welcomeChoosesAccount(tv)
                 val focus = remember { androidx.compose.ui.focus.FocusRequester() }

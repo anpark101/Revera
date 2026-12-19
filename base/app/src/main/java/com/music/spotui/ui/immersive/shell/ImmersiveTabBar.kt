@@ -68,12 +68,17 @@ private val TAB_ICON_LABEL_GAP = 2.dp
 /** How wide the floating bars are ever allowed to get: on a tablet they stop growing and centre. */
 val ImmersiveBarMaxWidth = 440.dp
 
-private val TabLabel = TextStyle(
-    fontFamily = ImmersiveSans,
-    fontSize = 10.sp,
-    lineHeight = 12.sp,
-    fontWeight = FontWeight.Medium,
-)
+private val TabLabel: TextStyle
+    get() {
+        val sans = ImmersiveSans
+        return TextStyle(
+            fontFamily = sans,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.W600,
+            letterSpacing = if (sans === com.music.spotui.ui.theme.Vazirmatn) 0.sp else 0.15.sp,
+        )
+    }
 
 /** The tab the user is in, how to switch tabs, and whether the bar hides (player, queue). */
 internal class TabNavigation(

@@ -79,6 +79,35 @@ android {
     }
 }
 
+abstract class SyncBitChordFontsTask : org.gradle.api.DefaultTask() {
+    @get:org.gradle.api.tasks.InputDirectory
+    abstract val fontDir: org.gradle.api.file.DirectoryProperty
+
+    @get:org.gradle.api.tasks.OutputDirectory
+    abstract val outResDir: org.gradle.api.file.DirectoryProperty
+
+    @org.gradle.api.tasks.TaskAction
+    fun copyFonts() {
+        val target = outResDir.get().asFile.resolve("font")
+        target.deleteRecursively()
+        target.mkdirs()
+        fontDir.get().asFile.listFiles()?.forEach { file ->
+            if (file.isFile) file.copyTo(target.resolve(file.name), overwrite = true)
+        }
+    }
+}
+
+val syncBitChordFonts = tasks.register<SyncBitChordFontsTask>("syncBitChordFonts") {
+    fontDir.set(rootProject.layout.projectDirectory.dir("app/src/main/res/font"))
+    outResDir.set(layout.buildDirectory.dir("generated/res/bitchordFonts"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(syncBitChordFonts, SyncBitChordFontsTask::outResDir)
+    }
+}
+
 dependencies {
     implementation(project(":engine-android"))
     // The listen mirror on the watch: the sync's rules on the native engine (EngineSyncPage).

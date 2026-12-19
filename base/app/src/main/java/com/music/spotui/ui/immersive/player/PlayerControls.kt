@@ -78,6 +78,7 @@ import com.music.spotui.ui.immersive.lyrics.rememberLyricsPlayhead
 import com.music.spotui.ui.look.GLOW_ROOM
 import com.music.spotui.ui.look.SweptLine
 import com.music.spotui.ui.look.SweptLyricLine
+import com.music.spotui.ui.look.alphaLayerWithOutset
 import com.music.spotui.ui.look.toSwept
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -482,16 +483,31 @@ internal fun CurrentLyricLine(
         contentAlignment = Alignment.CenterStart,
     ) {
         val previewMaxLines = com.music.spotui.data.preferences.PlayerLyricsPreviewLinesPref.lines
-        val lyricStyle = TextStyle(fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
+        // Match BitChord PlayerLyrics.kt CurrentLyricLine: titleMedium (16sp W600 SF Pro Display)
+        // with fixed 20sp lineHeight so script changes never shift artwork/scrubber height.
+        val lyricStyle = Immersive.BodyStrong.copy(
+            lineHeight = 20.sp,
+            lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.None,
+            ),
+        )
+        val glowing = !reduceMotion &&
+            com.music.spotui.data.preferences.BitChordPlayerPrefs.lyricsBlur &&
+            !com.music.spotui.data.preferences.BitChordPlayerPrefs.reduceDynamicBlur &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+        val stripGlow by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (glowing) com.music.spotui.ui.look.GLOW_ALPHA else 0f,
+            animationSpec = tween(durationMillis = 420),
+            label = "stripLyricGlow",
+        )
         AnimatedContent(
-            modifier = Modifier.clipToBounds(),
+            modifier = if (stripGlow > 0.01f && previewMaxLines == 1) Modifier else Modifier.clipToBounds(),
             targetState = activeLine,
             contentKey = { it?.index },
             transitionSpec = {
                 val from = initialState
                 val to = targetState
-                // Match BitChord PlayerLyrics.kt CurrentLyricLine: adaptive fade (28% of line
-                // duration, clamped 160..700 ms) + 340 ms vertical slide-in.
                 val lineDur = ((to?.endMs ?: 0L) - (to?.startMs ?: 0L)).coerceAtLeast(0L)
                 val fadeMs = if (lineDur > 0L) (lineDur * 0.28f).toInt().coerceIn(160, 700) else 280
                 if (reduceMotion) {
@@ -503,11 +519,13 @@ internal fun CurrentLyricLine(
                             .togetherWith(fadeOut(tween(fadeMs, easing = FastOutSlowInEasing)) + slideOutVertically(tween(340, easing = FastOutSlowInEasing)) { -direction * it / previewMaxLines })
                     } else fadeIn(tween(180)).togetherWith(fadeOut(tween(180)))
                 } else {
-                    (fadeIn(tween(fadeMs, easing = FastOutSlowInEasing)) +
-                        slideInVertically(tween(340, easing = FastOutSlowInEasing)) { (it * 0.42f).toInt() })
+                    // Exact BitChord PlayerLyrics.kt CurrentLyricLine transition: the arriving line
+                    // slides straight up at full strength (no fadeIn lag over the first syllable!),
+                    // while each line's own dynamic end-fade takes the departing line out smoothly.
+                    slideInVertically(tween(340, easing = FastOutSlowInEasing)) { (it * 0.35f).toInt() }
                         .togetherWith(
-                            fadeOut(tween(fadeMs, easing = FastOutSlowInEasing)) +
-                                slideOutVertically(tween(340, easing = FastOutSlowInEasing)) { -(it * 0.42f).toInt() },
+                            fadeOut(tween(340, easing = FastOutSlowInEasing)) +
+                                slideOutVertically(tween(340, easing = FastOutSlowInEasing)) { -(it * 0.35f).toInt() },
                         )
                         .using(SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> tween(340, easing = FastOutSlowInEasing) }))
                 }
@@ -524,12 +542,28 @@ internal fun CurrentLyricLine(
                     val multiLineWindow = previewMaxLines >= 3
                     val showNext = (previewMaxLines == 2 && item.nextText != null) || multiLineWindow
                     val singleLineStrip = previewMaxLines == 1
+                    val lineAlpha: () -> Float = {
+                        if (!singleLineStrip) 1f
+                        else {
+                            val fade = ((item.endMs - item.startMs) * 0.28f).coerceIn(160f, 700f)
+                            val remaining = (item.endMs - clock.longValue).toFloat()
+                            0.78f * (remaining / fade).coerceIn(0f, 1f)
+                        }
+                    }
+                    val fading = if (singleLineStrip && item.swept != null && item.index == activeIndex && stripGlow > 0.01f) {
+                        Modifier.alphaLayerWithOutset(alpha = lineAlpha, outset = GLOW_ROOM)
+                    } else if (singleLineStrip) {
+                        Modifier.graphicsLayer { alpha = lineAlpha() }
+                    } else {
+                        Modifier
+                    }
                     Column(Modifier.weight(1f, fill = false)) {
                         if (multiLineWindow) {
+                            val prev = item.prevText.orEmpty()
                             Text(
-                                text = item.prevText.orEmpty(),
+                                text = prev,
                                 color = Color.White.copy(alpha = 0.45f),
-                                style = lyricStyle,
+                                style = com.music.spotui.ui.look.lyricVoiceStyle(lyricStyle, prev),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -538,42 +572,45 @@ internal fun CurrentLyricLine(
                             SweptLyricLine(
                                 line = item.swept,
                                 clock = clock,
-                                style = lyricStyle,
-                                dimAlpha = 0.45f,
+                                style = com.music.spotui.ui.look.lyricVoiceStyle(lyricStyle, item.text),
+                                dimAlpha = com.music.spotui.ui.look.UNSUNG_ALPHA_STRIP,
                                 maxLines = if (showNext || singleLineStrip) 1 else previewMaxLines,
                                 overflow = if (singleLineStrip) TextOverflow.Clip else TextOverflow.Ellipsis,
-                                feather = true,
+                                glowAlpha = if (item.index == activeIndex) stripGlow else 0f,
+                                glowLayerOutset = com.music.spotui.ui.look.GLOW_ROOM,
+                                feather = item.index == activeIndex,
                                 rise = false,
                                 color = Color.White,
                                 modifier = if (singleLineStrip && !reduceMotion) {
-                                    Modifier.lyricStripScroll(
+                                    fading.lyricStripScroll(
                                         rtl = rtl,
                                         rasterizeText = false,
                                         amount = { stripScrollAmount(clock.longValue, item.startMs, item.endMs) },
                                     )
-                                } else Modifier,
+                                } else fading,
                             )
                         } else {
                             Text(
                                 text = item.text,
-                                color = Color.White.copy(alpha = 0.92f),
-                                style = lyricStyle,
+                                color = Color.White.copy(alpha = if (singleLineStrip) 1f else 0.92f),
+                                style = com.music.spotui.ui.look.lyricVoiceStyle(lyricStyle, item.text),
                                 maxLines = if (showNext || singleLineStrip) 1 else previewMaxLines,
                                 overflow = if (singleLineStrip) TextOverflow.Clip else TextOverflow.Ellipsis,
                                 modifier = if (singleLineStrip && !reduceMotion) {
-                                    Modifier.lyricStripScroll(
+                                    fading.lyricStripScroll(
                                         rtl = rtl,
                                         rasterizeText = true,
                                         amount = { stripScrollAmount(clock.longValue, item.startMs, item.endMs) },
                                     )
-                                } else Modifier,
+                                } else fading,
                             )
                         }
                         if (showNext) {
+                            val next = item.nextText.orEmpty()
                             Text(
-                                text = item.nextText.orEmpty(),
+                                text = next,
                                 color = Color.White.copy(alpha = 0.65f),
-                                style = lyricStyle,
+                                style = com.music.spotui.ui.look.lyricVoiceStyle(lyricStyle, next),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

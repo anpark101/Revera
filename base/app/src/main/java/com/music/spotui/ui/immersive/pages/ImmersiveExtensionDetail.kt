@@ -105,7 +105,7 @@ private fun DetailRow(label: Int, value: String, mono: Boolean = false) {
         Text(stringResource(label), style = Immersive.Caption, modifier = Modifier.width(100.dp))
         Text(
             value,
-            style = Immersive.Caption.copy(color = Immersive.Text, fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default),
+            style = Immersive.Caption.copy(color = Immersive.Text, fontFamily = if (mono) FontFamily.Monospace else com.music.spotui.ui.look.ImmersiveSans),
             modifier = Modifier.weight(1f),
         )
     }

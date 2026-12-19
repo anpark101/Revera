@@ -746,7 +746,7 @@ internal fun UrlDialog(title: Int, hint: Int, warning: Int? = null, onDismiss: (
                         value = text,
                         onValueChange = { text = it },
                         singleLine = true,
-                        textStyle = TextStyle(color = AppText, fontSize = 15.sp),
+                        textStyle = TextStyle(fontFamily = com.music.spotui.ui.theme.TvSFProDisplay, color = AppText, fontSize = 15.sp),
                         cursorBrush = SolidColor(AppAccent),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         modifier = Modifier

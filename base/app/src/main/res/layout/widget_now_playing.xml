@@ -29,19 +29,23 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"
+            android:fontFamily="@font/sf_pro_display_semibold"
+            android:includeFontPadding="false"
             android:maxLines="1"
             android:text="@string/app_name"
             android:textColor="#FFFFFF"
-            android:textSize="14sp"
-            android:textStyle="bold" />
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/widget_artist"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
             android:ellipsize="end"
+            android:fontFamily="@font/sf_pro_display_regular"
+            android:includeFontPadding="false"
             android:maxLines="1"
-            android:textColor="#B3B3B3"
+            android:textColor="#B3FFFFFF"
             android:textSize="12sp" />
     </LinearLayout>
 

@@ -121,10 +121,15 @@ fun SpotuiTheme(
                 if (scale == 1f && uiScale == 1f) density
                 else androidx.compose.ui.unit.Density(density.density * uiScale, density.fontScale * scale),
         ) {
+            val activeFont = if (isTv && !com.music.spotui.data.preferences.AppFontPref.system && !isArabicScriptLocale()) {
+                TvSFProDisplay
+            } else {
+                AppSans
+            }
             androidx.compose.material3.ProvideTextStyle(
-                value = androidx.compose.material3.LocalTextStyle.current.copy(
-                    fontFamily = Montserrat,
-                    letterSpacing = 0.sp,
+                value = Typography.bodyLarge.copy(
+                    fontFamily = activeFont,
+                    letterSpacing = if (activeFont === Vazirmatn) 0.sp else Typography.bodyLarge.letterSpacing,
                 ),
                 content = content,
             )

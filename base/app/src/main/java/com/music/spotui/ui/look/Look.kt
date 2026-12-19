@@ -9,8 +9,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import com.music.spotui.data.preferences.Look
 import com.music.spotui.data.preferences.LookPref
-import com.music.spotui.ui.theme.BitChordDisplayFont
-import com.music.spotui.ui.theme.BitChordFont
+import com.music.spotui.ui.theme.AppSans
 
 /** The look the screens below are drawn in; see [Look]. */
 val LocalLook = compositionLocalOf { Look.CLASSIC }
@@ -21,11 +20,11 @@ fun ProvideLook(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalLook provides LookPref.look, content = content)
 }
 
-/** Body text, captions, buttons (BitChord's SF Pro Display, or the system font via AppFontPref). */
-val ImmersiveSans: FontFamily get() = if (com.music.spotui.data.preferences.AppFontPref.system) FontFamily.Default else BitChordFont
+/** Body text, captions, buttons (BitChord's SF Pro Display / Vazirmatn, or the system font via AppFontPref). */
+val ImmersiveSans: FontFamily get() = AppSans
 
-/** Titles, the player's title and the lyrics (20sp and up); BitChord's full-weight SF Pro Display. */
-val ImmersiveDisplay: FontFamily get() = if (com.music.spotui.data.preferences.AppFontPref.system) FontFamily.Default else BitChordDisplayFont
+/** Titles, the player's title and the lyrics (matching BitChord's SF Pro Display / Vazirmatn across Mobile & Tablet). */
+val ImmersiveDisplay: FontFamily get() = AppSans
 
 /**
  * The phone's "Remove animations" setting, read once at the root (see App) for both looks.

@@ -238,16 +238,16 @@ data class SweptLine(
     }
 
     /**
-     * Fills [into] with the current sweep position plus the active word/syllable origin and hard
-     * unsung ceiling at [positionMs], without allocating on the draw path.
+     * Fills [into] with the current sweep position plus the active vocal phrase's origin and
+     * post-pause ceiling at [positionMs], without allocating on the draw path.
      *
-     * Because [SweptLyricLine] renders the whole line in a single `Text` layout (preserving native
-     * kerning, ligatures, and bidi), an unclamped leading wipe feather (`30.dp` vs `~8.5.dp` of
-     * inter-word whitespace) would otherwise cross the space into the first letter (~1/4) of the
-     * next unsung word during slow held notes or pauses and park there until `next.startMs`.
-     * Clamping at [SweepBounds.featherLimitChar] and growing the feather from
-     * [SweepBounds.featherOriginChar] keeps every unsung word completely dark until its own
-     * `startMs` while opening smoothly from 0 px with zero pop when that word begins.
+     * Across connected singing (`gap < WORD_PAUSE_MS`), this produces **100% BitChord's exact
+     * continuous 30 dp wavefront** (`featherOriginChar = phraseStart`, `featherLimitChar = len`
+     * or the next post-pause phrase start) — never clamping or resetting between connected words.
+     * Only when there is a genuine intra-line vocal silence (`>= WORD_PAUSE_MS`, including after
+     * [UNKNOWN_WORD_MAX_MS] on start-only words) does the sweep hold cleanly at the finished
+     * word's end with its soft feather resting in the whitespace before the next unsung word, so
+     * unsung words stay 0% lit across pauses without making connected singing stiff.
      */
     fun sampleSweepInto(positionMs: Long, into: SweepBounds) {
         val len = text.length
@@ -266,34 +266,62 @@ data class SweptLine(
             return
         }
         val spans = wordSpans
+        var phraseOriginChar = 0
+
+        fun nextPhraseBoundaryFromWord(fromWordIndex: Int): Int {
+            for (wIdx in fromWordIndex until words.size) {
+                val w = words[wIdx]
+                val wStart = spans[wIdx].first
+                if (wIdx > fromWordIndex && w.startMs - words[wIdx - 1].endMs >= WORD_PAUSE_MS) {
+                    return wStart
+                }
+                val syls = w.syllables
+                for (sIdx in 1 until syls.size) {
+                    if (syls[sIdx].startMs - syls[sIdx - 1].endMs >= SYLLABLE_PAUSE_MS) {
+                        val boundary = wStart + syls[sIdx].startChar
+                        if (wIdx > fromWordIndex || syls[sIdx].startMs > positionMs) {
+                            return boundary
+                        }
+                    }
+                }
+            }
+            return len
+        }
+
         for (index in words.indices) {
             val word = words[index]
             val span = spans[index]
             val start = span.first
             val end = span.last + 1
+            if (index > 0 && word.startMs - words[index - 1].endMs >= WORD_PAUSE_MS) {
+                phraseOriginChar = start
+            }
             if (positionMs < word.startMs) {
                 val prevEnd = if (index > 0) spans[index - 1].last + 1 else 0
-                into.revealedChars = if (index == 0) 0f else start.toFloat()
-                into.featherOriginChar = start
+                into.revealedChars = if (index == 0) 0f else prevEnd.toFloat()
+                into.featherOriginChar = if (index == 0) 0 else phraseOriginChar
                 into.finishedEndChar = prevEnd
                 into.featherLimitChar = start
                 return
             }
             if (positionMs < word.endMs) {
-                into.revealedChars = start + word.charsSungAt(positionMs)
-                val nextWordStart = spans.getOrNull(index + 1)?.first ?: len
-                var origin = start
-                var finished = if (index + 1 < words.size) end else len
-                var limit = nextWordStart
+                var origin = phraseOriginChar
+                var limit = nextPhraseBoundaryFromWord(index)
+                var finished = if (limit < len) limit else len
+                var revealed = start + word.charsSungAt(positionMs)
                 val syls = word.syllables
                 if (syls.isNotEmpty()) {
                     for (sIdx in syls.indices) {
                         val syl = syls[sIdx]
-                        val pausedBeforeSyl = sIdx > 0 && syl.startMs - syls[sIdx - 1].endMs > SYLLABLE_PAUSE_MS
+                        val pausedBeforeSyl = sIdx > 0 && syl.startMs - syls[sIdx - 1].endMs >= SYLLABLE_PAUSE_MS
                         if (positionMs < syl.startMs) {
                             val boundary = start + syl.startChar
-                            finished = boundary
-                            limit = boundary
+                            val prevSylEnd = if (sIdx > 0) start + syls[sIdx - 1].endChar else start
+                            if (pausedBeforeSyl) {
+                                revealed = prevSylEnd.toFloat()
+                                finished = prevSylEnd
+                                limit = boundary
+                            }
                             break
                         }
                         if (pausedBeforeSyl) {
@@ -302,9 +330,9 @@ data class SweptLine(
                         if (positionMs < syl.endMs) {
                             for (nextIdx in (sIdx + 1) until syls.size) {
                                 val nextSyl = syls[nextIdx]
-                                if (nextSyl.startMs - syls[nextIdx - 1].endMs > SYLLABLE_PAUSE_MS) {
+                                if (nextSyl.startMs - syls[nextIdx - 1].endMs >= SYLLABLE_PAUSE_MS) {
                                     val boundary = start + nextSyl.startChar
-                                    finished = boundary
+                                    finished = start + syls[nextIdx - 1].endChar
                                     limit = boundary
                                     break
                                 }
@@ -313,28 +341,46 @@ data class SweptLine(
                         }
                     }
                 }
+                into.revealedChars = revealed
                 into.featherOriginChar = origin
                 into.finishedEndChar = finished
                 into.featherLimitChar = limit
                 return
             }
+            // Advance phraseOriginChar past any completed intra-word syllable pauses inside `word`.
+            val doneSyls = word.syllables
+            for (sIdx in 1 until doneSyls.size) {
+                if (doneSyls[sIdx].startMs - doneSyls[sIdx - 1].endMs >= SYLLABLE_PAUSE_MS) {
+                    phraseOriginChar = start + doneSyls[sIdx].startChar
+                }
+            }
             val next = words.getOrNull(index + 1)
             if (next != null && positionMs < next.startMs) {
                 val gapStart = spans[index + 1].first
                 val pause = (next.startMs - word.endMs).coerceAtLeast(1L)
-                val through = ((positionMs - word.endMs).toFloat() / pause).coerceIn(0f, 1f)
-                val raw = end + through * (gapStart - end)
-                // Stay strictly below gapStart while waiting so wrapped lines whose next visual row
-                // begins at gapStart never enter that row before next.startMs even on long pauses.
-                into.revealedChars = if (gapStart > end) minOf(raw, gapStart - 0.001f) else raw
-                into.featherOriginChar = start
-                into.finishedEndChar = end
-                into.featherLimitChar = gapStart
+                if (pause >= WORD_PAUSE_MS) {
+                    // Genuine vocal silence: hold revealedChars at `end` so the sung word is 100%
+                    // lit while the soft feather fades across the inter-word space to 0% at
+                    // `gapStart`, leaving `next` completely untouched until `next.startMs`.
+                    into.revealedChars = end.toFloat()
+                    into.featherOriginChar = phraseOriginChar
+                    into.finishedEndChar = end
+                    into.featherLimitChar = gapStart
+                } else {
+                    // Connected singing: glide seamlessly across the space with BitChord's full
+                    // continuous 30 dp wavefront.
+                    val through = ((positionMs - word.endMs).toFloat() / pause).coerceIn(0f, 1f)
+                    into.revealedChars = end + through * (gapStart - end)
+                    into.featherOriginChar = phraseOriginChar
+                    val limit = nextPhraseBoundaryFromWord(index + 1)
+                    into.finishedEndChar = if (limit < len) limit else len
+                    into.featherLimitChar = limit
+                }
                 return
             }
         }
         into.revealedChars = len.toFloat()
-        into.featherOriginChar = 0
+        into.featherOriginChar = phraseOriginChar
         into.finishedEndChar = len
         into.featherLimitChar = len
     }
@@ -404,8 +450,11 @@ class SweepBounds {
     var featherLimitChar: Int = 0
 }
 
+/** Minimum silence between two words on the same line to treat as an audible vocal pause. */
+internal const val WORD_PAUSE_MS = 280L
+
 /** Minimum silence between two syllables of the same word to treat as an audible mid-word pause. */
-private const val SYLLABLE_PAUSE_MS = 60L
+internal const val SYLLABLE_PAUSE_MS = 280L
 
 /**
  * The longest a word whose end is unknown is taken to be sung. Spotify's own word timings (and

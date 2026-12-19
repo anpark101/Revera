@@ -52,12 +52,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.random.Random
 
 /** Returns true if most of the strongly directional characters in [text] are right-to-left. */
-private fun isRtl(text: String): Boolean {
+fun isLyricRtl(text: String): Boolean {
     var rtlCount = 0
     var ltrCount = 0
     for (ch in text) {
@@ -73,12 +74,46 @@ private fun isRtl(text: String): Boolean {
     return rtlCount > ltrCount
 }
 
+private fun isRtl(text: String): Boolean = isLyricRtl(text)
+
 /** Whether this text should align to the right end of its box. */
 private fun alignsRight(text: String, alignEnd: Boolean, laneLocked: Boolean): Boolean =
     if (laneLocked) alignEnd else isRtl(text)
 
+/**
+ * BitChord `PlayerLyrics.kt` per-voice text style: resolves physical alignment + paragraph
+ * direction from [text], and switches to BitChord's bundled [com.music.spotui.ui.theme.Vazirmatn]
+ * with zero tracking when [text] contains Arabic/Persian script so cursive joins never break.
+ */
+fun lyricVoiceStyle(
+    base: TextStyle,
+    text: String,
+    alignEnd: Boolean = false,
+    laneLocked: Boolean = false,
+): TextStyle {
+    val arabic = !com.music.spotui.data.preferences.AppFontPref.system &&
+        com.music.spotui.ui.theme.usesArabicScript(text)
+    return base.copy(
+        fontFamily = if (arabic) com.music.spotui.ui.theme.Vazirmatn else (base.fontFamily ?: com.music.spotui.ui.theme.AppSans),
+        letterSpacing = if (arabic) 0.sp else base.letterSpacing,
+        textAlign = if (alignsRight(text, alignEnd, laneLocked)) {
+            androidx.compose.ui.text.style.TextAlign.Right
+        } else {
+            androidx.compose.ui.text.style.TextAlign.Left
+        },
+        textDirection = if (isRtl(text)) {
+            androidx.compose.ui.text.style.TextDirection.Rtl
+        } else {
+            androidx.compose.ui.text.style.TextDirection.Ltr
+        },
+    )
+}
+
 /** How far back the part of the playing line that hasn't been sung yet is held. */
 const val UNSUNG_ALPHA = 0.45f
+
+/** How far back unsung words on the compact 1-line scrubber strip are held (BitChord PlayerLyrics.kt). */
+const val UNSUNG_ALPHA_STRIP = 0.55f
 
 /**
  * The bloom behind the line being sung, at its very strongest.
@@ -123,9 +158,6 @@ private const val PHASE_AFTER = 2
  * cut back into a wavefront.
  */
 private val WIPE_FEATHER = 30.dp
-
-/** Soft leading edge width relative to glyph em size (`30dp` at the `34sp` panel headline size). */
-private const val WIPE_FEATHER_EM_RATIO = 30f / 34f
 
 /**
  * How far the word being sung lifts off the line. Two pixels, and it has to be
@@ -414,11 +446,14 @@ fun SweptLyricLine(
             position <= line.words.first().startMs -> Unit
             else -> layout?.let {
                 line.sampleSweepInto(position, sweepBounds)
-                sweepTo(it, line.text, sweepBounds, lineSweep, line.sweepSpans, feather)
+                sweepTo(it, sweepBounds, lineSweep, line.sweepSpans, feather)
             }
         }
     }
 
+    val resolvedStyle = remember(style, line.text, alignEnd, laneLocked) {
+        lyricVoiceStyle(style, line.text, alignEnd = alignEnd, laneLocked = laneLocked)
+    }
     val right = alignsRight(line.text, alignEnd, laneLocked)
     Box(
         modifier.lyricParticles(layout, translationProgress, glowRoom),
@@ -426,7 +461,7 @@ fun SweptLyricLine(
     ) {
         Text(
             text = line.text,
-            style = style,
+            style = resolvedStyle,
             color = color.copy(alpha = dimAlpha),
             maxLines = maxLines,
             overflow = overflow,
@@ -441,7 +476,7 @@ fun SweptLyricLine(
             }
             Text(
                 text = line.text,
-                style = style,
+                style = resolvedStyle,
                 color = color,
                 maxLines = maxLines,
                 overflow = overflow,
@@ -472,7 +507,7 @@ fun SweptLyricLine(
         }
         Text(
             text = line.text,
-            style = style,
+            style = resolvedStyle,
             color = color,
             maxLines = maxLines,
             overflow = overflow,
@@ -520,7 +555,8 @@ private fun ContentDrawScope.glowGrown(
     growth: CharGrowth,
 ) {
     if (!line.isGrowing(positionMs)) return
-    val em = layout.layoutInput.style.fontSize.toPx()
+    val fs = layout.layoutInput.style.fontSize
+    val em = if (fs.isSp) fs.toPx() else 34.dp.toPx()
     val length = layout.layoutInput.text.length
     for (word in line.growingWords) {
         if (positionMs < word.startMs || positionMs > word.restsAtMs) continue
@@ -591,7 +627,8 @@ private fun ContentDrawScope.riseWith(
         drawContent()
         return
     }
-    val em = layout.layoutInput.style.fontSize.toPx()
+    val fs = layout.layoutInput.style.fontSize
+    val em = if (fs.isSp) fs.toPx() else 34.dp.toPx()
     for (visualLine in 0 until layout.lineCount) {
         val lineStart = layout.getLineStart(visualLine)
         val lineEnd = layout.getLineEnd(visualLine, visibleEnd = true)
@@ -917,7 +954,6 @@ private fun resolveOriginX(
 
 private fun resolveLimitX(
     layout: TextLayoutResult,
-    text: String,
     visualLine: Int,
     rtl: Boolean,
     lineStart: Int,
@@ -925,23 +961,13 @@ private fun resolveLimitX(
     lineLeft: Float,
     lineRight: Float,
     safeCharPos: Float,
-    finishedEndChar: Int,
     limitChar: Int,
 ): Float = when {
     limitChar <= lineStart -> if (rtl) lineRight else lineLeft
     limitChar >= lineEndVisible -> if (rtl) lineLeft else lineRight
     else -> {
         val rawLimitX = layout.xOn(limitChar, visualLine, 0f).coerceIn(lineLeft, lineRight)
-        val pureSpaceGap = finishedEndChar in lineStart until limitChar &&
-            (finishedEndChar until limitChar).all { idx -> idx < text.length && text[idx].isWhitespace() }
-        if (pureSpaceGap) {
-            val endX = layout.xOn(finishedEndChar, visualLine, 0f).coerceIn(lineLeft, lineRight)
-            if ((!rtl && endX <= rawLimitX) || (rtl && endX >= rawLimitX)) {
-                (endX + rawLimitX) * 0.5f
-            } else {
-                rawLimitX
-            }
-        } else if ((!rtl && rawLimitX < safeCharPos) || (rtl && rawLimitX > safeCharPos)) {
+        if ((!rtl && rawLimitX < safeCharPos) || (rtl && rawLimitX > safeCharPos)) {
             if (rtl) lineLeft else lineRight
         } else {
             rawLimitX
@@ -951,7 +977,6 @@ private fun resolveLimitX(
 
 private fun ContentDrawScope.sweepTo(
     layout: TextLayoutResult,
-    text: String,
     bounds: SweepBounds,
     lineSweep: VisualLineSweep,
     spans: List<IntRange>,
@@ -970,12 +995,7 @@ private fun ContentDrawScope.sweepTo(
     // sits under an English lead and both get different text-analysis results.
     val offset = layout.getLineStart(0).coerceIn(0, (layout.layoutInput.text.length - 1).coerceAtLeast(0))
     val rtl = layout.getParagraphDirection(offset) == androidx.compose.ui.text.style.ResolvedTextDirection.Rtl
-    val fontSize = layout.layoutInput.style.fontSize
-    val maxFeatherPx = if (fontSize.isSp) {
-        minOf(WIPE_FEATHER.toPx(), fontSize.toPx() * WIPE_FEATHER_EM_RATIO)
-    } else {
-        WIPE_FEATHER.toPx()
-    }
+    val maxFeatherPx = WIPE_FEATHER.toPx()
 
     for (visualLine in 0 until layout.lineCount) {
         val lineStart = layout.getLineStart(visualLine)
@@ -1003,9 +1023,11 @@ private fun ContentDrawScope.sweepTo(
         // occupy [x(k), lineRight], with x(k) clamped inside [lineLeft, lineRight].
         val safeCharPos = charPos.coerceIn(lineLeft, lineRight)
 
-        // Grow the feather smoothly from the start of the active word (or post-pause syllable)
-        // and clamp its leading edge strictly before any unsung word (`bounds.featherLimitChar`),
-        // so pauses and slow held notes never bleed ~1/4 into the next word before it starts.
+        // Across connected singing (`featherOriginChar == 0` and `featherLimitChar == textLen`),
+        // `originX` is `lineLeft` (`lineRight` for RTL) and `limitX` is `lineRight` (`lineLeft`
+        // for RTL), executing BitChord's exact continuous 30 dp wavefront with zero per-word clamp.
+        // Only across genuine vocal pauses (`>= WORD_PAUSE_MS`) does `limitX` stop at the leading
+        // edge of the upcoming unsung word so the feather fades cleanly across the space before it.
         val originX = if (cut) {
             resolveOriginX(
                 layout = layout,
@@ -1024,7 +1046,6 @@ private fun ContentDrawScope.sweepTo(
         val limitX = if (cut) {
             resolveLimitX(
                 layout = layout,
-                text = text,
                 visualLine = visualLine,
                 rtl = rtl,
                 lineStart = lineStart,
@@ -1032,7 +1053,6 @@ private fun ContentDrawScope.sweepTo(
                 lineLeft = lineLeft,
                 lineRight = lineRight,
                 safeCharPos = safeCharPos,
-                finishedEndChar = bounds.finishedEndChar,
                 limitChar = bounds.featherLimitChar,
             )
         } else {

@@ -390,32 +390,45 @@ private fun LyricLineText(
                 animationSpec = tween(com.music.spotui.ui.look.LYRIC_SETTLE_MS, easing = com.music.spotui.ui.look.LYRIC_EASING),
                 label = "inlineLyricRowAlpha",
             )
+            val laneLocked = duet && (line.voice == 1 || line.voice == 2)
             Box(Modifier.fillMaxWidth().graphicsLayer { alpha = rowAlpha }.then(underline)) {
                 com.music.spotui.ui.look.SweptLyricLine(
                     line = swept,
                     clock = resolvedClock,
                     style = androidx.compose.ui.text.TextStyle(
+                        fontFamily = com.music.spotui.ui.theme.AppSans,
                         fontSize = fontSize,
                         lineHeight = fontSize * 1.25f,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.W800,
+                        letterSpacing = (-0.3).sp,
                         textAlign = align,
                     ),
                     dimAlpha = tail,
                     feather = state == 0,
                     color = shownPalette.highlight,
                     alignEnd = align == TextAlign.End,
-                    laneLocked = duet && (line.voice == 1 || line.voice == 2),
+                    laneLocked = laneLocked,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         } else {
+            val laneLocked = duet && (line.voice == 1 || line.voice == 2)
+            val mainStyle = com.music.spotui.ui.look.lyricVoiceStyle(
+                androidx.compose.ui.text.TextStyle(
+                    fontFamily = com.music.spotui.ui.theme.AppSans,
+                    fontSize = fontSize,
+                    lineHeight = fontSize * 1.25f,
+                    fontWeight = FontWeight.W800,
+                    letterSpacing = (-0.3).sp,
+                ),
+                line.text,
+                alignEnd = align == TextAlign.End,
+                laneLocked = laneLocked,
+            )
             Text(
                 text = line.text,
                 color = color,
-                fontSize = fontSize,
-                lineHeight = fontSize * 1.25f,
-                fontWeight = FontWeight.Bold,
-                textAlign = align,
+                style = mainStyle,
                 onTextLayout = { layout = it },
                 modifier = Modifier.fillMaxWidth().then(underline),
             )
@@ -429,12 +442,21 @@ private fun LyricLineText(
             enter = expandVertically(tween(260)) + fadeIn(tween(260)),
             exit = shrinkVertically(tween(260)) + fadeOut(tween(260)),
         ) {
+            val bgText = line.background.orEmpty()
             Text(
-                text = line.background.orEmpty(),
-                color = color.copy(alpha = color.alpha * 0.6f),
-                fontSize = (fontSize.value * 0.7f).sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = align,
+                text = bgText,
+                color = color.copy(alpha = color.alpha * 0.72f),
+                style = com.music.spotui.ui.look.lyricVoiceStyle(
+                    androidx.compose.ui.text.TextStyle(
+                        fontFamily = com.music.spotui.ui.theme.AppSans,
+                        fontSize = (fontSize.value * 0.7f).sp,
+                        lineHeight = (fontSize.value * 0.88f).sp,
+                        fontWeight = FontWeight.W700,
+                    ),
+                    bgText,
+                    alignEnd = align == TextAlign.End,
+                    laneLocked = duet && (line.voice == 1 || line.voice == 2),
+                ),
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
         }
@@ -443,13 +465,22 @@ private fun LyricLineText(
             enter = expandVertically(tween(260)) + fadeIn(tween(260)),
             exit = shrinkVertically(tween(260)) + fadeOut(tween(260)),
         ) {
+            val romText = romanization.orEmpty()
             Text(
-                text = romanization.orEmpty(),
-                color = color.copy(alpha = color.alpha * 0.7f),
-                fontSize = 15.sp * appearance.scale,
-                fontWeight = FontWeight.Normal,
-                fontStyle = FontStyle.Italic,
-                textAlign = align,
+                text = romText,
+                color = color.copy(alpha = color.alpha * 0.75f),
+                style = com.music.spotui.ui.look.lyricVoiceStyle(
+                    androidx.compose.ui.text.TextStyle(
+                        fontFamily = com.music.spotui.ui.theme.AppSans,
+                        fontSize = 16.sp * appearance.scale,
+                        lineHeight = 21.sp * appearance.scale,
+                        fontWeight = FontWeight.W600,
+                        fontStyle = FontStyle.Italic,
+                    ),
+                    romText,
+                    alignEnd = align == TextAlign.End,
+                    laneLocked = duet && (line.voice == 1 || line.voice == 2),
+                ),
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
         }
@@ -458,12 +489,21 @@ private fun LyricLineText(
             enter = expandVertically(tween(260)) + fadeIn(tween(260)),
             exit = shrinkVertically(tween(260)) + fadeOut(tween(260)),
         ) {
+            val trText = translation.orEmpty()
             Text(
-                text = translation.orEmpty(),
-                color = color.copy(alpha = color.alpha * 0.7f),
-                fontSize = 15.sp * appearance.scale,
-                fontWeight = FontWeight.Normal,
-                textAlign = align,
+                text = trText,
+                color = color.copy(alpha = color.alpha * 0.75f),
+                style = com.music.spotui.ui.look.lyricVoiceStyle(
+                    androidx.compose.ui.text.TextStyle(
+                        fontFamily = com.music.spotui.ui.theme.AppSans,
+                        fontSize = 16.sp * appearance.scale,
+                        lineHeight = 21.sp * appearance.scale,
+                        fontWeight = FontWeight.W600,
+                    ),
+                    trText,
+                    alignEnd = align == TextAlign.End,
+                    laneLocked = duet && (line.voice == 1 || line.voice == 2),
+                ),
                 modifier = Modifier.fillMaxWidth().padding(top = if (romanization.isNullOrBlank()) 2.dp else 8.dp),
             )
         }

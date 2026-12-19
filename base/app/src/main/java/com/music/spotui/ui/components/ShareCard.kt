@@ -97,13 +97,33 @@ object ShareCard {
 
         // Title (up to two lines) and artist.
         val textW = (W - 160)
+        val arabicTitle = com.music.spotui.ui.theme.usesArabicScript(title)
+        val arabicArtist = com.music.spotui.ui.theme.usesArabicScript(artist)
+        fun cardTypeface(fontRes: Int, fallbackStyle: Int): Typeface = runCatching {
+            if (com.music.spotui.data.preferences.AppFontPref.system) null
+            else androidx.core.content.res.ResourcesCompat.getFont(com.music.spotui.di.Graph.context, fontRes)
+        }.getOrNull() ?: Typeface.create(Typeface.DEFAULT, fallbackStyle)
+
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; textSize = 62f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = Color.WHITE
+            textSize = 62f
+            letterSpacing = if (arabicTitle) 0f else -0.012f
+            typeface = cardTypeface(
+                if (arabicTitle) app.myspoti.engine.R.font.vazirmatn_bold else app.myspoti.engine.R.font.sf_pro_display_bold,
+                Typeface.BOLD,
+            )
         }
         val titleLayout = StaticLayout.Builder.obtain(title, 0, title.length, titlePaint, textW)
             .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).build()
         c.save(); c.translate(80f, top + side + 80f); titleLayout.draw(c); c.restore()
-        val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 255, 255, 255); textSize = 46f }
+        val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 255, 255, 255)
+            textSize = 46f
+            typeface = cardTypeface(
+                if (arabicArtist) app.myspoti.engine.R.font.vazirmatn_medium else app.myspoti.engine.R.font.sf_pro_display_regular,
+                Typeface.NORMAL,
+            )
+        }
         val artistLayout = StaticLayout.Builder.obtain(artist, 0, artist.length, artistPaint, textW)
             .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(1).setEllipsize(TextUtils.TruncateAt.END).build()
         c.save(); c.translate(80f, top + side + 80f + titleLayout.height + 24f); artistLayout.draw(c); c.restore()
@@ -111,7 +131,8 @@ object ShareCard {
         // Wordmark.
         val mark = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(170, 255, 255, 255); textSize = 40f; textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); letterSpacing = 0.12f
+            typeface = cardTypeface(app.myspoti.engine.R.font.sf_pro_display_semibold, Typeface.BOLD)
+            letterSpacing = 0.08f
         }
         c.drawText("Revera", W / 2f, H - 150f, mark)
         return out

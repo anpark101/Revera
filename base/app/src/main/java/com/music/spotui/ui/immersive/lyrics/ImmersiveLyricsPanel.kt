@@ -981,7 +981,7 @@ private fun PanelRow(
         Immersive.Lyric.copy(
             fontSize = 30.sp,
             lineHeight = 38.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.W800,
         )
     }
     val tvActiveShadow = if (tvOptimized && isActive) Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f, 2f), blurRadius = 8f) else null
@@ -1182,7 +1182,11 @@ private fun PanelRow(
                 ) {
                     PanelBackground(
                         row = row, clock = clock,
-                        style = secondaryStyle(BACKGROUND_STYLE.copy(fontSize = BACKGROUND_STYLE.fontSize * appearance.scale, lineHeight = BACKGROUND_STYLE.lineHeight * appearance.scale), lane),
+                        style = secondaryStyle(
+                            BACKGROUND_STYLE.copy(fontSize = BACKGROUND_STYLE.fontSize * appearance.scale, lineHeight = BACKGROUND_STYLE.lineHeight * appearance.scale),
+                            row.background.orEmpty(),
+                            lane,
+                        ),
                         isActive = isActive, sung = sung, synced = synced, lane = lane,
                         modifier = Modifier.fillMaxWidth().padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = if (romanized != null || shownTranslation != null) 4.dp else GLOW_ROOM),
                     )
@@ -1192,12 +1196,16 @@ private fun PanelRow(
                 var romLayout by remember(romanized) { mutableStateOf<TextLayoutResult?>(null) }
                 Text(
                     text = romanized,
-                    style = secondaryStyle(ROMANIZATION_STYLE.copy(fontSize = ROMANIZATION_STYLE.fontSize * appearance.scale, lineHeight = ROMANIZATION_STYLE.lineHeight * appearance.scale), lane),
-                    color = Color.White.copy(alpha = 0.58f),
+                    style = secondaryStyle(
+                        ROMANIZATION_STYLE.copy(fontSize = ROMANIZATION_STYLE.fontSize * appearance.scale, lineHeight = ROMANIZATION_STYLE.lineHeight * appearance.scale),
+                        romanized,
+                        lane,
+                    ),
+                    color = Color.White.copy(alpha = SUB_LYRIC_ALPHA),
                     onTextLayout = { romLayout = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .revealBelow(romanizeReveal, tuckDp = if (row.background == null) 4.dp else 0.dp)
+                        .revealBelow(romanizeReveal, tuckDp = if (row.background == null) SUB_LYRIC_TUCK else 0.dp)
                         .lyricParticles(romLayout, translationProgress, 0.dp)
                         .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = if (shownTranslation != null) 8.dp else GLOW_ROOM),
                 )
@@ -1206,12 +1214,16 @@ private fun PanelRow(
                 var trLayout by remember(shownTranslation) { mutableStateOf<TextLayoutResult?>(null) }
                 Text(
                     text = shownTranslation,
-                    style = secondaryStyle(TRANSLATION_STYLE.copy(fontSize = TRANSLATION_STYLE.fontSize * appearance.scale, lineHeight = TRANSLATION_STYLE.lineHeight * appearance.scale), lane),
-                    color = Color.White.copy(alpha = 0.58f),
+                    style = secondaryStyle(
+                        TRANSLATION_STYLE.copy(fontSize = TRANSLATION_STYLE.fontSize * appearance.scale, lineHeight = TRANSLATION_STYLE.lineHeight * appearance.scale),
+                        shownTranslation,
+                        lane,
+                    ),
+                    color = Color.White.copy(alpha = SUB_LYRIC_ALPHA),
                     onTextLayout = { trLayout = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .revealBelow(translateReveal, tuckDp = if (row.background == null && romanized == null) 4.dp else 0.dp)
+                        .revealBelow(translateReveal, tuckDp = if (row.background == null && romanized == null) SUB_LYRIC_TUCK else 0.dp)
                         .lyricParticles(trLayout, translationProgress, 0.dp)
                         .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = GLOW_ROOM),
                 )
@@ -1240,24 +1252,29 @@ private fun ShareBar(canShare: Boolean, onCancel: () -> Unit, onShare: () -> Uni
     }
 }
 
-/** A translated line: BitChord's 20 sp / 26 sp SemiBold at 0.58 alpha, tucked slightly under the sung line. */
-private val TRANSLATION_STYLE = Immersive.Lyric.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.W700)
+/** A translated line: BitChord's 20 sp / 25 sp Bold at 0.85 alpha under row lineAlpha, tucked 6 dp under the sung line. */
+private val TRANSLATION_STYLE: TextStyle
+    get() = Immersive.Lyric.copy(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.W700)
 
 /** A romanized line: a translation's size, in italics so transliteration and translation never read alike. */
-private val ROMANIZATION_STYLE = Immersive.Lyric.copy(
-    fontSize = 20.sp,
-    lineHeight = 26.sp,
-    fontWeight = androidx.compose.ui.text.font.FontWeight.W600,
-    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-)
+private val ROMANIZATION_STYLE: TextStyle
+    get() = Immersive.Lyric.copy(
+        fontSize = 20.sp,
+        lineHeight = 25.sp,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.W600,
+        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+    )
 
-/** Backing vocals: BitChord's 21 sp / 26 sp SemiBold at 0.52 alpha. */
-private val BACKGROUND_STYLE = Immersive.Lyric.copy(fontSize = 21.sp, lineHeight = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.W700)
-private const val BACKGROUND_ALPHA = 0.52f
+/** Backing vocals: BitChord's 23 sp / 29 sp ExtraBold at 0.72 alpha (`PlayerLyrics.kt`). */
+private val BACKGROUND_STYLE: TextStyle
+    get() = Immersive.Lyric.copy(fontSize = 23.sp, lineHeight = 29.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.W800)
+private const val BACKGROUND_ALPHA = 0.72f
+private const val SUB_LYRIC_ALPHA = 0.85f
+private val SUB_LYRIC_TUCK = 6.dp
 
-/** [base] set at the end of the row for the second singer of a duet, at its start otherwise. */
-private fun secondaryStyle(base: TextStyle, lane: Boolean?): TextStyle =
-    if (lane == true) base.copy(textAlign = TextAlign.Right) else base
+/** [base] resolved with per-script Vazirmatn/RTL handling and duet lane alignment. */
+private fun secondaryStyle(base: TextStyle, text: String, lane: Boolean?): TextStyle =
+    com.music.spotui.ui.look.lyricVoiceStyle(base, text, alignEnd = lane == true, laneLocked = lane != null)
 
 // ─── Genius notes on the lines ───────────────────────────────────────────────────────────
 
@@ -1491,12 +1508,12 @@ private fun PanelBackground(
     }
 }
 
-private const val BACKING_LEAD_MS = 220L
+private const val BACKING_LEAD_MS = 250L
 private const val BACKING_OPEN_MS = 400
 private const val BACKING_CLOSE_MS = 450
 private const val BACKING_REST_SCALE = 0.94f
-private const val BACKING_FADE_LEAD = 1.35f
-private val BACKING_RISE = 5.dp
+private const val BACKING_FADE_LEAD = 1.6f
+private val BACKING_RISE = 6.dp
 private const val SUB_LYRIC_OPEN_MS = 460
 private const val SUB_LYRIC_CLOSE_MS = 260
 

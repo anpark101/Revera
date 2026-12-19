@@ -256,47 +256,63 @@ internal object TvSpace {
     val thumbnail = 232.dp
 }
 
+private val ActiveTvFont: androidx.compose.ui.text.font.FontFamily
+    get() = when {
+        com.music.spotui.data.preferences.AppFontPref.system -> androidx.compose.ui.text.font.FontFamily.Default
+        com.music.spotui.ui.theme.isArabicScriptLocale() -> com.music.spotui.ui.theme.Vazirmatn
+        else -> BitChordDisplayFont
+    }
+
+private val isTvZeroTrack: Boolean
+    get() = ActiveTvFont === com.music.spotui.ui.theme.Vazirmatn
+
 /** BitChord's 10-foot SF Pro Display type ramp (960 × 540 dp 1080p TV canvas). */
 internal object TvType {
-    val LargeTitle = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W700, fontSize = 29.sp, lineHeight = 34.sp, letterSpacing = (-0.3).sp, color = TvGlass.TextPrimary)
-    val Title = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W700, fontSize = 22.sp, lineHeight = 27.sp, letterSpacing = (-0.3).sp, color = TvGlass.TextPrimary)
-    val Headline = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 16.sp, lineHeight = 20.sp, color = TvGlass.TextPrimary)
-    val Body = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W500, fontSize = 14.sp, lineHeight = 18.sp, color = TvGlass.TextPrimary)
-    val Callout = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W400, fontSize = 13.sp, lineHeight = 18.sp, color = TvGlass.TextPrimary)
-    val CardTitle = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W500, fontSize = 12.sp, lineHeight = 15.sp, color = TvGlass.TextPrimary)
-    val Caption = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W400, fontSize = 11.sp, lineHeight = 14.sp, color = TvGlass.TextSecondary)
-    val Tab = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 13.sp, lineHeight = 17.sp, color = TvGlass.TextPrimary)
+    val LargeTitle: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontWeight = FontWeight.W700, fontSize = 29.sp, lineHeight = 34.sp, letterSpacing = if (isTvZeroTrack) 0.sp else (-0.3).sp, color = TvGlass.TextPrimary)
+    val Title: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontWeight = FontWeight.W700, fontSize = 22.sp, lineHeight = 27.sp, letterSpacing = if (isTvZeroTrack) 0.sp else (-0.3).sp, color = TvGlass.TextPrimary)
+    val Headline: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontWeight = FontWeight.W600, fontSize = 16.sp, lineHeight = 20.sp, color = TvGlass.TextPrimary)
+    val Body: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontWeight = FontWeight.W500, fontSize = 14.sp, lineHeight = 18.sp, color = TvGlass.TextPrimary)
+    val Callout: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontWeight = FontWeight.W400, fontSize = 13.sp, lineHeight = 18.sp, color = TvGlass.TextPrimary)
+    val CardTitle: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontWeight = FontWeight.W500, fontSize = 12.sp, lineHeight = 15.sp, color = TvGlass.TextPrimary)
+    val Caption: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontWeight = FontWeight.W400, fontSize = 11.sp, lineHeight = 14.sp, color = TvGlass.TextSecondary)
+    val Tab: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontWeight = FontWeight.W600, fontSize = 13.sp, lineHeight = 17.sp, color = TvGlass.TextPrimary)
 
     // Material/legacy aliases kept for TvNowPlaying & TvShow compatibility
-    val displayMedium = TextStyle(fontFamily = BitChordDisplayFont, fontSize = 37.sp, lineHeight = 44.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.7).sp, color = TvTitle)
-    val headlineLarge = TextStyle(fontFamily = BitChordDisplayFont, fontSize = 31.sp, lineHeight = 37.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.5).sp, color = TvTitle)
-    val headlineSmall = TextStyle(fontFamily = BitChordDisplayFont, fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.W700, letterSpacing = (-0.3).sp, color = TvTitle)
-    val titleLarge = Title
-    val titleMedium = Headline
-    val titleSmall = Body
-    val bodyLarge = Body
-    val bodyMedium = Callout
-    val bodySmall = Caption
+    val displayMedium: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontSize = 37.sp, lineHeight = 44.sp, fontWeight = FontWeight.W800, letterSpacing = if (isTvZeroTrack) 0.sp else (-0.7).sp, color = TvTitle)
+    val headlineLarge: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontSize = 31.sp, lineHeight = 37.sp, fontWeight = FontWeight.W800, letterSpacing = if (isTvZeroTrack) 0.sp else (-0.5).sp, color = TvTitle)
+    val headlineSmall: TextStyle get() = TextStyle(fontFamily = ActiveTvFont, fontSize = 24.sp, lineHeight = 31.sp, fontWeight = FontWeight.W700, letterSpacing = if (isTvZeroTrack) 0.sp else (-0.3).sp, color = TvTitle)
+    val titleLarge: TextStyle get() = Title
+    val titleMedium: TextStyle get() = Headline
+    val titleSmall: TextStyle get() = Body
+    val bodyLarge: TextStyle get() = Body
+    val bodyMedium: TextStyle get() = Callout
+    val bodySmall: TextStyle get() = Caption
     val overImage = Shadow(Color.Black.copy(alpha = 0.5f), Offset(2f, 4f), 2f)
 }
 
-internal fun createTvTypography(palette: TvColorPalette): Typography = Typography(
-    displayLarge = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W800, fontSize = 37.sp, lineHeight = 44.sp, letterSpacing = (-0.7).sp, color = palette.textPrimary),
-    displayMedium = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W800, fontSize = 31.sp, lineHeight = 37.sp, letterSpacing = (-0.5).sp, color = palette.textPrimary),
-    displaySmall = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W700, fontSize = 24.sp, lineHeight = 31.sp, letterSpacing = (-0.3).sp, color = palette.textPrimary),
-    headlineLarge = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W700, fontSize = 20.sp, lineHeight = 27.sp, color = palette.textPrimary),
-    headlineMedium = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W700, fontSize = 17.sp, lineHeight = 24.sp, color = palette.textPrimary),
-    headlineSmall = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 15.sp, lineHeight = 20.sp, color = palette.textPrimary),
-    titleLarge = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 15.sp, lineHeight = 20.sp, color = palette.textPrimary),
-    titleMedium = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 14.sp, lineHeight = 19.sp, color = palette.textPrimary),
-    titleSmall = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W500, fontSize = 12.sp, lineHeight = 17.sp, color = palette.textSecondary),
-    bodyLarge = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W400, fontSize = 14.sp, lineHeight = 20.sp, color = palette.textPrimary),
-    bodyMedium = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W400, fontSize = 12.sp, lineHeight = 17.sp, color = palette.textSecondary),
-    bodySmall = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W400, fontSize = 11.sp, lineHeight = 14.sp, color = palette.textMuted),
-    labelLarge = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 13.sp, lineHeight = 17.sp, color = palette.textPrimary),
-    labelMedium = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 11.sp, lineHeight = 15.sp, color = palette.textSecondary),
-    labelSmall = TextStyle(fontFamily = BitChordDisplayFont, fontWeight = FontWeight.W600, fontSize = 11.sp, lineHeight = 14.sp, color = palette.textMuted),
-)
+internal fun createTvTypography(
+    palette: TvColorPalette,
+    family: androidx.compose.ui.text.font.FontFamily = ActiveTvFont,
+): Typography {
+    val zeroTrack = family === com.music.spotui.ui.theme.Vazirmatn
+    return Typography(
+        displayLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.W800, fontSize = 37.sp, lineHeight = 44.sp, letterSpacing = if (zeroTrack) 0.sp else (-0.7).sp, color = palette.textPrimary),
+        displayMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.W800, fontSize = 31.sp, lineHeight = 37.sp, letterSpacing = if (zeroTrack) 0.sp else (-0.5).sp, color = palette.textPrimary),
+        displaySmall = TextStyle(fontFamily = family, fontWeight = FontWeight.W700, fontSize = 24.sp, lineHeight = 31.sp, letterSpacing = if (zeroTrack) 0.sp else (-0.3).sp, color = palette.textPrimary),
+        headlineLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.W700, fontSize = 20.sp, lineHeight = 27.sp, color = palette.textPrimary),
+        headlineMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.W700, fontSize = 17.sp, lineHeight = 24.sp, color = palette.textPrimary),
+        headlineSmall = TextStyle(fontFamily = family, fontWeight = FontWeight.W600, fontSize = 15.sp, lineHeight = 20.sp, color = palette.textPrimary),
+        titleLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.W600, fontSize = 15.sp, lineHeight = 20.sp, color = palette.textPrimary),
+        titleMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.W600, fontSize = 14.sp, lineHeight = 19.sp, color = palette.textPrimary),
+        titleSmall = TextStyle(fontFamily = family, fontWeight = FontWeight.W500, fontSize = 12.sp, lineHeight = 17.sp, color = palette.textSecondary),
+        bodyLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.W400, fontSize = 14.sp, lineHeight = 20.sp, color = palette.textPrimary),
+        bodyMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.W400, fontSize = 12.sp, lineHeight = 17.sp, color = palette.textSecondary),
+        bodySmall = TextStyle(fontFamily = family, fontWeight = FontWeight.W400, fontSize = 11.sp, lineHeight = 14.sp, color = palette.textMuted),
+        labelLarge = TextStyle(fontFamily = family, fontWeight = FontWeight.W600, fontSize = 13.sp, lineHeight = 17.sp, color = palette.textPrimary),
+        labelMedium = TextStyle(fontFamily = family, fontWeight = FontWeight.W600, fontSize = 11.sp, lineHeight = 15.sp, color = palette.textSecondary),
+        labelSmall = TextStyle(fontFamily = family, fontWeight = FontWeight.W600, fontSize = 11.sp, lineHeight = 14.sp, color = palette.textMuted),
+    )
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TV Display Preferences (BitChord Appearance, Player Style, Interface Zoom, Hz)
@@ -446,7 +462,8 @@ internal fun BitChordTvTheme(content: @Composable () -> Unit) {
             outline = palette.borderSubtle,
         )
     }
-    val typography = remember(palette) { createTvTypography(palette) }
+    val tvFont = ActiveTvFont
+    val typography = remember(palette, tvFont) { createTvTypography(palette, tvFont) }
     val baseDensity = LocalDensity.current
     // Note: sp already multiplies by density * fontScale, so scaling density alone zooms both dp and sp uniformly!
     val scaledDensity = remember(baseDensity, display.uiScale) {
@@ -465,7 +482,7 @@ internal fun BitChordTvTheme(content: @Composable () -> Unit) {
             typography = typography,
         ) {
             androidx.compose.material3.ProvideTextStyle(
-                value = TextStyle(fontFamily = BitChordDisplayFont, color = palette.textPrimary),
+                value = typography.bodyLarge,
                 content = content,
             )
         }

@@ -457,7 +457,7 @@ private fun SetupButton(text: String, onClick: () -> Unit, modifier: Modifier = 
         colors = ButtonDefaults.buttonColors(containerColor = if (immersive) Color.White else AppAccent, contentColor = Color.Black),
         modifier = modifier,
     ) {
-        Text(text, fontFamily = if (immersive) com.music.spotui.ui.look.ImmersiveSans else null, fontSize = 16.sp,
+        Text(text, fontFamily = com.music.spotui.ui.look.ImmersiveSans, fontSize = 16.sp,
             fontWeight = if (immersive) FontWeight.SemiBold else FontWeight.Bold)
     }
 }
@@ -466,7 +466,7 @@ private fun SetupButton(text: String, onClick: () -> Unit, modifier: Modifier = 
 private fun SetupLinkButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     TextButton(onClick = onClick, modifier = modifier) {
         Text(text, color = if (isImmersive()) Color.White else AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-            fontFamily = if (isImmersive()) com.music.spotui.ui.look.ImmersiveSans else null)
+            fontFamily = com.music.spotui.ui.look.ImmersiveSans)
     }
 }
 
