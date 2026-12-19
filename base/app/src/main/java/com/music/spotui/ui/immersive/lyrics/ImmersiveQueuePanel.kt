@@ -12,7 +12,6 @@
  */
 package com.music.spotui.ui.immersive.lyrics
 import app.myspoti.host.android.AppLog
-import com.music.spotui.di.Haptics
 import com.music.spotui.ui.immersive.player.chromeRim
 
 import androidx.compose.animation.core.FastOutSlowInEasing
