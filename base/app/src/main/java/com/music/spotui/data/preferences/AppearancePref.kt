@@ -15,6 +15,8 @@ private const val PREF = "settings_prefs"
 
 private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
+private fun safePrefs() = runCatching { prefs(com.music.spotui.di.Graph.app) }.getOrNull()
+
 /**
  * "Dynamic colors (Material You)": the Classic look's accent taken from the wallpaper (Android 12
  * and later), in place of the accent chosen in the settings. Off by default. The Immersive look
@@ -26,7 +28,7 @@ object DynamicColorPref {
     /** The phone has wallpaper colours to give (Android 12 and later). */
     val available: Boolean get() = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
 
-    var on by mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, false))
+    var on by mutableStateOf(safePrefs()?.getBoolean(KEY, false) ?: false)
         private set
 
     /** On, and the phone can give the colours. */
@@ -57,14 +59,14 @@ object DynamicColorPref {
 }
 
 /**
- * "App font": Myspoti's own fonts (Manrope in the Classic look, Inter in the Immersive one, the
- * default) or the phone's system font. No font is bundled for it: the system one is the phone's.
+ * "App font": BitChord's SF Pro Display (Vazirmatn on Persian/Arabic locales, the default) or the
+ * phone's system font.
  */
 object AppFontPref {
     private const val KEY = "system_font"
 
     /** True: the phone's system font everywhere in the app. */
-    var system by mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, false))
+    var system by mutableStateOf(safePrefs()?.getBoolean(KEY, false) ?: false)
         private set
 
     fun set(c: Context, value: Boolean) {
