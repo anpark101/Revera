@@ -156,7 +156,6 @@ class LyricsBitChordParityTest {
     fun zeroDurationWordStampsAreRankedBelowRealSyllableDurations() {
         val zeroDurationSpotify = Lyrics(
             synced = true,
-            wordSynced = true,
             lines = listOf(
                 LyricLine(
                     timeMs = 1_000L,
@@ -170,7 +169,6 @@ class LyricsBitChordParityTest {
         )
         val realTtml = Lyrics(
             synced = true,
-            wordSynced = true,
             lines = listOf(
                 LyricLine(
                     timeMs = 1_000L,
