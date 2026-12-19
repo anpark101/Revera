@@ -97,14 +97,15 @@ abstract class SyncBitChordFontsTask : org.gradle.api.DefaultTask() {
     }
 }
 
-val syncBitChordFonts = tasks.register<SyncBitChordFontsTask>("syncBitChordFonts") {
-    fontDir.set(rootProject.layout.projectDirectory.dir("app/src/main/res/font"))
-    outResDir.set(layout.buildDirectory.dir("generated/res/bitchordFonts"))
-}
+val sharedFontDir = rootProject.layout.projectDirectory.dir("app/src/main/res/font")
 
 androidComponents {
     onVariants { variant ->
-        variant.sources.res?.addGeneratedSourceDirectory(syncBitChordFonts, SyncBitChordFontsTask::outResDir)
+        val capName = variant.name.replaceFirstChar { it.uppercaseChar() }
+        val syncTask = tasks.register<SyncBitChordFontsTask>("sync${capName}BitChordFonts") {
+            fontDir.set(sharedFontDir)
+        }
+        variant.sources.res?.addGeneratedSourceDirectory(syncTask, SyncBitChordFontsTask::outResDir)
     }
 }
 

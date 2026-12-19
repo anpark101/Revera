@@ -57,20 +57,29 @@ jobs:
       # Unit tests of every module that has them: the Android modules (app, host-android) run
       # testDebugUnitTest, the JVM modules (engine, extensions, catalog, api-spotify, host-cdp) run test/jvmTest.
       - name: Unit tests
+        id: unit_tests
         run: |
           set -o pipefail
           ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :engine:jvmTest :extensions:test :catalog:test :api-ytmusic:test :api-spotify:test :host-cdp:test 2>&1 | tee /tmp/gradle-test.log
 
       - name: Surface failure diagnostics
-        if: ${{ failure() }}
+        if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}
         run: |
           python3 - <<'PY'
           import glob, pathlib, xml.etree.ElementTree as ET
           log = pathlib.Path("/tmp/gradle-test.log")
           if log.exists():
-              for line in log.read_text(errors="replace").splitlines():
-                  if line.startswith("e: ") or "FAILED" in line or "What went wrong" in line:
-                      print(f"::error title=Gradle::{line[:400]}")
+              lines = log.read_text(errors="replace").splitlines()
+              emitted = []
+              for idx, line in enumerate(lines):
+                  if line.startswith("e: "):
+                      emitted.append(line[:400])
+                  elif "What went wrong" in line:
+                      for follow in lines[idx:idx + 12]:
+                          if follow.strip():
+                              emitted.append(follow[:400])
+              for msg in emitted[:9]:
+                  print(f"::error title=Gradle::{msg}")
           for p in glob.glob("**/build/test-results/**/*.xml", recursive=True):
               try:
                   root = ET.parse(p).getroot()
@@ -153,7 +162,7 @@ jobs:
           )
 
       - name: Surface release diagnostics
-        if: ${{ failure() }}
+        if: ${{ failure() && steps.unit_tests.outcome == 'success' }}
         run: |
           python3 - <<'PY'
           import pathlib
