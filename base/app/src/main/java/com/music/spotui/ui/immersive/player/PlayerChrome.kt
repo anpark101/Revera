@@ -5,20 +5,24 @@
  */
 package com.music.spotui.ui.immersive.player
 
+import android.os.Build
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.requireGraphicsContext
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.music.spotui.data.preferences.BitChordPlayerPrefs
@@ -30,7 +34,7 @@ internal val BrightChromeInk = Color(0xFFAAAAAA)
 internal val SliderChromeInk = Color(0xFFB0B0B0)
 
 internal const val CHROME_FULL_ALPHA = 0.73f
-private const val COLOR_DODGE_FLOOR_ALPHA = 0.16f
+private const val COLOR_DODGE_FLOOR_ALPHA = 0.14f
 
 @Composable
 internal fun rememberChromeBlendEnabled(): Boolean =
@@ -38,39 +42,65 @@ internal fun rememberChromeBlendEnabled(): Boolean =
         BitChordPlayerPrefs.playerBackdropStyle != PlayerBackdropStyle.AMOLED_BLACK
 
 /**
- * BitChord's `vibrantChrome`: composites controls into an offscreen layer with `BlendMode.ColorDodge`
- * plus a soft `BlendMode.Plus` floor so glyphs, tracks, and pills pick up luminous colour per pixel
- * from the cover art directly beneath them without ever disappearing over dark cover regions.
+ * BitChord's `vibrantChrome`: records controls into hardware `GraphicsLayer`s with
+ * `BlendMode.ColorDodge` plus a soft `BlendMode.Plus` floor so glyphs, tracks, and pills pick up
+ * luminous colour per pixel from the cover art directly beneath them without vanishing over black.
  */
 internal fun Modifier.vibrantChrome(enabled: Boolean = true): Modifier =
     if (!enabled) {
         this
+    } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        additiveChrome(true)
     } else {
-        this.drawWithContent {
-            val bounds = Rect(Offset.Zero, size)
-            val canvas = drawContext.canvas
-            // Subtle additive floor so controls remain legible even over pure-black cover areas.
-            val floorPaint = Paint().apply {
-                blendMode = BlendMode.Plus
-                alpha = COLOR_DODGE_FLOOR_ALPHA
-            }
-            canvas.saveLayer(bounds, floorPaint)
-            try {
-                drawContent()
-            } finally {
-                canvas.restore()
-            }
-            val dodgePaint = Paint().apply {
-                blendMode = BlendMode.ColorDodge
-            }
-            canvas.saveLayer(bounds, dodgePaint)
-            try {
-                drawContent()
-            } finally {
-                canvas.restore()
-            }
+        this.then(VibrantChromeElement)
+    }
+
+private object VibrantChromeElement : ModifierNodeElement<VibrantChromeNode>() {
+    override fun create(): VibrantChromeNode = VibrantChromeNode()
+    override fun update(node: VibrantChromeNode) = Unit
+    override fun equals(other: Any?): Boolean = other === this
+    override fun hashCode(): Int = 0x56434852
+    override fun InspectorInfo.inspectableProperties() {
+        name = "vibrantChrome"
+    }
+}
+
+private class VibrantChromeNode : Modifier.Node(), DrawModifierNode {
+    private var floorLayer: GraphicsLayer? = null
+    private var dodgeLayer: GraphicsLayer? = null
+
+    override fun onAttach() {
+        val ctx = requireGraphicsContext()
+        floorLayer = ctx.createGraphicsLayer().apply {
+            blendMode = BlendMode.Plus
+            alpha = COLOR_DODGE_FLOOR_ALPHA
+        }
+        dodgeLayer = ctx.createGraphicsLayer().apply {
+            blendMode = BlendMode.ColorDodge
         }
     }
+
+    override fun onDetach() {
+        val ctx = requireGraphicsContext()
+        floorLayer?.let(ctx::releaseGraphicsLayer)
+        dodgeLayer?.let(ctx::releaseGraphicsLayer)
+        floorLayer = null
+        dodgeLayer = null
+    }
+
+    override fun ContentDrawScope.draw() {
+        val floor = floorLayer
+        val dodge = dodgeLayer
+        if (floor == null || dodge == null) {
+            drawContent()
+            return
+        }
+        floor.record { this@draw.drawContent() }
+        dodge.record { this@draw.drawContent() }
+        drawLayer(floor)
+        drawLayer(dodge)
+    }
+}
 
 /**
  * BitChord's `additiveChrome`: composites secondary labels, timestamps, badges, and frosted discs

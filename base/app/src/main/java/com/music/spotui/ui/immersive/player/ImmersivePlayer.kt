@@ -1149,29 +1149,29 @@ private fun PlayerBackdrop(
         com.music.spotui.data.preferences.PlayerBackdropStyle.DEFAULT -> {
             // BitChord PlayerTheme.DEFAULT: ArtworkMeshBackdrop on Now Playing, smoothly
             // crossfading over 360 ms to FullArtworkBlurBackdrop when Lyrics or Queue opens.
-            val panelBlurAlpha by animateFloatAsState(
+            // Keep both layers mounted and apply alpha in graphicsLayer so toggling panels
+            // never tears down or recomposes the backdrop subtrees.
+            val panelBlurAlpha = animateFloatAsState(
                 targetValue = if (panelOpen) 1f else 0f,
                 animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else tween(360, easing = FastOutSlowInEasing),
                 label = "panelBackdropBlur",
             )
-            if (panelBlurAlpha < 0.999f) {
-                com.music.spotui.ui.look.ArtworkMeshBackdrop(
-                    imageUrl = imageUrl,
-                    palette = activePalette,
-                    trackKey = trackKey,
-                    portrait = portrait,
-                    colorFadeMillis = if (blend == null) 1400 else 250,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            if (panelBlurAlpha > 0.001f) {
-                com.music.spotui.ui.look.FullArtworkBlurBackdrop(
-                    imageUrl = imageUrl,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = panelBlurAlpha },
-                )
-            }
+            com.music.spotui.ui.look.ArtworkMeshBackdrop(
+                imageUrl = imageUrl,
+                palette = activePalette,
+                trackKey = trackKey,
+                portrait = portrait,
+                colorFadeMillis = if (blend == null) 1400 else 250,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 1f - panelBlurAlpha.value },
+            )
+            com.music.spotui.ui.look.FullArtworkBlurBackdrop(
+                imageUrl = imageUrl,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = panelBlurAlpha.value },
+            )
         }
         com.music.spotui.data.preferences.PlayerBackdropStyle.MESH -> {
             MeshGradientBackground(

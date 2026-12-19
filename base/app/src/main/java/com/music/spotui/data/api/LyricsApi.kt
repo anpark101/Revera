@@ -1002,15 +1002,17 @@ object LyricsApi {
         val arr = o.optJSONArray("lyrics") ?: return null
         var translationLanguage: String? = null
         val lines = ArrayList<LyricLine>()
-        fun mapSyllables(objs: List<JSONObject>): List<LyricWord>? {
+        fun mapSyllables(objs: List<JSONObject>, sylHasSpaces: Boolean, sylUsesPart: Boolean): List<LyricWord>? {
             if (objs.isEmpty()) return null
-            val hasSpaces = objs.any { ' ' in it.optString("text") }
             return objs.mapIndexed { idx, w ->
                 val t = w.optLong("time")
                 val rawText = w.optString("text")
                 val part = w.optBoolean("part", false)
-                val needsSpace = !hasSpaces && !part && idx < objs.lastIndex && rawText.isNotEmpty() &&
-                    !rawText.last().isWhitespace() && rawText.none { ch ->
+                val lastCh = rawText.lastOrNull()
+                val needsSpace = sylUsesPart && !sylHasSpaces && !part && idx < objs.lastIndex &&
+                    lastCh != null && !lastCh.isWhitespace() &&
+                    lastCh != '-' && lastCh != '–' && lastCh != '—' &&
+                    rawText.none { ch ->
                         Character.UnicodeBlock.of(ch) in setOf(
                             Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS,
                             Character.UnicodeBlock.HIRAGANA,
@@ -1025,8 +1027,10 @@ object LyricsApi {
             val l = arr.optJSONObject(i) ?: continue
             val syl = l.optJSONArray("syllabus")
             val all = syl?.let { s -> (0 until s.length()).mapNotNull { j -> s.optJSONObject(j) } }.orEmpty()
-            var words = mapSyllables(all.filterNot { it.optBoolean("isBackground") })
-            var back = mapSyllables(all.filter { it.optBoolean("isBackground") })
+            val sylHasSpaces = all.any { ' ' in it.optString("text") }
+            val sylUsesPart = all.any { it.has("part") }
+            var words = mapSyllables(all.filterNot { it.optBoolean("isBackground") }, sylHasSpaces, sylUsesPart)
+            var back = mapSyllables(all.filter { it.optBoolean("isBackground") }, sylHasSpaces, sylUsesPart)
             // A line of backing vocals only is a line of its own.
             if (words == null && back != null) { words = back; back = null }
             val text = words?.joinToString("") { it.text }?.trim() ?: l.optString("text").trim()

@@ -76,8 +76,11 @@ jobs:
                   root = ET.parse(p).getroot()
                   for tc in root.findall(".//testcase"):
                       for f in list(tc.findall("failure")) + list(tc.findall("error")):
-                          msg = (f.attrib.get("message") or (f.text or "")).splitlines()[0][:350]
-                          print(f"::error title=TestFailure::{tc.attrib.get('classname')}.{tc.attrib.get('name')} -> {msg}")
+                          body = (f.text or f.attrib.get("message") or "").splitlines()
+                          head = (f.attrib.get("message") or (body[0] if body else "")).splitlines()[0][:240]
+                          frames = [ln.strip() for ln in body if "com.music." in ln or "app.myspoti." in ln][:3]
+                          loc = (" | " + " <- ".join(frames)) if frames else ""
+                          print(f"::error title=TestFailure::{tc.attrib.get('classname')}.{tc.attrib.get('name')} -> {head}{loc}")
               except Exception:
                   pass
           PY

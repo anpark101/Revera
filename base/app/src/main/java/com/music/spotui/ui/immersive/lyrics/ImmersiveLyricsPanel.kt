@@ -214,8 +214,8 @@ fun ImmersiveLyricsPanel(
         lyricsPosition = if (hold && blend != null) ({ blend.positionMs().coerceAtLeast(0L) }) else ::defaultPlayerPosition
         onDispose { lyricsPosition = ::defaultPlayerPosition }
     }
-    val selecting by vm.selecting.collectAsState()
-    val picked by vm.picked.collectAsState()
+    val selecting by vm.selecting.collectAsState(context = kotlinx.coroutines.Dispatchers.Main.immediate)
+    val picked by vm.picked.collectAsState(context = kotlinx.coroutines.Dispatchers.Main.immediate)
     // Back and closing the panel end the picking before anything else.
     androidx.activity.compose.BackHandler(enabled = selecting) { vm.stopSelecting() }
     DisposableEffect(vm) { onDispose { vm.stopSelecting() } }
@@ -586,8 +586,8 @@ private fun LyricsList(
     tvOptimized: Boolean = false,
 ) {
     // Lines picked to share (see ImmersiveLyricsPanel): taps select, the follow waits.
-    val selecting by vm.selecting.collectAsState()
-    val picked by vm.picked.collectAsState()
+    val selecting by vm.selecting.collectAsState(context = kotlinx.coroutines.Dispatchers.Main.immediate)
+    val picked by vm.picked.collectAsState(context = kotlinx.coroutines.Dispatchers.Main.immediate)
     val context = androidx.compose.ui.platform.LocalContext.current
     val isSynced = remember(lyrics) { lyrics.synced && lyrics.lines.any { it.timeMs > 0L } }
     val rows = remember(lyrics, isSynced) { panelLines(lyrics, isSynced) }
