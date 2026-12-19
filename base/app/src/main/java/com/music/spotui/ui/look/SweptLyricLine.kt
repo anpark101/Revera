@@ -124,6 +124,9 @@ private const val PHASE_AFTER = 2
  */
 private val WIPE_FEATHER = 30.dp
 
+/** Soft leading edge width relative to glyph em size (`30dp` at the `34sp` panel headline size). */
+private const val WIPE_FEATHER_EM_RATIO = 30f / 34f
+
 /**
  * How far the word being sung lifts off the line. Two pixels, and it has to be
  * about two: enough that the eye catches the words moving under the sweep,
@@ -320,6 +323,8 @@ fun SweptLyricLine(
     // rather than allocated per frame: a held word is seven letters at the
     // outside, but this runs on every frame of every line that has one.
     val growth = remember { CharGrowth() }
+    val sweepBounds = remember { SweepBounds() }
+    val lineSweep = remember { VisualLineSweep() }
 
     // Where this line is in its own animation — not started, moving, or done —
     // which changes three times a line rather than sixty times a second. The
@@ -399,15 +404,17 @@ fun SweptLyricLine(
     val sweep = Modifier.drawWithContent {
         val position = drawnAt()
         when {
+            line.words.isEmpty() -> if (position >= line.timeMs) drawContent()
             // Sung and done with: all of it is lit. Checked first so the lines
             // above and below the playing one — which are in this same state
             // for minutes at a time — cost a comparison per frame rather than
             // a walk of their words.
             position >= line.endMs -> drawContent()
             // Not started: nothing lit, the dim copy is the whole of it.
-            position <= line.timeMs -> Unit
+            position <= line.words.first().startMs -> Unit
             else -> layout?.let {
-                sweepTo(it, line.revealedChars(position), line.sweepSpans, feather)
+                line.sampleSweepInto(position, sweepBounds)
+                sweepTo(it, line.text, sweepBounds, lineSweep, line.sweepSpans, feather)
             }
         }
     }
@@ -843,12 +850,114 @@ private fun horizontalAt(
  * everywhere else the boundary is at one end of the text or the other and
  * there is nothing to soften.
  */
+internal class VisualLineSweep {
+    var clipLeft: Float = 0f
+    var clipRight: Float = 0f
+    var gradientStartX: Float = 0f
+    var gradientEndX: Float = 0f
+    var hasSoftHead: Boolean = false
+}
+
+internal fun computeVisualLineSweep(
+    rtl: Boolean,
+    cut: Boolean,
+    feather: Boolean,
+    maxFeatherPx: Float,
+    lineLeft: Float,
+    lineRight: Float,
+    safeCharPos: Float,
+    originX: Float,
+    limitX: Float,
+    into: VisualLineSweep,
+): Boolean {
+    val featherPx = if (feather && cut) {
+        val grownFromOrigin = if (rtl) originX - safeCharPos else safeCharPos - originX
+        minOf(maxFeatherPx, grownFromOrigin.coerceAtLeast(0f))
+    } else {
+        0f
+    }
+    val lead = if (rtl) {
+        (safeCharPos - featherPx).coerceAtLeast(limitX).coerceAtLeast(lineLeft)
+    } else {
+        (safeCharPos + featherPx).coerceAtMost(limitX).coerceAtMost(lineRight)
+    }
+    val clipLeft = if (rtl) lead else lineLeft
+    val clipRight = if (rtl) lineRight else lead
+    if (clipLeft >= clipRight) return false
+    into.clipLeft = clipLeft
+    into.clipRight = clipRight
+    into.gradientStartX = safeCharPos
+    into.gradientEndX = if (rtl) safeCharPos - featherPx else safeCharPos + featherPx
+    into.hasSoftHead = featherPx >= 0.5f && (if (rtl) safeCharPos - lead >= 0.5f else lead - safeCharPos >= 0.5f)
+    return true
+}
+
+private fun resolveOriginX(
+    layout: TextLayoutResult,
+    visualLine: Int,
+    rtl: Boolean,
+    lineStart: Int,
+    lineEndVisible: Int,
+    lineLeft: Float,
+    lineRight: Float,
+    safeCharPos: Float,
+    originChar: Int,
+): Float = when {
+    originChar <= lineStart -> if (rtl) lineRight else lineLeft
+    originChar >= lineEndVisible -> if (rtl) lineLeft else lineRight
+    else -> {
+        val rawOriginX = layout.xOn(originChar, visualLine, 0f).coerceIn(lineLeft, lineRight)
+        if ((!rtl && rawOriginX > safeCharPos) || (rtl && rawOriginX < safeCharPos)) {
+            if (rtl) lineRight else lineLeft
+        } else {
+            rawOriginX
+        }
+    }
+}
+
+private fun resolveLimitX(
+    layout: TextLayoutResult,
+    text: String,
+    visualLine: Int,
+    rtl: Boolean,
+    lineStart: Int,
+    lineEndVisible: Int,
+    lineLeft: Float,
+    lineRight: Float,
+    safeCharPos: Float,
+    finishedEndChar: Int,
+    limitChar: Int,
+): Float = when {
+    limitChar <= lineStart -> if (rtl) lineRight else lineLeft
+    limitChar >= lineEndVisible -> if (rtl) lineLeft else lineRight
+    else -> {
+        val rawLimitX = layout.xOn(limitChar, visualLine, 0f).coerceIn(lineLeft, lineRight)
+        val pureSpaceGap = finishedEndChar in lineStart until limitChar &&
+            (finishedEndChar until limitChar).all { idx -> idx < text.length && text[idx].isWhitespace() }
+        if (pureSpaceGap) {
+            val endX = layout.xOn(finishedEndChar, visualLine, 0f).coerceIn(lineLeft, lineRight)
+            if ((!rtl && endX <= rawLimitX) || (rtl && endX >= rawLimitX)) {
+                (endX + rawLimitX) * 0.5f
+            } else {
+                rawLimitX
+            }
+        } else if ((!rtl && rawLimitX < safeCharPos) || (rtl && rawLimitX > safeCharPos)) {
+            if (rtl) lineLeft else lineRight
+        } else {
+            rawLimitX
+        }
+    }
+}
+
 private fun ContentDrawScope.sweepTo(
     layout: TextLayoutResult,
-    revealedChars: Float,
+    text: String,
+    bounds: SweepBounds,
+    lineSweep: VisualLineSweep,
     spans: List<IntRange>,
     feather: Boolean,
 ) {
+    val revealedChars = bounds.revealedChars
     if (revealedChars <= 0f) return
     val textLen = layout.layoutInput.text.length
     if (revealedChars >= textLen) {
@@ -861,6 +970,12 @@ private fun ContentDrawScope.sweepTo(
     // sits under an English lead and both get different text-analysis results.
     val offset = layout.getLineStart(0).coerceIn(0, (layout.layoutInput.text.length - 1).coerceAtLeast(0))
     val rtl = layout.getParagraphDirection(offset) == androidx.compose.ui.text.style.ResolvedTextDirection.Rtl
+    val fontSize = layout.layoutInput.style.fontSize
+    val maxFeatherPx = if (fontSize.isSp) {
+        minOf(WIPE_FEATHER.toPx(), fontSize.toPx() * WIPE_FEATHER_EM_RATIO)
+    } else {
+        WIPE_FEATHER.toPx()
+    }
 
     for (visualLine in 0 until layout.lineCount) {
         val lineStart = layout.getLineStart(visualLine)
@@ -868,9 +983,7 @@ private fun ContentDrawScope.sweepTo(
         val lineEndAll = layout.getLineEnd(visualLine, visibleEnd = false)
 
         // Lines whose character-range start is past the sweep boundary have
-        // nothing lit; lines after that too.  Use `>` (not `>=`) so a line
-        // whose *first* char is exactly at the boundary still gets drawn —
-        // it is the boundary line and must show the feather edge.
+        // nothing lit; lines after that too.
         if (revealedChars <= lineStart) return
 
         val cut = revealedChars < lineEndAll
@@ -890,73 +1003,85 @@ private fun ContentDrawScope.sweepTo(
         // occupy [x(k), lineRight], with x(k) clamped inside [lineLeft, lineRight].
         val safeCharPos = charPos.coerceIn(lineLeft, lineRight)
 
-        // The feather runs *ahead* of the boundary, into what is still to be
-        // sung: lit solid up to now, fading out over the next [WIPE_FEATHER].
-        // Trailing behind it instead, the letter being sung right now was the
-        // dimmest part of the lit copy, and the line ran out of time with a
-        // faded tail still on it and then snapped to full — which read as the
-        // highlight being late. Ahead of it, the fade runs off the end of the
-        // text as the last letter is reached, and the line finishes already
-        // whole.
-        //
-        // Grown in over the first [WIPE_FEATHER] of each row rather than
-        // opened at full width, or the first letter of every row would pop in
-        // half-lit the frame the sweep reached it.
-        val featherPx = if (feather && cut) {
-            minOf(
-                WIPE_FEATHER.toPx(),
-                if (rtl) lineRight - safeCharPos else safeCharPos - lineLeft,
+        // Grow the feather smoothly from the start of the active word (or post-pause syllable)
+        // and clamp its leading edge strictly before any unsung word (`bounds.featherLimitChar`),
+        // so pauses and slow held notes never bleed ~1/4 into the next word before it starts.
+        val originX = if (cut) {
+            resolveOriginX(
+                layout = layout,
+                visualLine = visualLine,
+                rtl = rtl,
+                lineStart = lineStart,
+                lineEndVisible = lineEndVisible,
+                lineLeft = lineLeft,
+                lineRight = lineRight,
+                safeCharPos = safeCharPos,
+                originChar = bounds.featherOriginChar,
             )
         } else {
-            0f
+            if (rtl) lineRight else lineLeft
         }
-        val lead = if (rtl) {
-            (safeCharPos - featherPx).coerceAtLeast(lineLeft)
+        val limitX = if (cut) {
+            resolveLimitX(
+                layout = layout,
+                text = text,
+                visualLine = visualLine,
+                rtl = rtl,
+                lineStart = lineStart,
+                lineEndVisible = lineEndVisible,
+                lineLeft = lineLeft,
+                lineRight = lineRight,
+                safeCharPos = safeCharPos,
+                finishedEndChar = bounds.finishedEndChar,
+                limitChar = bounds.featherLimitChar,
+            )
         } else {
-            (safeCharPos + featherPx).coerceAtMost(lineRight)
+            if (rtl) lineLeft else lineRight
         }
 
-        // For RTL lines the sweep fills right-to-left: clip from the line's
-        // right edge down to the feather's leading edge.  For LTR it fills
-        // left-to-right as before.
-        val (clipLeft, clipRight) = if (rtl) {
-            lead to lineRight
-        } else {
-            lineLeft to lead
+        if (!computeVisualLineSweep(
+                rtl = rtl,
+                cut = cut,
+                feather = feather,
+                maxFeatherPx = maxFeatherPx,
+                lineLeft = lineLeft,
+                lineRight = lineRight,
+                safeCharPos = safeCharPos,
+                originX = originX,
+                limitX = limitX,
+                into = lineSweep,
+            )
+        ) {
+            continue
         }
-
-        // Guard: an empty or inverted clip is a no-op; skip it cleanly.
-        if (clipLeft >= clipRight) continue
 
         val top = layout.getLineTop(visualLine)
         val bottom = layout.getLineBottom(visualLine)
         clipRect(
-            left = clipLeft,
+            left = lineSweep.clipLeft,
             top = top,
-            right = clipRight,
+            right = lineSweep.clipRight,
             bottom = bottom,
         ) {
             this@sweepTo.drawContent()
         }
 
-        // Only the visual line holding the boundary has an edge to soften; a
-        // line revealed to its end runs into the wrap, which is not an edge.
-        if (featherPx < 0.5f) continue
+        if (!lineSweep.hasSoftHead) continue
 
         // Scoped to this line's band so the mask cannot reach the lines above
         // and below it: DstIn erases whatever the source does not cover, and
         // outside the clip there is no source at all, so they are left alone.
         // Within it the brush clamps — opaque up to the boundary, gone past
         // the feather. The gradient keeps its full width even where the clip
-        // is cut short by the end of the row, so the last letters keep fading
-        // up instead of being cut off.
+        // is cut short by the end of the word/row, so the last letters keep
+        // fading up naturally without crossing into the next unsung word.
         clipRect(top = top, bottom = bottom) {
             drawRect(
                 brush = Brush.horizontalGradient(
                     0f to Color.White,
                     1f to Color.Transparent,
-                    startX = safeCharPos,
-                    endX = if (rtl) safeCharPos - featherPx else safeCharPos + featherPx,
+                    startX = lineSweep.gradientStartX,
+                    endX = lineSweep.gradientEndX,
                 ),
                 blendMode = BlendMode.DstIn,
             )

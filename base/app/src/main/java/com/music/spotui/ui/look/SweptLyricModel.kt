@@ -215,12 +215,12 @@ data class SweptLine(
      */
     fun revealedChars(positionMs: Long): Float {
         if (words.isEmpty()) return if (positionMs >= timeMs) text.length.toFloat() else 0f
-        var offset = 0
-        words.forEachIndexed { index, word ->
-            // Where this word sits in [text]. Built by walking rather than
-            // searching, so a word repeated in the line still lines up.
-            val start = text.indexOf(word.text, offset).takeIf { it >= 0 } ?: offset
-            val end = start + word.text.length
+        val spans = wordSpans
+        for (index in words.indices) {
+            val word = words[index]
+            val span = spans[index]
+            val start = span.first
+            val end = span.last + 1
             if (positionMs < word.startMs) return start.toFloat()
             if (positionMs < word.endMs) return start + word.charsSungAt(positionMs)
             // Past this word: the trailing space fills over the pause before
@@ -228,14 +228,115 @@ data class SweptLine(
             // on the word's last letter.
             val next = words.getOrNull(index + 1)
             if (next != null && positionMs < next.startMs) {
-                val gapStart = text.indexOf(next.text, end).takeIf { it >= 0 } ?: end
+                val gapStart = spans[index + 1].first
                 val pause = (next.startMs - word.endMs).coerceAtLeast(1L)
-                val through = (positionMs - word.endMs).toFloat() / pause
+                val through = ((positionMs - word.endMs).toFloat() / pause).coerceIn(0f, 1f)
                 return end + through * (gapStart - end)
             }
-            offset = end
         }
         return text.length.toFloat()
+    }
+
+    /**
+     * Fills [into] with the current sweep position plus the active word/syllable origin and hard
+     * unsung ceiling at [positionMs], without allocating on the draw path.
+     *
+     * Because [SweptLyricLine] renders the whole line in a single `Text` layout (preserving native
+     * kerning, ligatures, and bidi), an unclamped leading wipe feather (`30.dp` vs `~8.5.dp` of
+     * inter-word whitespace) would otherwise cross the space into the first letter (~1/4) of the
+     * next unsung word during slow held notes or pauses and park there until `next.startMs`.
+     * Clamping at [SweepBounds.featherLimitChar] and growing the feather from
+     * [SweepBounds.featherOriginChar] keeps every unsung word completely dark until its own
+     * `startMs` while opening smoothly from 0 px with zero pop when that word begins.
+     */
+    fun sampleSweepInto(positionMs: Long, into: SweepBounds) {
+        val len = text.length
+        if (words.isEmpty()) {
+            if (positionMs >= timeMs) {
+                into.revealedChars = len.toFloat()
+                into.featherOriginChar = 0
+                into.finishedEndChar = len
+                into.featherLimitChar = len
+            } else {
+                into.revealedChars = 0f
+                into.featherOriginChar = 0
+                into.finishedEndChar = 0
+                into.featherLimitChar = 0
+            }
+            return
+        }
+        val spans = wordSpans
+        for (index in words.indices) {
+            val word = words[index]
+            val span = spans[index]
+            val start = span.first
+            val end = span.last + 1
+            if (positionMs < word.startMs) {
+                val prevEnd = if (index > 0) spans[index - 1].last + 1 else 0
+                into.revealedChars = if (index == 0) 0f else start.toFloat()
+                into.featherOriginChar = start
+                into.finishedEndChar = prevEnd
+                into.featherLimitChar = start
+                return
+            }
+            if (positionMs < word.endMs) {
+                into.revealedChars = start + word.charsSungAt(positionMs)
+                val nextWordStart = spans.getOrNull(index + 1)?.first ?: len
+                var origin = start
+                var finished = if (index + 1 < words.size) end else len
+                var limit = nextWordStart
+                val syls = word.syllables
+                if (syls.isNotEmpty()) {
+                    for (sIdx in syls.indices) {
+                        val syl = syls[sIdx]
+                        val pausedBeforeSyl = sIdx > 0 && syl.startMs - syls[sIdx - 1].endMs > SYLLABLE_PAUSE_MS
+                        if (positionMs < syl.startMs) {
+                            val boundary = start + syl.startChar
+                            finished = boundary
+                            limit = boundary
+                            break
+                        }
+                        if (pausedBeforeSyl) {
+                            origin = start + syl.startChar
+                        }
+                        if (positionMs < syl.endMs) {
+                            for (nextIdx in (sIdx + 1) until syls.size) {
+                                val nextSyl = syls[nextIdx]
+                                if (nextSyl.startMs - syls[nextIdx - 1].endMs > SYLLABLE_PAUSE_MS) {
+                                    val boundary = start + nextSyl.startChar
+                                    finished = boundary
+                                    limit = boundary
+                                    break
+                                }
+                            }
+                            break
+                        }
+                    }
+                }
+                into.featherOriginChar = origin
+                into.finishedEndChar = finished
+                into.featherLimitChar = limit
+                return
+            }
+            val next = words.getOrNull(index + 1)
+            if (next != null && positionMs < next.startMs) {
+                val gapStart = spans[index + 1].first
+                val pause = (next.startMs - word.endMs).coerceAtLeast(1L)
+                val through = ((positionMs - word.endMs).toFloat() / pause).coerceIn(0f, 1f)
+                val raw = end + through * (gapStart - end)
+                // Stay strictly below gapStart while waiting so wrapped lines whose next visual row
+                // begins at gapStart never enter that row before next.startMs even on long pauses.
+                into.revealedChars = if (gapStart > end) minOf(raw, gapStart - 0.001f) else raw
+                into.featherOriginChar = start
+                into.finishedEndChar = end
+                into.featherLimitChar = gapStart
+                return
+            }
+        }
+        into.revealedChars = len.toFloat()
+        into.featherOriginChar = 0
+        into.finishedEndChar = len
+        into.featherLimitChar = len
     }
 
     /**
@@ -277,6 +378,36 @@ data class SweptLine(
 }
 
 /**
+ * Snapshot of where a [SweptLine]'s sweep and its soft leading feather sit at a given millisecond,
+ * filled in place by [SweptLine.sampleSweepInto] to avoid per-frame allocations.
+ */
+class SweepBounds {
+    /** Fractional character index in [SweptLine.text] that has been sung solid so far. */
+    var revealedChars: Float = 0f
+
+    /**
+     * Character index where the currently active word (or post-pause syllable) began, so the
+     * leading feather grows smoothly from 0 px at the start of each word instead of popping open.
+     */
+    var featherOriginChar: Int = 0
+
+    /**
+     * End character index of the last finished sung piece before [featherLimitChar], used to place
+     * the hard clip ceiling cleanly in the whitespace before an upcoming unsung word.
+     */
+    var finishedEndChar: Int = 0
+
+    /**
+     * Character index of the next unsung word (or paused syllable) whose `startMs > positionMs`.
+     * The leading feather must never cross past this boundary into an unsung word.
+     */
+    var featherLimitChar: Int = 0
+}
+
+/** Minimum silence between two syllables of the same word to treat as an audible mid-word pause. */
+private const val SYLLABLE_PAUSE_MS = 60L
+
+/**
  * The longest a word whose end is unknown is taken to be sung. Spotify's own word timings (and
  * an extension's words without `end`) give only starts: run up to the next word, a word before a
  * pause filled slowly across all of it and finished late next to line-timed lyrics (reported).
@@ -295,7 +426,8 @@ private fun Char.isUnspacedScript(): Boolean =
  * Myspoti's lyric line as the sweep draws it. Glues adjacent syllables of a single word into
  * one [SweptWord] carrying per-syllable [SweptSyllable] timings (matching BitChord's TtmlLyrics
  * and SyllableRuns), while keeping unspaced CJK scripts distinct. A word whose end is unknown (0)
- * runs until the next word starts, or [nextLineMs] for the last one, for [UNKNOWN_WORD_MAX_MS] at most.
+ * runs until the next word starts, or [sungUntilMs] / [nextLineMs] for the last one, for
+ * [UNKNOWN_WORD_MAX_MS] at most.
  */
 fun com.music.spotui.data.entity.LyricLine.toSwept(nextLineMs: Long? = null): SweptLine {
     val source = words.orEmpty()
@@ -307,6 +439,7 @@ fun com.music.spotui.data.entity.LyricLine.toSwept(nextLineMs: Long? = null): Sw
         val trimmed = word.text.trim()
         if (trimmed.isEmpty()) return@mapIndexedNotNull null
         val next = source.drop(index + 1).firstOrNull { it.text.isNotBlank() }?.startMs
+            ?: sungUntilMs?.takeIf { it > word.startMs }
             ?: nextLineMs
             ?: (word.startMs + 500L)
         val end = if (word.endMs > word.startMs) word.endMs else minOf(next, word.startMs + UNKNOWN_WORD_MAX_MS)
