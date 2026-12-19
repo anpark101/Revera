@@ -148,8 +148,15 @@ object LyricsMerge {
         else -> 1
     }
 
-    /** [level] first; at the same level, backing vocals of their own, then two singers, win the tie. */
-    fun rank(l: Lyrics): Int = level(l) * 4 + (if (LyricsExtras.hasBacks(l)) 2 else 0) + (if (l.hasDuet) 1 else 0)
+    private fun hasWordDurations(l: Lyrics): Boolean =
+        l.lines.any { line -> line.words?.any { w -> w.endMs > w.startMs } == true }
+
+    /** [level] first; at the same level, real word durations, backing vocals of their own, then two singers win the tie. */
+    fun rank(l: Lyrics): Int =
+        level(l) * 8 +
+            (if (hasWordDurations(l)) 4 else 0) +
+            (if (LyricsExtras.hasBacks(l)) 2 else 0) +
+            (if (l.hasDuet) 1 else 0)
 
     /** Whether [own] is Spotify's own, complete lyrics. */
     fun isSpotifyComplete(own: Lyrics?): Boolean = own != null && own.colors != null && own.uncapped

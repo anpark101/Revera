@@ -63,6 +63,7 @@ fun ThinSlider(
     modifier: Modifier = Modifier,
     onValueChangeFinished: (() -> Unit)? = null,
     loading: Boolean = false,
+    sheen: Boolean = false,
     idleHeight: Dp = 7.dp,
     activeHeight: Dp = 12.dp,
     activeColor: Color = Color.White.copy(alpha = 0.92f),
@@ -73,6 +74,7 @@ fun ThinSlider(
     modifier = modifier,
     onValueChangeFinished = onValueChangeFinished,
     loading = loading,
+    sheen = sheen,
     idleHeight = idleHeight,
     activeHeight = activeHeight,
     activeColor = activeColor,
@@ -90,30 +92,20 @@ fun ThinSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     onValueChangeFinished: (() -> Unit)? = null,
-    /**
-     * Sends a travelling sheen across the whole bar — played *and* unplayed,
-     * the bar's full thickness — for as long as it is true.
-     *
-     * A wait with no measurable fraction to draw (the song still loading) gets
-     * the bar itself rather than a second, indeterminate line beside it: no
-     * extra chrome, nothing shifting under it, just motion along the bar,
-     * pointing the way the music is going.
-     */
     loading: Boolean = false,
+    sheen: Boolean = false,
     idleHeight: Dp = 7.dp,
     activeHeight: Dp = 12.dp,
     activeColor: Color = Color.White.copy(alpha = 0.92f),
     inactiveColor: Color = Color.White.copy(alpha = 0.26f),
 ) {
     var dragging by remember { mutableStateOf(false) }
-    // The gesture loop below starts once; it calls the latest callbacks, not the first ones (a
-    // seek computed with the song shown when the player opened went past a shorter song's end).
     val change by rememberUpdatedState(onValueChange)
     val finished by rememberUpdatedState(onValueChangeFinished)
     val height by animateDpAsState(
         targetValue = if (dragging) activeHeight else idleHeight,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = Spring.DampingRatioLowBouncy,
             stiffness = Spring.StiffnessMediumLow,
         ),
         label = "sliderHeight",
@@ -203,10 +195,7 @@ fun ThinSlider(
         // Composed only while loading. The infinite animation therefore costs no
         // frames during ordinary playback, and AnimatedVisibility lets it leave gracefully.
         AnimatedVisibility(
-            visible = sheenVisible,
-            // Grown out of the bar's own left end — where the progress fill
-            // begins — instead of slid in from outside the bar. Same duration
-            // and curve as the fill's retraction, so the swap reads as one morph.
+            visible = sheenVisible || sheen,
             enter = fadeIn(tween(durationMillis = MORPH_MS, easing = FastOutSlowInEasing)) +
                 scaleIn(
                     animationSpec = tween(durationMillis = MORPH_MS, easing = FastOutSlowInEasing),
@@ -215,7 +204,7 @@ fun ThinSlider(
                 ),
             exit = fadeOut(tween(durationMillis = MORPH_MS, easing = FastOutSlowInEasing)),
         ) {
-            LoadingSheen(height = height, color = activeColor)
+            LoadingSheen(height = height, color = if (sheen && !sheenVisible) Color.White.copy(alpha = 0.52f) else activeColor)
         }
     }
 }

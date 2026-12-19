@@ -42,10 +42,10 @@ GPL-3.0-or-later, and say so in their header:
 The Immersive UI in `base/app/src/main/java/com/music/spotui/ui/immersive/` (player, lyrics, queue,
 tab bar, top bars, sheets, motion, components, Home, Search, Library, Category, album/playlist, artist, profile, podcast and download pages) is
 adapted from these BitChord files, each named in the header of the Myspoti file that carries it:
-`sharedUi/.../ui/player/` NowPlayingScreen, PlayerControls, PlayerState, PlayerHost, PlayerLyrics,
-PlayerQueue; `sharedUi/.../ui/components/` Common, SearchField, Skeletons, SongText, OptimizedHaze;
+`sharedUi/.../ui/player/` NowPlayingScreen, PlayerControls, PlayerChrome, PlayerState, PlayerHost, PlayerLyrics,
+PlayerQueue, ArtworkMeshBackdrop, BlurredBackdrop; `sharedUi/.../ui/components/` Common, SearchField, Skeletons, SongText, OptimizedHaze;
 `sharedUi/.../ui/screens/` HomeScreen, SearchScreen, LibraryScreen, ExploreScreen;
-`app/.../ui/components/` MiniPlayer, FrostedTopBar, GlassNavBar, BottomFadeScrim,
+`app/.../ui/components/` MiniPlayer, FrostedTopBar, TopFadeBlur, IosSwitch, GlassNavBar, BottomFadeScrim,
 floatingtabbar/FloatingTabBar, floatingtabbar/GlassSelectionPill; `app/.../ui/player/PlayerSheetMotion`;
 `app/.../ui/screens/` DetailScreen, LibraryPhoneParts; `app/.../ui/utils/IosOverscroll`.
 

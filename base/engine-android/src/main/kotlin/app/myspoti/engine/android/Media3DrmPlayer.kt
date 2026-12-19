@@ -505,8 +505,8 @@ class Media3DrmPlayer(
                 val pos = position()
                 publishLiveSnapshot(posMs = pos, overridePlaying = true, overrideBuffering = false)
                 emit(PlayerEvent.Position(pos))
-                // A track that starts on time, at most 250 ms between reports (the core asks for <= 500).
-                handler.postDelayed(this, 250)
+                // Discrete 500 ms position sample matching BitChord's PlayerConnection & core contract.
+                handler.postDelayed(this, 500)
             }
         }
     }
@@ -517,7 +517,8 @@ class Media3DrmPlayer(
         if (seekStartMs > 0) seekRebufferingMs += System.currentTimeMillis() - seekStartMs
         seekStartMs = 0
         val pos = position()
-        publishLiveSnapshot(posMs = pos, bumpDiscontinuity = true)
+        // seekTo() already bumped liveDiscontinuity once; publish the settled hardware clock sample cleanly.
+        publishLiveSnapshot(posMs = pos, bumpDiscontinuity = false)
         emit(PlayerEvent.Seeked(pos))
     }
 
@@ -545,7 +546,7 @@ class Media3DrmPlayer(
                 }
                 emit(PlayerEvent.Playing(pos))
                 handler.removeCallbacks(ticker)
-                handler.postDelayed(ticker, 250)
+                handler.postDelayed(ticker, 500)
             }
             Status.PAUSED -> emit(PlayerEvent.Paused(pos))
             Status.BUFFERING -> emit(PlayerEvent.Buffering(pos))
@@ -602,9 +603,11 @@ class Media3DrmPlayer(
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             if (current != null) {
+                val bump = reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION &&
+                    !(reason == Player.DISCONTINUITY_REASON_SEEK && seekPending)
                 publishLiveSnapshot(
                     posMs = newPosition.positionMs.coerceAtLeast(0L),
-                    bumpDiscontinuity = reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION,
+                    bumpDiscontinuity = bump,
                 )
             }
             // A seek inside buffered data may not leave READY: report it once the position moved.

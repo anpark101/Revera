@@ -1172,13 +1172,21 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                 val style = BitChordPlayerPrefs.playerBackdropStyle
                 ImmersiveGroupRow(
                     title = "Now Playing Backdrop",
-                    detail = "Tap to cycle Mesh Gradient, fast cached Artwork Blur, or Pure Black OLED",
+                    detail = "Tap to cycle Dynamic Artwork, Artwork Blur, Classic Mesh, or Pure Black OLED",
                     value = style.label,
                     onClick = {
                         val all = PlayerBackdropStyle.entries
                         val next = all[(all.indexOf(style) + 1) % all.size]
                         BitChordPlayerPrefs.setPlayerBackdropStyle(ctx, next)
                     },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Disable Blend Effects",
+                    detail = "Draw player controls and timestamps in flat opaque ink instead of GPU ColorDodge / Plus blending.",
+                    checked = BitChordPlayerPrefs.disableBlendEffects,
+                    onChecked = { BitChordPlayerPrefs.setDisableBlendEffects(ctx, it) },
                 )
             }
             row {

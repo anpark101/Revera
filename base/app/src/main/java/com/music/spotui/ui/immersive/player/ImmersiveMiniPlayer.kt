@@ -107,29 +107,14 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
     val playing = vm.currentSongPlayingState.value
     val adPlaying = SongPlayer.adPlaying
     val buffering = SongPlayer.isBuffering
-    val shape = RoundedCornerShape(MINI_HEIGHT / 2)
+    val shape = RoundedCornerShape(percent = 50)
     val capsuleSource = remember { MutableInteractionSource() }
     val swipeScope = rememberCoroutineScope()
     val dragX = remember { Animatable(0f) }
     val nextKickX = remember { Animatable(0f) }
     val nextKickPop = remember { Animatable(1f) }
     val slideOutPx = with(LocalDensity.current) { 120.dp.toPx() }
-    val miniPalette = com.music.spotui.ui.look.rememberArtworkColors(cover.takeIf { it.isNotBlank() })
-    val primaryGlow by animateColorAsState(
-        targetValue = (miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(alpha = if (cover.isNotBlank()) 0.34f else 0f),
-        animationSpec = tween(700),
-        label = "miniPrimaryGlow",
-    )
-    val secondaryGlow by animateColorAsState(
-        targetValue = (miniPalette.colors.getOrNull(1) ?: miniPalette.colors.firstOrNull() ?: Color.Transparent).copy(alpha = if (cover.isNotBlank()) 0.20f else 0f),
-        animationSpec = tween(700),
-        label = "miniSecondaryGlow",
-    )
-    val miniTint by animateColorAsState(
-        targetValue = playerTintOf(miniPalette),
-        animationSpec = tween(700),
-        label = "miniTint",
-    )
+    val glassActive = com.music.spotui.ui.immersive.shell.LocalImmersiveBackdrop.current != null
 
     Row(
         modifier = modifier
@@ -138,10 +123,16 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
             .onGloballyPositioned { PlayerSheet.miniTop = it.boundsInWindow().top }
             .miniPlayerGestures(dragX, swipeScope)
             .immersiveGlassSurface(shape, interactionSource = capsuleSource)
+            .then(
+                if (!glassActive) {
+                    Modifier.chromeRim(shape, width = 0.5.dp)
+                } else {
+                    Modifier
+                },
+            )
             .clip(shape)
-            .background(Brush.horizontalGradient(listOf(primaryGlow, secondaryGlow)))
             .clickable(interactionSource = capsuleSource, indication = null) { PlayerSheet.show() }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -154,7 +145,14 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
                 },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(40.dp).clip(RoundedCornerShape(ART_CORNER)).background(Color.Black.copy(alpha = 0.18f))) {
+            val artShape = RoundedCornerShape(ART_CORNER)
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(artShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .chromeRim(artShape, width = 0.5.dp),
+            ) {
                 GlideImage(
                     model = cover.takeIf { it.isNotBlank() },
                     contentDescription = null,
@@ -169,7 +167,8 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
             Column(Modifier.weight(1f).graphicsLayer { alpha = blend?.wordsAlpha() ?: 1f }) {
                 Text(
                     text = if (adPlaying) stringResource(R.string.immersive_player_ad) else title,
-                    style = Immersive.BodyStrong.copy(fontSize = 15.sp, lineHeight = 19.sp),
+                    style = Immersive.BodyStrong.copy(fontSize = 14.5.sp, lineHeight = 18.sp),
+                    color = Immersive.Text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.titleMarquee(iterations = 1),
@@ -177,20 +176,18 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
                 if (!adPlaying) {
                     Text(
                         text = singer,
-                        style = Immersive.Subhead.copy(lineHeight = 16.sp),
-                        color = miniTint.copy(alpha = 0.80f),
+                        style = Immersive.Subhead.copy(fontSize = 13.sp, lineHeight = 16.sp),
+                        color = Color.White.copy(alpha = 0.60f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.titleMarquee(iterations = 1),
                     )
                 }
             }
         }
-        // The spinner and the button hand over in a short fade, not in one frame.
         com.music.spotui.ui.components.LoadedFade(buffering) { loading ->
         if (loading) {
             Box(Modifier.size(GLYPH_SLOT), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Immersive.Text, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                CircularProgressIndicator(color = Immersive.Text, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
             }
         } else {
             val playSource = remember { MutableInteractionSource() }
@@ -210,10 +207,10 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
             ) {
                 com.music.spotui.ui.components.GlyphSwap(playing) { on ->
                     Icon(
-                        imageVector = if (on) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        painter = androidx.compose.ui.res.painterResource(if (on) R.drawable.ic_bc_pause else R.drawable.ic_bc_play),
                         contentDescription = stringResource(if (on) R.string.immersive_player_pause else R.string.immersive_player_play),
                         tint = Immersive.Text,
-                        modifier = Modifier.size(GLYPH_SIZE).graphicsLayer {
+                        modifier = Modifier.size(26.dp).graphicsLayer {
                             scaleX = playScale
                             scaleY = playScale
                         },
@@ -247,14 +244,14 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Rounded.SkipNext,
+                painter = androidx.compose.ui.res.painterResource(R.drawable.ic_bc_next),
                 contentDescription = stringResource(R.string.immersive_player_next),
                 tint = Immersive.Text,
-                modifier = Modifier.size(GLYPH_SIZE).graphicsLayer {
+                modifier = Modifier.size(25.dp).graphicsLayer {
                     val s = nextPressScale * nextKickPop.value
                     translationX = nextKickX.value.dp.toPx()
                     scaleX = s
-                    scaleY = s
+                    scaleY = s * 0.85f
                 },
             )
         }

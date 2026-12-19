@@ -2,9 +2,15 @@ package com.music.spotui.data.api
 
 import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.LyricWord
+import com.music.spotui.data.entity.Lyrics
+import com.music.spotui.data.entity.LyricsColors
+import com.music.spotui.extensions.LyricsMerge
+import com.music.spotui.ui.look.fullArtworkBlurRadius
 import com.music.spotui.ui.look.toSwept
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -144,5 +150,86 @@ class LyricsBitChordParityTest {
         assertNotNull(parsedElrc)
         assertTrue(parsedElrc!!.wordSynced)
         assertEquals("Sing along", parsedElrc.lines.single().text)
+    }
+
+    @Test
+    fun zeroDurationWordStampsAreRankedBelowRealSyllableDurations() {
+        val zeroDurationSpotify = Lyrics(
+            synced = true,
+            wordSynced = true,
+            lines = listOf(
+                LyricLine(
+                    timeMs = 1_000L,
+                    text = "Hold on",
+                    words = listOf(
+                        LyricWord(1_000L, 1_000L, "Hold "),
+                        LyricWord(1_800L, 1_800L, "on"),
+                    ),
+                ),
+            ),
+        )
+        val realTtml = Lyrics(
+            synced = true,
+            wordSynced = true,
+            lines = listOf(
+                LyricLine(
+                    timeMs = 1_000L,
+                    text = "Hold on",
+                    sungUntilMs = 3_400L,
+                    words = listOf(
+                        LyricWord(1_000L, 1_750L, "Hold "),
+                        LyricWord(1_800L, 3_400L, "on"),
+                    ),
+                ),
+            ),
+        )
+        assertFalse(LyricsApi.hasRealWordDurations(zeroDurationSpotify))
+        assertTrue(LyricsApi.hasRealWordDurations(realTtml))
+        assertTrue(LyricsMerge.rank(realTtml) > LyricsMerge.rank(zeroDurationSpotify))
+
+        val spotifyCompleteNoDurations = zeroDurationSpotify.copy(
+            provider = "Musixmatch",
+            colors = LyricsColors(1, 2, 3),
+            uncapped = true,
+        )
+        val extWithDurations = realTtml.copy(provider = "LyricsPlus")
+        val chosen = LyricsMerge.choose(spotifyCompleteNoDurations, extWithDurations)
+        assertNotNull(chosen)
+        assertEquals("LyricsPlus", chosen!!.provider)
+        assertEquals(LyricsColors(1, 2, 3), chosen.colors)
+    }
+
+    @Test
+    fun lyricsPlusInsertsWordBoundarySpacesWhenPartFlagEndsWord() {
+        val payload = JSONObject().put(
+            "lyrics",
+            JSONArray().put(
+                JSONObject()
+                    .put("time", 1_000L)
+                    .put("duration", 2_200L)
+                    .put(
+                        "syllabus",
+                        JSONArray()
+                            .put(JSONObject().put("time", 1_000L).put("duration", 400L).put("text", "nev").put("part", true))
+                            .put(JSONObject().put("time", 1_400L).put("duration", 500L).put("text", "er").put("part", false))
+                            .put(JSONObject().put("time", 1_900L).put("duration", 1_300L).put("text", "gonna").put("part", false)),
+                    ),
+            ),
+        )
+        val parsed = LyricsApi.lyricsPlusLines(payload)
+        assertNotNull(parsed)
+        val line = parsed!!.lines.single()
+        assertEquals("never gonna", line.text)
+        val swept = line.toSwept()
+        assertEquals(listOf("never", "gonna"), swept.words.map { it.text })
+        assertEquals(2, swept.words[0].syllables.size)
+        assertEquals(1_900L to 3_200L, swept.words[1].let { it.startMs to it.endMs })
+    }
+
+    @Test
+    fun fullArtworkBlurRadiusMatchesBitChordFormula() {
+        assertEquals(10, fullArtworkBlurRadius(128, 128))
+        assertEquals(8, fullArtworkBlurRadius(128, 96))
+        assertEquals(2, fullArtworkBlurRadius(16, 16))
     }
 }

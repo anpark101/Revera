@@ -39,9 +39,9 @@ import com.music.spotui.ui.components.spotifyImageUrl
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.look.rememberReduceMotion
 
-/** The hairline every cover carries, so a cover with light edges does not dissolve into the page. */
+/** BitChord's 0.5.dp cover hairline (`Common.kt` `thumbnailBorder`), so light covers stay crisp. */
 fun Modifier.immersiveThumbnailBorder(shape: Shape): Modifier =
-    this.border(width = 1.dp, color = Color.White.copy(alpha = 0.12f), shape = shape)
+    this.border(width = 0.5.dp, color = Color.White.copy(alpha = 0.10f), shape = shape)
 
 /**
  * A cover (album, playlist, artist, show) from [url], clipped to [shape] with the thumbnail

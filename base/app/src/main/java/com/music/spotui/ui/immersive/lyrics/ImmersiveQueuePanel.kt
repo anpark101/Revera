@@ -12,6 +12,8 @@
  */
 package com.music.spotui.ui.immersive.lyrics
 import app.myspoti.host.android.AppLog
+import com.music.spotui.di.Haptics
+import com.music.spotui.ui.immersive.player.chromeRim
 
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -688,7 +690,7 @@ private fun QueueHeader(
     }
 }
 
-/** A round toggle: lit white when on, a quiet disc when off. */
+/** BitChord's `QueuePlaybackPill`: luminous white disc when active, frosted glass rim disc when off. */
 @Composable
 private fun QueueToggle(icon: ImageVector, description: String, on: Boolean, onClick: () -> Unit) {
     Box(
@@ -696,10 +698,14 @@ private fun QueueToggle(icon: ImageVector, description: String, on: Boolean, onC
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
-            .background(if (on) Color.White else Color.White.copy(alpha = 0.14f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+            .background(if (on) Color.White.copy(alpha = 0.86f) else Color.White.copy(alpha = 0.14f))
+            .then(if (!on) Modifier.chromeRim(CircleShape, width = 0.65.dp) else Modifier)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                Haptics.click()
+                onClick()
+            },
     ) {
-        Icon(icon, contentDescription = description, tint = if (on) Color.Black else Color.White, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = description, tint = if (on) Color(0xFF121216) else Color.White, modifier = Modifier.size(20.dp))
     }
 }
 

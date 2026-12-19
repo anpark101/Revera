@@ -3990,20 +3990,21 @@ object SongPlayer {
                 return LyricSample(
                     rawPositionMs = nativeSnap.positionMs,
                     sampledAtNanos = nativeSnap.sampledAtNanos,
-                    hasNanosAnchor = true,
+                    hasNanosAnchor = nativeSnap.sampledAtNanos != 0L,
                     playing = nativeSnap.playing && !nativeSnap.buffering,
                     rate = if (isEpisode) _speed.value.coerceIn(0.5, 3.5).toFloat() else nativeSnap.speed,
                     discontinuity = lyricDiscontinuityCounter + (nativeSnap.discontinuity shl 20),
-                    fromHardwareClock = true,
+                    fromHardwareClock = nativeSnap.sampledAtNanos != 0L,
                 )
             }
         }
         val moving = playing && !isBuffering
         val rate = if (isEpisode) _speed.value.coerceIn(0.5, 3.5).toFloat() else 1f
         val anchorNanos = positionAtNanos
+        val nowNanos = System.nanoTime()
         return LyricSample(
             rawPositionMs = if (anchorNanos != 0L) positionMs else getCurrentPosition(),
-            sampledAtNanos = anchorNanos,
+            sampledAtNanos = if (anchorNanos != 0L) anchorNanos else nowNanos,
             hasNanosAnchor = anchorNanos != 0L,
             playing = moving,
             rate = rate,

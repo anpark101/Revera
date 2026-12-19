@@ -1,8 +1,13 @@
 package com.music.spotui.ui.immersive.pages
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,14 +35,21 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.immersiveClickable
@@ -219,7 +231,7 @@ internal fun ImmersiveGroupRow(
     }
 }
 
-/** A row with a switch at its end; the whole row toggles. */
+/** A row with BitChord's iOS 26 switch (`IosSwitch.kt`) at its end; the whole row toggles. */
 @Composable
 internal fun ImmersiveSwitchRow(
     title: String,
@@ -229,11 +241,20 @@ internal fun ImmersiveSwitchRow(
     enabled: Boolean = true,
     detailColor: Color = Immersive.TextSecondary,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChecked)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Switch,
+                onValueChange = onChecked,
+            )
             .heightIn(min = 52.dp)
             .padding(horizontal = GroupSeparatorInset, vertical = 10.dp),
     ) {
@@ -244,20 +265,65 @@ internal fun ImmersiveSwitchRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = null,
-            enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Immersive.Accent,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFF3A3A3F),
-                uncheckedBorderColor = Color.Transparent,
-                disabledCheckedTrackColor = Immersive.Accent.copy(alpha = 0.4f),
-                disabledUncheckedTrackColor = Color(0xFF2A2A2E),
-                disabledUncheckedBorderColor = Color.Transparent,
-            ),
+        ImmersiveIosSwitch(checked = checked, pressed = pressed, enabled = enabled)
+    }
+}
+
+private val IosSwitchTrackWidth = 58.dp
+private val IosSwitchTrackHeight = 28.dp
+private val IosSwitchThumbWidth = 36.dp
+private val IosSwitchThumbHeight = 24.dp
+private val IosSwitchThumbPadding = 2.dp
+
+/**
+ * BitChord's `IosSwitch` (`app/src/main/java/com/music/bitchord/ui/components/IosSwitch.kt`):
+ * iOS 26 wide green capsule (`#30D158`) with a white pill thumb that stretches toward its
+ * destination while pressed and settles on a crisp spring.
+ */
+@Composable
+internal fun ImmersiveIosSwitch(
+    checked: Boolean,
+    pressed: Boolean = false,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val reduce = rememberReduceMotion()
+    val position by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = if (reduce) snap() else spring(dampingRatio = 0.78f, stiffness = 700f),
+        label = "iosSwitchThumb",
+    )
+    val stretch by animateFloatAsState(
+        targetValue = if (pressed && enabled) 1.16f else 1f,
+        animationSpec = if (reduce) snap() else spring(dampingRatio = 0.70f, stiffness = 900f),
+        label = "iosSwitchStretch",
+    )
+    val track by animateColorAsState(
+        targetValue = if (checked) Color(0xFF30D158) else Color(0xFF8E8E93).copy(alpha = 0.36f),
+        animationSpec = if (reduce) snap() else tween(180),
+        label = "iosSwitchTrack",
+    )
+    val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
+    Box(
+        modifier = modifier
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .size(IosSwitchTrackWidth, IosSwitchTrackHeight)
+            .clip(CircleShape)
+            .background(track),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .graphicsLayer {
+                    val travel = (IosSwitchTrackWidth - IosSwitchThumbWidth - IosSwitchThumbPadding * 2).toPx()
+                    val x = IosSwitchThumbPadding.toPx() + travel * position
+                    translationX = if (ltr) x else -x
+                    transformOrigin = TransformOrigin(if (checked == ltr) 1f else 0f, 0.5f)
+                    scaleX = stretch
+                }
+                .size(IosSwitchThumbWidth, IosSwitchThumbHeight)
+                .shadow(2.dp, CircleShape)
+                .background(Color.White, CircleShape),
         )
     }
 }

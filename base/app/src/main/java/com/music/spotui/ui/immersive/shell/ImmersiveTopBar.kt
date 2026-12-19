@@ -43,6 +43,11 @@ import com.music.spotui.ui.look.rememberReduceMotion
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import com.music.spotui.ui.components.titleMarquee
 import com.music.spotui.ui.components.wideClickable
@@ -380,48 +385,71 @@ fun LazyListScope.immersiveLargeTitle(
 /** The row of [ImmersiveFloatingHeader] under the status bar. */
 val ImmersiveHeaderContentHeight = 56.dp
 
-/** The rounded bottom corners of the top glass panel (the Immersive sheet radius). */
-private val HeaderCorner = 28.dp
-
-/** How far the glass panel extends above the screen, so only its bottom curve and rim are seen. */
-private val HeaderOverscan = 32.dp
-
-private val HeaderShape = RoundedCornerShape(bottomStart = HeaderCorner, bottomEnd = HeaderCorner)
+/** How far BitChord's progressive top blur feathers below the bar's bottom edge (`TopFadeBlur.kt`). */
+private val TopFadeTail = 22.dp
 
 /**
- * The glass panel of the top bar and the floating header: Liquid Glass (lens, live blur of the page
- * scrolling under it, rim, tint) or the frost on Android < 13 / with the switch off, in a shape
- * with rounded bottom corners and a square top. The panel is laid out [HeaderOverscan] taller than
- * its slot and shifted above the screen, so its top edge, rim and top corners are never visible
- * and the lens bends along the bottom curve only. It is a sibling of the page (never inside the
- * recorded node), so it cannot sample itself. [visible] (0..1, read in the draw phase) fades it in
- * as content scrolls under; with "reduce motion" it snaps instead.
+ * BitChord's progressive `TopFadeBlur`: instead of hanging a dark 28.dp rounded slab from the top
+ * of the window, blurs the scrolling page seamlessly under the floating glass circles and masks
+ * its bottom edge to transparent (`DstIn` eased foot fade from 0.58..1.0), so every page header
+ * floats effortlessly over content just like BitChord & Apple Music.
  */
 @Composable
 internal fun ImmersiveTopGlass(visible: () -> Float, modifier: Modifier, hazeState: HazeState?) {
     val page = LocalImmersiveBackdrop.current
     val reduce = rememberReduceMotion()
-    val overscan = with(LocalDensity.current) { HeaderOverscan.roundToPx() }
-    val shape = remember(overscan) { HeaderShape }
-    val glass = when {
+    val tailPx = with(LocalDensity.current) { TopFadeTail.roundToPx() }
+    val blurFill = when {
         page != null && hazeState != null && hazeState === LocalImmersiveHaze.current ->
-            Modifier.immersiveLiquidGlass(shape, page)
-        hazeState != null -> Modifier.clip(shape).immersiveFrost(hazeState, tint = Immersive.Page.copy(alpha = 0.55f))
-        else -> Modifier.background(Immersive.Page.copy(alpha = 0.94f), shape)
+            Modifier.immersiveLiquidGlass(
+                shape = RectangleShape,
+                page = page,
+                tint = Immersive.Page.copy(alpha = 0.48f),
+                lens = false,
+                rim = false,
+            )
+        hazeState != null ->
+            Modifier.immersiveFrost(hazeState, tint = Immersive.Page.copy(alpha = 0.62f))
+        else ->
+            Modifier.background(
+                Brush.verticalGradient(
+                    0.0f to Immersive.Page.copy(alpha = 0.94f),
+                    0.68f to Immersive.Page.copy(alpha = 0.72f),
+                    1.0f to Color.Transparent,
+                ),
+            )
     }
     Box(
         modifier
             .layout { measurable, c ->
-                val p = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(c.maxWidth, c.maxHeight + overscan))
-                layout(c.maxWidth, c.maxHeight) { p.place(0, -overscan) }
+                val p = measurable.measure(
+                    androidx.compose.ui.unit.Constraints.fixed(c.maxWidth, c.maxHeight + tailPx),
+                )
+                layout(c.maxWidth, c.maxHeight) { p.place(0, 0) }
             }
             .graphicsLayer {
                 val v = visible()
                 alpha = if (reduce) (if (v > 0.02f) 1f else 0f) else v
+                compositingStrategy = CompositingStrategy.Offscreen
             }
-            .then(glass),
+            .then(blurFill)
+            .drawFadeTail(),
     )
 }
+
+private fun Modifier.drawFadeTail(): Modifier =
+    this.drawWithContent {
+        drawContent()
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.00f to Color.Black,
+                0.56f to Color.Black,
+                0.80f to Color.Black.copy(alpha = 0.48f),
+                1.00f to Color.Transparent,
+            ),
+            blendMode = BlendMode.DstIn,
+        )
+    }
 
 /**
  * Where a page under [ImmersiveFloatingHeader] should start: just under the glass, with the gap

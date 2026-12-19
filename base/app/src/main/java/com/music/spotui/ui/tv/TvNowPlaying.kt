@@ -768,10 +768,24 @@ private fun TvPlayerScreenContent(
                 }
             },
     ) {
-        // Backdrop: pure black OLED or artwork-coloured mesh backdrop
-        if (display.playerBackdrop != TvPlayerBackdropStyle.OLED) {
-            MeshGradientBackground(palette = palette, trackKey = state.coverUrl, animated = state.playing)
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)))
+        // Backdrop: pure black OLED, BitChord FullArtworkBlurBackdrop, or ArtworkMeshBackdrop
+        when (display.playerBackdrop) {
+            TvPlayerBackdropStyle.OLED -> Unit
+            TvPlayerBackdropStyle.BLUR -> {
+                com.music.spotui.ui.look.FullArtworkBlurBackdrop(
+                    imageUrl = state.coverUrl.ifBlank { null },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            TvPlayerBackdropStyle.MESH -> {
+                com.music.spotui.ui.look.ArtworkMeshBackdrop(
+                    imageUrl = state.coverUrl.ifBlank { null },
+                    palette = palette,
+                    trackKey = state.coverUrl,
+                    portrait = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
 
         if (state.title.isBlank()) {

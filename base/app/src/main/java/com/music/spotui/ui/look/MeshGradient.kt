@@ -276,17 +276,37 @@ fun rememberArtworkColors(imageUrl: String?): MeshPalette {
     return palette
 }
 
+/** BitChord's 128px decode size for blurred artwork backdrops (`BlurredBackdrop.android.kt`). */
+private const val FULL_ARTWORK_BLUR_PX = 128
+
+/** BitChord's neutral fallback before artwork loads (`ArtworkMeshBackdrop.kt` `NoArtworkColor`). */
+private val NoArtworkColor = Color(0xFF121212)
+
+/** BitChord's overlap crossfade duration between blurred cover bitmaps (`FULL_BLUR_TRACK_FADE_MS`). */
+private const val FULL_BLUR_TRACK_FADE_MS = 320
+
+private val FullArtworkScrim = Brush.verticalGradient(
+    0.00f to Color.Black.copy(alpha = 0.34f),
+    0.52f to Color.Black.copy(alpha = 0.48f),
+    1.00f to Color.Black.copy(alpha = 0.64f),
+)
+
+private val ArtworkMeshScrim = Brush.verticalGradient(
+    0.00f to Color.Black.copy(alpha = 0.10f),
+    0.52f to Color.Black.copy(alpha = 0.20f),
+    1.00f to Color.Black.copy(alpha = 0.36f),
+)
+
 /**
- * BitChord's zero-RenderEffect pre-blurred cover backdrop: decodes a 96px copy once per track,
- * runs a fast 3-pass separable box blur on a background worker, caches the [androidx.compose.ui.graphics.ImageBitmap],
- * and composites it with a single hardware bilinear texture draw (zero per-frame GPU blur cost).
+ * Computes BitChord's exact separable box-blur radius for a decoded cover of [width] x [height]:
+ * `(min(w, h) / 12).coerceAtLeast(2)` (10px on 128px, preserving organic cover shapes and colour
+ * regions instead of homogenising the cover into a single flat colour).
  */
+internal fun fullArtworkBlurRadius(width: Int, height: Int): Int =
+    (min(width, height) / 12).coerceAtLeast(2)
+
 @Composable
-fun PreBlurredArtworkBackdrop(
-    imageUrl: String?,
-    fallbackPalette: MeshPalette,
-    modifier: Modifier = Modifier,
-) {
+fun rememberBlurredArtwork(imageUrl: String?): androidx.compose.ui.graphics.ImageBitmap? {
     val context = LocalContext.current
     var blurred by remember { mutableStateOf(imageUrl?.let { preBlurredCache.get(it) }) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -301,12 +321,13 @@ fun PreBlurredArtworkBackdrop(
             return@DisposableEffect onDispose { }
         }
         var job: kotlinx.coroutines.Job? = null
-        val target = loadArtwork(context, imageUrl, 96) { bitmap ->
+        val target = loadArtwork(context, imageUrl, FULL_ARTWORK_BLUR_PX) { bitmap ->
             if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@loadArtwork
             val copy = runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, true) }.getOrNull() ?: return@loadArtwork
             job = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
                 runCatching {
-                    boxBlurInPlace(copy, radius = 14, passes = 3)
+                    val radius = fullArtworkBlurRadius(copy.width, copy.height)
+                    boxBlurInPlace(copy, radius = radius, passes = 3)
                     val img = copy.asImageBitmap()
                     preBlurredCache.put(imageUrl, img)
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { blurred = img }
@@ -315,44 +336,139 @@ fun PreBlurredArtworkBackdrop(
         }
         onDispose { job?.cancel(); Glide.with(context.applicationContext).clear(target) }
     }
+    return blurred
+}
 
-    val baseColors = fallbackPalette.colors.ifEmpty { FallbackColors }
-    val c0 = baseColors.getOrElse(0) { FallbackColors[0] }
-    val c1 = baseColors.getOrElse(1) { FallbackColors[1] }
+/**
+ * BitChord's `FullBlurTrackFade`: keeps the outgoing blurred cover opaque underneath while the
+ * incoming cover fades 0 -> 1 over [FULL_BLUR_TRACK_FADE_MS] so track skips never dip through gray.
+ */
+@Composable
+private fun FullBlurTrackFade(
+    bitmap: androidx.compose.ui.graphics.ImageBitmap?,
+    modifier: Modifier = Modifier,
+    imageModifier: Modifier = Modifier,
+) {
+    val reduceMotion = rememberReduceMotion()
+    var current by remember { mutableStateOf(bitmap) }
+    var outgoing by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val fade = remember { Animatable(1f) }
 
+    LaunchedEffect(bitmap, reduceMotion) {
+        if (bitmap === current) return@LaunchedEffect
+        if (reduceMotion || current == null || bitmap == null) {
+            outgoing = null
+            current = bitmap
+            fade.snapTo(1f)
+        } else {
+            outgoing = current
+            current = bitmap
+            fade.snapTo(0f)
+            fade.animateTo(1f, tween(FULL_BLUR_TRACK_FADE_MS, easing = FastOutSlowInEasing))
+            outgoing = null
+        }
+    }
+
+    androidx.compose.foundation.layout.Box(modifier) {
+        outgoing?.let { prev ->
+            androidx.compose.foundation.Image(
+                bitmap = prev,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = imageModifier.fillMaxSize(),
+            )
+        }
+        current?.let { active ->
+            androidx.compose.foundation.Image(
+                bitmap = active,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = imageModifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = fade.value },
+            )
+        }
+    }
+}
+
+/**
+ * BitChord's `FullArtworkBlurBackdrop` (`ArtworkMeshBackdrop.kt` / `BlurredBackdrop.android.kt`):
+ * 128px cover blurred with 3-pass `min(w, h) / 12` box blur over `NoArtworkColor` (`#121212`),
+ * overlap-crossfaded over 320 ms, with a single `FullArtworkScrim` (`0.34 / 0.48 / 0.64` black).
+ */
+@Composable
+fun FullArtworkBlurBackdrop(
+    imageUrl: String?,
+    modifier: Modifier = Modifier,
+) {
+    val blurred = rememberBlurredArtwork(imageUrl)
     androidx.compose.foundation.layout.Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(c0.copy(alpha = 0.65f), c1.copy(alpha = 0.45f), Color(0xFF0A0A0C)))),
+            .background(NoArtworkColor),
     ) {
-        androidx.compose.animation.Crossfade(
-            targetState = blurred,
-            animationSpec = tween(420, easing = FastOutSlowInEasing),
-            label = "preBlurredBackdrop",
-        ) { bmp ->
-            if (bmp != null) {
-                androidx.compose.foundation.Image(
-                    bitmap = bmp,
-                    contentDescription = null,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
+        FullBlurTrackFade(
+            bitmap = blurred,
+            modifier = Modifier.fillMaxSize(),
+        )
         androidx.compose.foundation.layout.Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.Black.copy(alpha = 0.26f),
-                            Color.Black.copy(alpha = 0.36f),
-                            Color.Black.copy(alpha = 0.56f),
-                        ),
-                    ),
-                ),
+                .background(FullArtworkScrim),
         )
     }
+}
+
+/**
+ * BitChord's `ArtworkMeshBackdrop` (`PlayerTheme.DEFAULT`): luminous 4-colour mesh layered with a
+ * softly reflected 128px blurred cover so cover shapes and colour zones read naturally without
+ * washing into flat blocks.
+ */
+@Composable
+fun ArtworkMeshBackdrop(
+    imageUrl: String?,
+    palette: MeshPalette,
+    trackKey: Any? = null,
+    portrait: Boolean = true,
+    colorFadeMillis: Int = 1400,
+    modifier: Modifier = Modifier,
+) {
+    val blurred = rememberBlurredArtwork(imageUrl)
+    androidx.compose.foundation.layout.Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(NoArtworkColor),
+    ) {
+        MeshGradientBackground(
+            palette = palette,
+            trackKey = trackKey,
+            colorFadeMillis = colorFadeMillis,
+            modifier = Modifier.fillMaxSize(),
+        )
+        FullBlurTrackFade(
+            bitmap = blurred,
+            modifier = Modifier.fillMaxSize(),
+            imageModifier = Modifier.graphicsLayer {
+                scaleX = 1.32f
+                scaleY = if (portrait) -1.32f else 1.32f
+                alpha = 0.50f
+            },
+        )
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ArtworkMeshScrim),
+        )
+    }
+}
+
+@Composable
+fun PreBlurredArtworkBackdrop(
+    imageUrl: String?,
+    @Suppress("UNUSED_PARAMETER") fallbackPalette: MeshPalette,
+    modifier: Modifier = Modifier,
+) {
+    FullArtworkBlurBackdrop(imageUrl = imageUrl, modifier = modifier)
 }
 
 private fun boxBlurInPlace(bitmap: Bitmap, radius: Int, passes: Int) {

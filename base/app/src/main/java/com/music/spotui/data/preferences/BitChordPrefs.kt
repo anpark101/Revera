@@ -289,12 +289,13 @@ object KaraokePrefs {
 // ─────────────────────────────────────────────────────────────────────────────
 
 enum class PlayerBackdropStyle(val id: String, val label: String) {
-    MESH("mesh", "Mesh Gradient"),
+    DEFAULT("default", "Dynamic Artwork"),
     BLURRED_COVER("blurred_cover", "Artwork Blur"),
+    MESH("mesh", "Classic Mesh"),
     AMOLED_BLACK("amoled", "Pure Black (OLED)");
 
     companion object {
-        fun fromId(id: String?): PlayerBackdropStyle = entries.firstOrNull { it.id == id } ?: MESH
+        fun fromId(id: String?): PlayerBackdropStyle = entries.firstOrNull { it.id == id } ?: DEFAULT
     }
 }
 
@@ -314,9 +315,15 @@ object BitChordPlayerPrefs {
     private const val KEY_HIDE_HANDLE = "hide_player_handle"
     private const val KEY_DISABLE_CANVAS = "disable_looping_canvas"
     private const val KEY_PLAYBACK_HAPTICS = "playback_haptics"
+    private const val KEY_DISABLE_BLEND = "disable_blend_effects"
 
     var showNerdStats by mutableStateOf(
         safeAppPrefs()?.getBoolean(KEY_NERD_STATS, false) ?: false,
+    )
+        private set
+
+    var disableBlendEffects by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_DISABLE_BLEND, false) ?: false,
     )
         private set
 
@@ -405,6 +412,11 @@ object BitChordPlayerPrefs {
         bcPrefs(context).edit().putString(KEY_BACKDROP_STYLE, style.id).apply()
     }
 
+    fun setDisableBlendEffects(context: Context, on: Boolean) {
+        disableBlendEffects = on
+        bcPrefs(context).edit().putBoolean(KEY_DISABLE_BLEND, on).apply()
+    }
+
     fun setShowTotalDuration(context: Context, on: Boolean) {
         showTotalDuration = on
         bcPrefs(context).edit().putBoolean(KEY_SHOW_TOTAL_DURATION, on).apply()
@@ -474,6 +486,7 @@ object BitChordPlayerPrefs {
         val p = bcPrefs(context)
         showNerdStats = p.getBoolean(KEY_NERD_STATS, false)
         playerBackdropStyle = PlayerBackdropStyle.fromId(p.getString(KEY_BACKDROP_STYLE, null))
+        disableBlendEffects = p.getBoolean(KEY_DISABLE_BLEND, false)
         showTotalDuration = p.getBoolean(KEY_SHOW_TOTAL_DURATION, false)
         hideVolumeBar = p.getBoolean(KEY_HIDE_VOLUME_BAR, false)
         fullBleedArtwork = p.getBoolean(KEY_FULL_BLEED_ARTWORK, false)

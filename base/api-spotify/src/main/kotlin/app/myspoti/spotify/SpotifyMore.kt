@@ -433,11 +433,22 @@ class SpotifyTrackExtras(private val gql: Gql, private val bridge: Bridge, priva
         val synced = l.str("syncType") != "UNSYNCED"
         val lines = l.list("lines").map { line ->
             val start = line.long("startTimeMs") ?: 0
+            val lineEnd = line.long("endTimeMs")?.takeIf { it > start }
+            val rawSyllables = line.list("syllables")
+            val words = rawSyllables.mapIndexedNotNull { idx, s ->
+                val text = s.str("words") ?: return@mapIndexedNotNull null
+                val wStart = s.long("startTimeMs") ?: start
+                val explicitEnd = s.long("endTimeMs")?.takeIf { it > wStart }
+                // Only record endMs when Spotify actually supplies syllable end timestamps;
+                // leaving endMs null when omitted lets LyricsApi know these are zero-duration
+                // start-only stamps so true TTML/LyricsPlus syllable timings are preferred.
+                LyricsWord(startMs = wStart, text = text, endMs = explicitEnd)
+            }.ifEmpty { null }
             LyricsLine(
                 startMs = start,
-                endMs = line.long("endTimeMs")?.takeIf { it > 0 },
+                endMs = lineEnd,
                 text = line.str("words") ?: "",
-                words = line.list("syllables").mapNotNull { s -> s.str("words")?.let { LyricsWord(s.long("startTimeMs") ?: start, it) } }.ifEmpty { null },
+                words = words,
             )
         }.filter { it.text.isNotBlank() || synced }
         return Lyrics(lines, synced, l.str("language"), l.str("providerDisplayName") ?: l.str("provider"),

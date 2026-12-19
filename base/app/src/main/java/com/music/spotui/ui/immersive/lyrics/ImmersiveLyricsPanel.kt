@@ -891,8 +891,6 @@ private fun LyricsList(
     }
 }
 
-private const val BLUR_SWITCH_MS = 200
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PanelRow(
@@ -948,18 +946,15 @@ private fun PanelRow(
         else -> LINE_FALLOFF_ALPHA_PHONE
     }
     val step = abs(offset).coerceAtMost(falloff.lastIndex)
-    // Blur follows the line switch (focusLine), not the first word's start: the new line
-    // clears and the old one blurs back in the same short tween. Reduce motion drops blur.
-    val focusStep = (if (focusLine < 0) 0 else abs(index - focusLine))
-        .coerceAtMost(LINE_FALLOFF_BLUR.lastIndex)
-    // These three animate on every line change: they are read in the row's layer (see `shape`),
-    // so a line settling redraws the rows it touches without recomposing them and their text.
+    val blurStep = abs(offset).coerceAtMost(LINE_FALLOFF_BLUR.lastIndex)
+    // Match BitChord PlayerLyrics.kt: blur settles over LYRIC_SETTLE_MS (400 ms, LYRIC_EASING)
+    // keyed off the sung line (isActive / offset) rather than snapping 350–500 ms early on focusLine.
     val blur = animateDpAsState(
         targetValue = when {
-            !synced || !blurOk || browsing || isActive || tvFocused || (focusLine >= 0 && index == focusLine) -> 0.dp
-            else -> LINE_FALLOFF_BLUR[focusStep]
+            !synced || !blurOk || browsing || isActive || tvFocused -> 0.dp
+            else -> LINE_FALLOFF_BLUR[blurStep]
         },
-        animationSpec = tween(BLUR_SWITCH_MS, easing = LYRIC_EASING),
+        animationSpec = tween(LYRIC_SETTLE_MS, easing = LYRIC_EASING),
         label = "lyricBlur",
     )
     val lineAlpha = animateFloatAsState(
@@ -980,7 +975,15 @@ private fun PanelRow(
     }
 
     val appearance = com.music.spotui.ui.components.rememberLyricsAppearance()
-    val baseStyle = if (synced) Immersive.Lyric else Immersive.Lyric.copy(fontSize = 26.sp, lineHeight = 33.sp)
+    val baseStyle = if (synced) {
+        Immersive.Lyric
+    } else {
+        Immersive.Lyric.copy(
+            fontSize = 30.sp,
+            lineHeight = 38.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
+        )
+    }
     val tvActiveShadow = if (tvOptimized && isActive) Shadow(Color.Black.copy(alpha = 0.55f), Offset(0f, 2f), blurRadius = 8f) else null
     val style = baseStyle.copy(
         fontSize = baseStyle.fontSize * appearance.scale,
@@ -1190,13 +1193,13 @@ private fun PanelRow(
                 Text(
                     text = romanized,
                     style = secondaryStyle(ROMANIZATION_STYLE.copy(fontSize = ROMANIZATION_STYLE.fontSize * appearance.scale, lineHeight = ROMANIZATION_STYLE.lineHeight * appearance.scale), lane),
-                    color = Immersive.TextSecondary,
+                    color = Color.White.copy(alpha = 0.58f),
                     onTextLayout = { romLayout = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .revealBelow(romanizeReveal)
+                        .revealBelow(romanizeReveal, tuckDp = if (row.background == null) 4.dp else 0.dp)
                         .lyricParticles(romLayout, translationProgress, 0.dp)
-                        .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = if (shownTranslation != null) 10.dp else GLOW_ROOM),
+                        .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = if (shownTranslation != null) 8.dp else GLOW_ROOM),
                 )
             }
             if (shownTranslation != null) {
@@ -1204,11 +1207,11 @@ private fun PanelRow(
                 Text(
                     text = shownTranslation,
                     style = secondaryStyle(TRANSLATION_STYLE.copy(fontSize = TRANSLATION_STYLE.fontSize * appearance.scale, lineHeight = TRANSLATION_STYLE.lineHeight * appearance.scale), lane),
-                    color = Immersive.TextSecondary,
+                    color = Color.White.copy(alpha = 0.58f),
                     onTextLayout = { trLayout = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .revealBelow(translateReveal)
+                        .revealBelow(translateReveal, tuckDp = if (row.background == null && romanized == null) 4.dp else 0.dp)
                         .lyricParticles(trLayout, translationProgress, 0.dp)
                         .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = GLOW_ROOM),
                 )
@@ -1237,15 +1240,20 @@ private fun ShareBar(canShare: Boolean, onCancel: () -> Unit, onShare: () -> Uni
     }
 }
 
-/** A translated line: well below the lyric's 30 sp, so the sung words stay the focus. */
-private val TRANSLATION_STYLE = Immersive.Lyric.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
+/** A translated line: BitChord's 20 sp / 26 sp SemiBold at 0.58 alpha, tucked slightly under the sung line. */
+private val TRANSLATION_STYLE = Immersive.Lyric.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.W700)
 
-/** A romanized line: a translation's size, in italics as a transliteration is set, so the two never read alike. */
-private val ROMANIZATION_STYLE = TRANSLATION_STYLE.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+/** A romanized line: a translation's size, in italics so transliteration and translation never read alike. */
+private val ROMANIZATION_STYLE = Immersive.Lyric.copy(
+    fontSize = 20.sp,
+    lineHeight = 26.sp,
+    fontWeight = androidx.compose.ui.text.font.FontWeight.W600,
+    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+)
 
-/** The backing vocals: a little smaller than a translation, and drawn dimmer still (see [PanelBackground]). */
-private val BACKGROUND_STYLE = Immersive.Lyric.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
-private const val BACKGROUND_ALPHA = 0.7f
+/** Backing vocals: BitChord's 21 sp / 26 sp SemiBold at 0.52 alpha. */
+private val BACKGROUND_STYLE = Immersive.Lyric.copy(fontSize = 21.sp, lineHeight = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.W700)
+private const val BACKGROUND_ALPHA = 0.52f
 
 /** [base] set at the end of the row for the second singer of a duet, at its start otherwise. */
 private fun secondaryStyle(base: TextStyle, lane: Boolean?): TextStyle =
@@ -1406,20 +1414,14 @@ private fun PanelVoice(
     lane: Boolean?,
     modifier: Modifier = Modifier,
 ) {
-    // The line being sung is white; every other one takes a quieter white. Faded across the
-    // handover rather than cut, so a line warms as it is reached and cools as it is left.
-    // Lyrics with no timing have no line being sung, and stay white throughout.
-    val baseTone = com.music.spotui.ui.components.rememberLyricsAppearance().color(Color.White)
-    val color by animateColorAsState(
-        targetValue = if (isActive || !synced) baseTone else baseTone.copy(alpha = 0.62f),
-        label = "lyricLineColor",
-    )
+    // Match BitChord PlayerLyrics.kt: PanelVoice draws in constant baseTone (Color.White) so
+    // the row's own lineAlpha + UNSUNG_ALPHA own the brightness hierarchy without double-dimming
+    // or spring-snapping on top of LYRIC_SETTLE_MS.
+    val color = com.music.spotui.ui.components.rememberLyricsAppearance().color(Color.White)
     if (row.isWordSynced && synced) {
-        // Every word-synced line goes through the sweep, not just the playing one — a line
-        // already sung is fully revealed and one still to come is not, which falls out of the
-        // same arithmetic. Animating the tail lets a finished line close up as it dims away.
         val tail by animateFloatAsState(
             targetValue = if (sung) 1f else UNSUNG_ALPHA,
+            animationSpec = tween(LYRIC_SETTLE_MS, easing = LYRIC_EASING),
             label = "lyricTail",
         )
         SweptLyricLine(
@@ -1437,11 +1439,9 @@ private fun PanelVoice(
             laneLocked = lane != null,
         )
     } else {
-        // No word timings, so there is no sweep to light the words as they are sung: the line
-        // lights whole, the moment it starts, and holds itself back at the same dim a swept
-        // line's unsung words sit at until then.
         val lit by animateFloatAsState(
             targetValue = if (!synced || sung || isActive) 1f else UNSUNG_ALPHA,
+            animationSpec = tween(LYRIC_SETTLE_MS, easing = LYRIC_EASING),
             label = "lyricLit",
         )
         Text(
@@ -1468,32 +1468,37 @@ private fun PanelBackground(
     lane: Boolean?,
     modifier: Modifier = Modifier,
 ) {
-    val color by animateColorAsState(
-        targetValue = com.music.spotui.ui.components.rememberLyricsAppearance().color(if (isActive || !synced) Color.White else Immersive.TextSecondary.copy(alpha = 0.85f)),
-        label = "lyricBackgroundColor",
-    )
+    val color = com.music.spotui.ui.components.rememberLyricsAppearance().color(Color.White)
     val dimmer = modifier.graphicsLayer { alpha = BACKGROUND_ALPHA }
     val swept = row.backgroundSwept
     if (swept != null && synced) {
-        val tail by animateFloatAsState(if (sung) 1f else UNSUNG_ALPHA, label = "lyricBackgroundTail")
+        val tail by animateFloatAsState(
+            targetValue = if (sung) 1f else UNSUNG_ALPHA,
+            animationSpec = tween(LYRIC_SETTLE_MS, easing = LYRIC_EASING),
+            label = "lyricBackgroundTail",
+        )
         SweptLyricLine(
             line = swept, clock = clock, style = style, dimAlpha = tail, modifier = dimmer,
             rise = false, color = color, alignEnd = lane == true, laneLocked = lane != null,
         )
     } else {
-        val lit by animateFloatAsState(if (!synced || sung || isActive) 1f else UNSUNG_ALPHA, label = "lyricBackgroundLit")
+        val lit by animateFloatAsState(
+            targetValue = if (!synced || sung || isActive) 1f else UNSUNG_ALPHA,
+            animationSpec = tween(LYRIC_SETTLE_MS, easing = LYRIC_EASING),
+            label = "lyricBackgroundLit",
+        )
         Text(text = row.background.orEmpty(), style = style, color = color.copy(alpha = lit), modifier = dimmer)
     }
 }
 
 private const val BACKING_LEAD_MS = 220L
-private const val BACKING_OPEN_MS = 280
-private const val BACKING_CLOSE_MS = 240
+private const val BACKING_OPEN_MS = 400
+private const val BACKING_CLOSE_MS = 450
 private const val BACKING_REST_SCALE = 0.94f
 private const val BACKING_FADE_LEAD = 1.35f
 private val BACKING_RISE = 5.dp
-private const val SUB_LYRIC_OPEN_MS = 320
-private const val SUB_LYRIC_CLOSE_MS = 220
+private const val SUB_LYRIC_OPEN_MS = 460
+private const val SUB_LYRIC_CLOSE_MS = 260
 
 @Composable
 private fun rememberSubReveal(shown: Boolean, reduceMotion: Boolean, trackKey: String): State<Float> {
@@ -1510,13 +1515,14 @@ private fun rememberSubReveal(shown: Boolean, reduceMotion: Boolean, trackKey: S
     return progress.asState()
 }
 
-private fun Modifier.revealBelow(progress: State<Float>): Modifier = this.layout { measurable, constraints ->
+private fun Modifier.revealBelow(progress: State<Float>, tuckDp: Dp = 0.dp): Modifier = this.layout { measurable, constraints ->
     val placeable = measurable.measure(constraints)
     val open = progress.value
-    val height = (placeable.height * open).roundToInt()
+    val tuck = (tuckDp.toPx() * open).roundToInt()
+    val height = (placeable.height * open - tuck).roundToInt().coerceAtLeast(0)
     layout(placeable.width, height) {
         if (open > 0.001f) {
-            placeable.placeWithLayer(0, 0) {
+            placeable.placeWithLayer(0, -tuck) {
                 translationY = -placeable.height * (1f - open) * 0.6f
                 alpha = open * open
             }

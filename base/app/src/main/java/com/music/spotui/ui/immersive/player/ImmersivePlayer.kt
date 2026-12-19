@@ -690,7 +690,15 @@ fun ImmersivePlayer(
         val landscape = window.playerSideBySide(maxWidth, maxHeight)
         val sidePane = window.large && maxWidth >= SIDE_PANE_MIN_WIDTH
         val playerWidth = maxWidth
-        PlayerBackdrop(palette, outgoingPalette, blend, state.coverUrl, shownCoverUrl, portrait = !landscape)
+        PlayerBackdrop(
+            palette = palette,
+            outgoing = outgoingPalette,
+            blend = blend,
+            trackKey = state.coverUrl,
+            coverUrl = shownCoverUrl,
+            portrait = !landscape,
+            panelOpen = panel != Panel.NONE,
+        )
         if (canvasUrl != null) {
             com.music.spotui.ui.screens.CanvasVideo(
                 url = canvasUrl,
@@ -1123,20 +1131,46 @@ private fun PlayerBackdrop(
     trackKey: String,
     coverUrl: String = "",
     portrait: Boolean = false,
+    panelOpen: Boolean = false,
 ) {
     val activePalette = if (blend == null) palette else lerp(outgoing, palette, blend.progress())
+    val imageUrl = coverUrl.takeIf { it.isNotBlank() }
+    val reduceMotion = com.music.spotui.ui.look.rememberReduceMotion()
     when (com.music.spotui.data.preferences.BitChordPlayerPrefs.playerBackdropStyle) {
         com.music.spotui.data.preferences.PlayerBackdropStyle.AMOLED_BLACK -> {
             Box(Modifier.fillMaxSize().background(Color.Black))
         }
         com.music.spotui.data.preferences.PlayerBackdropStyle.BLURRED_COVER -> {
-            com.music.spotui.ui.look.PreBlurredArtworkBackdrop(
-                imageUrl = coverUrl.takeIf { it.isNotBlank() },
-                fallbackPalette = activePalette,
+            com.music.spotui.ui.look.FullArtworkBlurBackdrop(
+                imageUrl = imageUrl,
                 modifier = Modifier.fillMaxSize(),
             )
-            if (portrait) {
-                Box(Modifier.fillMaxSize().background(PortraitBackdropShade))
+        }
+        com.music.spotui.data.preferences.PlayerBackdropStyle.DEFAULT -> {
+            // BitChord PlayerTheme.DEFAULT: ArtworkMeshBackdrop on Now Playing, smoothly
+            // crossfading over 360 ms to FullArtworkBlurBackdrop when Lyrics or Queue opens.
+            val panelBlurAlpha by animateFloatAsState(
+                targetValue = if (panelOpen) 1f else 0f,
+                animationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else tween(360, easing = FastOutSlowInEasing),
+                label = "panelBackdropBlur",
+            )
+            if (panelBlurAlpha < 0.999f) {
+                com.music.spotui.ui.look.ArtworkMeshBackdrop(
+                    imageUrl = imageUrl,
+                    palette = activePalette,
+                    trackKey = trackKey,
+                    portrait = portrait,
+                    colorFadeMillis = if (blend == null) 1400 else 250,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (panelBlurAlpha > 0.001f) {
+                com.music.spotui.ui.look.FullArtworkBlurBackdrop(
+                    imageUrl = imageUrl,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = panelBlurAlpha },
+                )
             }
         }
         com.music.spotui.data.preferences.PlayerBackdropStyle.MESH -> {
@@ -1145,93 +1179,8 @@ private fun PlayerBackdrop(
                 trackKey = trackKey,
                 colorFadeMillis = if (blend == null) 1400 else 250,
             )
-            if (portrait && coverUrl.isNotBlank()) {
-                GlideImage(
-                    model = coverUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = 1.35f
-                            scaleY = -1.35f
-                            alpha = 0.44f
-                        },
-                    requestBuilderTransform = { it.override(96).transform(BackdropBlurTransformation) },
-                )
-            }
             if (portrait) {
                 Box(Modifier.fillMaxSize().background(PortraitBackdropShade))
-            }
-        }
-    }
-}
-
-private object BackdropBlurTransformation : com.bumptech.glide.load.resource.bitmap.BitmapTransformation() {
-    private val ID_BYTES = "revera.backdrop.blur.v1".toByteArray(Charsets.UTF_8)
-
-    override fun updateDiskCacheKey(messageDigest: java.security.MessageDigest) {
-        messageDigest.update(ID_BYTES)
-    }
-
-    override fun equals(other: Any?): Boolean = other === this
-    override fun hashCode(): Int = ID_BYTES.contentHashCode()
-
-    override fun transform(
-        pool: com.bumptech.glide.load.engine.bitmap_recycle.BitmapPool,
-        toTransform: android.graphics.Bitmap,
-        outWidth: Int,
-        outHeight: Int,
-    ): android.graphics.Bitmap {
-        val w = toTransform.width.coerceAtLeast(1)
-        val h = toTransform.height.coerceAtLeast(1)
-        val out = pool.get(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        val src = if (toTransform.config == android.graphics.Bitmap.Config.ARGB_8888) toTransform
-        else toTransform.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-        val a = IntArray(w * h)
-        val b = IntArray(w * h)
-        src.getPixels(a, 0, w, 0, 0, w, h)
-        if (src !== toTransform) src.recycle()
-        boxBlur(a, b, w, h, radius = 10)
-        boxBlur(b, a, w, h, radius = 10)
-        out.setPixels(a, 0, w, 0, 0, w, h)
-        return out
-    }
-
-    private fun boxBlur(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
-        val tmp = IntArray(w * h)
-        val div = radius * 2 + 1
-        for (y in 0 until h) {
-            val row = y * w
-            var sa = 0; var sr = 0; var sg = 0; var sb = 0
-            for (k in -radius..radius) {
-                val c = src[row + k.coerceIn(0, w - 1)]
-                sa += (c ushr 24) and 0xff; sr += (c ushr 16) and 0xff; sg += (c ushr 8) and 0xff; sb += c and 0xff
-            }
-            for (x in 0 until w) {
-                tmp[row + x] = ((sa / div) shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
-                val outC = src[row + (x - radius).coerceIn(0, w - 1)]
-                val inC = src[row + (x + radius + 1).coerceIn(0, w - 1)]
-                sa += ((inC ushr 24) and 0xff) - ((outC ushr 24) and 0xff)
-                sr += ((inC ushr 16) and 0xff) - ((outC ushr 16) and 0xff)
-                sg += ((inC ushr 8) and 0xff) - ((outC ushr 8) and 0xff)
-                sb += (inC and 0xff) - (outC and 0xff)
-            }
-        }
-        for (x in 0 until w) {
-            var sa = 0; var sr = 0; var sg = 0; var sb = 0
-            for (k in -radius..radius) {
-                val c = tmp[k.coerceIn(0, h - 1) * w + x]
-                sa += (c ushr 24) and 0xff; sr += (c ushr 16) and 0xff; sg += (c ushr 8) and 0xff; sb += c and 0xff
-            }
-            for (y in 0 until h) {
-                dst[y * w + x] = ((sa / div) shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
-                val outC = tmp[(y - radius).coerceIn(0, h - 1) * w + x]
-                val inC = tmp[(y + radius + 1).coerceIn(0, h - 1) * w + x]
-                sa += ((inC ushr 24) and 0xff) - ((outC ushr 24) and 0xff)
-                sr += ((inC ushr 16) and 0xff) - ((outC ushr 16) and 0xff)
-                sg += ((inC ushr 8) and 0xff) - ((outC ushr 8) and 0xff)
-                sb += (inC and 0xff) - (outC and 0xff)
             }
         }
     }
@@ -1293,16 +1242,19 @@ private fun RowScope.PlayerCredits(
             )
         }
         if (!state.adPlaying) {
-            val credit = com.music.spotui.ui.components.rememberArtistCredit(state.trackId, state.artist, tint.copy(alpha = 0.78f)) { a -> actions.openArtistRef(a) }
+            val blendOn = rememberChromeBlendEnabled()
+            val artistInk = if (blendOn) Color.White.copy(alpha = 0.64f) else tint.copy(alpha = 0.78f)
+            val credit = com.music.spotui.ui.components.rememberArtistCredit(state.trackId, state.artist, artistInk) { a -> actions.openArtistRef(a) }
             val lineScrolls = com.music.spotui.ui.components.rememberArtistLineScrolls(state.artist)
             Text(
                 text = credit?.takeIf { !lineScrolls.value } ?: androidx.compose.ui.text.AnnotatedString(state.artist),
                 style = Immersive.Title.copy(fontSize = 20.sp, lineHeight = lineH, fontWeight = FontWeight.W500),
-                color = tint.copy(alpha = 0.78f),
+                color = artistInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 onTextLayout = { if (it.hasVisualOverflow) lineScrolls.value = true },
                 modifier = Modifier
+                    .additiveChrome(blendOn)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { actions.openArtist() }
                     .titleMarquee(enabled = scrolls && lineScrolls.value, iterations = Int.MAX_VALUE),
             )
@@ -1312,8 +1264,8 @@ private fun RowScope.PlayerCredits(
     val actionsWidth by animateDpAsState(
         when {
             onCollapseLyrics != null -> 118.dp
-            onMore != null -> 76.dp
-            else -> 34.dp
+            onMore != null -> 72.dp
+            else -> 32.dp
         },
         tween(if (com.music.spotui.ui.look.rememberReduceMotion()) 0 else PANEL_TRAVEL_MS),
         label = "lyricsHeaderActionsWidth",

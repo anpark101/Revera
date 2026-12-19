@@ -339,7 +339,8 @@ object LyricsApi {
         val own = if (wordSync) wordFirst(track) else fromSpotify(track) ?: lineFallbacks(track)
         val answer = when {
             ext == null -> null
-            own != null && com.music.spotui.extensions.LyricsMerge.level(own) == 3 && com.music.spotui.extensions.LyricsMerge.isSpotifyComplete(own) &&
+            own != null && com.music.spotui.extensions.LyricsMerge.level(own) == 3 && hasRealWordDurations(own) &&
+                com.music.spotui.extensions.LyricsMerge.isSpotifyComplete(own) &&
                 LyricsExtras.hasBacks(own) -> { ext.cancel(); null }
             else -> {
                 // An extension's time counts from when its call runs, which can be a while behind its
@@ -378,11 +379,12 @@ object LyricsApi {
         private val dir: java.io.File? by lazy {
             runCatching {
                 val files = com.music.spotui.di.Graph.app.filesDir
-                // Drop older cache generations missing syllable / sungUntilMs / TTML span fixes.
+                // Drop older cache generations missing syllable / sungUntilMs / TTML span / Spotify zero-duration fixes.
                 java.io.File(files, "lyrics_cache1").takeIf { it.exists() }?.deleteRecursively()
                 java.io.File(files, "lyrics_cache2").takeIf { it.exists() }?.deleteRecursively()
                 java.io.File(files, "lyrics_cache3").takeIf { it.exists() }?.deleteRecursively()
-                java.io.File(files, "lyrics_cache4").also { it.mkdirs() }
+                java.io.File(files, "lyrics_cache4").takeIf { it.exists() }?.deleteRecursively()
+                java.io.File(files, "lyrics_cache5").also { it.mkdirs() }
             }.getOrNull()
         }
         private var writes = 0
@@ -538,71 +540,91 @@ object LyricsApi {
         return enriched
     }
 
+    /** True when at least one word carries a real sung duration (`endMs > startMs`), unlike Spotify's start-only stamps. */
+    internal fun hasRealWordDurations(lyrics: Lyrics): Boolean =
+        lyrics.lines.any { line -> line.words?.any { w -> w.endMs > w.startMs } == true }
+
     /**
-     * "Word by word" (the setting): the sources with each word's time come first — Spotify's own
-     * when it has them, then LyricsPlus, lrc.red and Kugou, asked together; the line-synced
-     * chain after them. Spotify's colours are kept whoever gives the words.
+     * "Word by word" (the setting): resolves ISRC up front via BiniLyrics (matching BitChord's
+     * LyricsRepository), races Apple Music / Musixmatch TTML & syllable providers with real word
+     * durations (lrc.red, BetterLyrics, LyricsPlus, BiniLyrics, AMLL, SimpMusic, NetEase, Kugou),
+     * and never lets zero-duration Spotify syllable stamps (`startMs == endMs`) preempt real
+     * duration-timed syllables. Spotify's `LyricsColors` are preserved whichever provider wins.
      */
     private suspend fun wordFirst(track: Track): Lyrics? = coroutineScope {
-        // The catalogues are asked with the full title: "Old Town Road - Remix" cut down to
-        // "Old Town Road" found the original (1:53), refused for its length (reported: lyrics
-        // not complete). The comparison still uses the title without its asides.
         val asked = track.title.trim()
         val title = cleanTitle(track.title)
         val artist = track.artist.substringBefore(",").trim()
         val durationMs = track.durationMs
         val durationSec = (durationMs / 1000).toInt()
-        val isrcBox = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val spotify = async { fromSpotify(track) }
+        val biniHitDeferred = async {
+            within(2_500L) { biniIdentify(asked, title, artist, track.album, durationMs) }
+        }
         val better = async { within(WORD_WAIT_MS) { asking("betterlyrics", track) { fromBetterLyrics(asked, artist, durationMs, track.album) } } }
-        val bini = async {
-            within(WORD_WAIT_MS) {
-                asking("binilyrics", track) {
-                    fromBiniLyrics(asked, title, artist, track.album, durationMs) {
-                        isrcBox.set(it)
-                        runCatching { com.music.spotui.extensions.Extensions.rememberIsrc(track.trackId, it) }
-                    }
-                }
-            }
-        }
-        val plus = async {
-            within(WORD_WAIT_MS) {
-                asking("lyricsplus", track) {
-                    fromLyricsPlus(asked, title, artist, durationMs, track.album, isrcBox.get())
-                }
-            }
-        }
-        val red = async {
-            runCatching { kotlinx.coroutines.withTimeoutOrNull(1_400L) { bini.await() } }
-            within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs, isrcBox.get()) } }
-        }
+        val amll = async { within(WORD_WAIT_MS) { asking("amll", track) { fromAmll(track.trackId) } } }
         val simp = async {
             val vid = ytmVideoId(track.trackId) ?: return@async null
             within(WORD_WAIT_MS) { asking("simpmusic", track) { fromSimpMusic(vid, durationSec) } }
         }
         val kugou = async { within(WORD_WAIT_MS) { asking("kugou", track) { fromKugou(title, artist, durationMs) } } }
-        // Hand-timed syllable by syllable by its community (CC0), found by the song's Spotify id.
-        val amll = async { within(WORD_WAIT_MS) { asking("amll", track) { fromAmll(track.trackId) } } }
         val netease = async { within(WORD_WAIT_MS) { asking("netease", track) { fromNetEaseWords(title, artist, durationMs) } } }
+
+        val biniHit = biniHitDeferred.await()
+        val isrc = biniHit?.isrc
+        if (!isrc.isNullOrBlank()) {
+            runCatching { com.music.spotui.extensions.Extensions.rememberIsrc(track.trackId, isrc) }
+        }
+        val red = async {
+            within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs, isrc) } }
+        }
+        val plus = async {
+            within(WORD_WAIT_MS) {
+                asking("lyricsplus", track) {
+                    fromLyricsPlus(asked, title, artist, durationMs, track.album, isrc)
+                }
+            }
+        }
+        val bini = async {
+            within(WORD_WAIT_MS) {
+                asking("binilyrics", track) {
+                    fromBiniLyricsHit(biniHit, asked, title, artist, track.album, durationMs)
+                }
+            }
+        }
+
         val sp = spotify.await()
-        // Only publish Spotify immediately when it is already word-synced: flashing coarse line
-        // lyrics for 300 ms before syllable-synced TTML arrives caused a visible jump & resync.
-        if (sp != null && sp.wordSynced && sp.uncapped) {
+        // Only publish Spotify immediately when it actually carries real syllable end durations;
+        // Spotify's standard `syllables` array omits `endTimeMs` (`startMs == endMs`), which
+        // forced SweptLyricModel to guess 700ms caps and made words sweep far too fast.
+        if (sp != null && sp.wordSynced && sp.uncapped && hasRealWordDurations(sp)) {
             showEarly(track, sp)
             kugou.cancel(); netease.cancel(); simp.cancel()
-            return@coroutineScope withBacks(sp, amll, better, bini, plus, red)
+            return@coroutineScope withBacks(sp, red, better, plus, bini, amll)
         }
-        // BitChord priority order: BetterLyrics -> BiniLyrics -> AMLL -> LyricsPlus -> lrc.red -> SimpMusic -> NetEase -> Kugou.
-        val words = (better.await()?.takeIf { it.wordSynced }
-            ?: bini.await()?.takeIf { it.wordSynced }
-            ?: amll.await()?.takeIf { it.wordSynced }
-            ?: plus.await()?.takeIf { it.wordSynced }
-            ?: red.await()?.takeIf { it.wordSynced }
-            ?: simp.await()?.takeIf { it.wordSynced }
-            ?: netease.await()?.takeIf { it.wordSynced }
-            ?: kugou.await())?.takeIf { it.wordSynced }
+
+        val candidates = listOf(red, better, plus, bini, amll, simp, netease, kugou)
+        var firstZeroDurWord: Lyrics? = null
+        var timedWords: Lyrics? = null
+        for (deferred in candidates) {
+            val cand = deferred.await()?.takeIf { it.wordSynced } ?: continue
+            if (hasRealWordDurations(cand)) {
+                timedWords = cand
+                break
+            } else if (firstZeroDurWord == null) {
+                firstZeroDurWord = cand
+            }
+        }
+        val words = timedWords ?: sp?.takeIf { it.wordSynced && it.uncapped } ?: firstZeroDurWord
         when {
-            words != null -> alignTo(words, sp).copy(colors = sp?.colors).let { withBacks(it, amll, better, bini, plus, red) }
+            words != null && words !== sp -> {
+                kugou.cancel(); netease.cancel(); simp.cancel()
+                alignTo(words, sp).copy(colors = sp?.colors).let { withBacks(it, red, better, plus, bini, amll) }
+            }
+            words != null -> {
+                kugou.cancel(); netease.cancel(); simp.cancel()
+                withBacks(words, red, better, plus, bini, amll)
+            }
             sp != null -> sp
             else -> simp.await() ?: lineFallbacks(track)
         }
@@ -673,12 +695,25 @@ object LyricsApi {
         val sp = runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.lyrics("spotify:track:${track.trackId}") }
             .onFailure { Log.d("LyricsApi", "spotify lyrics miss for ${track.trackId}: ${it.message}") }
             .getOrNull() ?: return null
+        return mapSpotifyLyrics(sp)
+    }
+
+    internal fun mapSpotifyLyrics(sp: app.myspoti.api.Lyrics): Lyrics? {
         if (sp.lines.isEmpty()) return null
         val bg = sp.background
         val text = sp.text
         val hi = sp.highlight
         return Lyrics(
-            lines = sp.lines.map { l -> LyricLine(l.startMs, l.text, l.words?.map { w -> LyricWord(w.startMs, w.startMs, w.text) }) },
+            lines = sp.lines.map { l ->
+                LyricLine(
+                    timeMs = l.startMs,
+                    text = l.text,
+                    words = l.words?.map { w ->
+                        LyricWord(w.startMs, (w.endMs ?: w.startMs).coerceAtLeast(w.startMs), w.text)
+                    },
+                    sungUntilMs = l.endMs?.takeIf { it > l.startMs },
+                )
+            },
             synced = sp.synced,
             language = sp.language,
             provider = sp.provider ?: "Spotify",
@@ -967,13 +1002,31 @@ object LyricsApi {
         val arr = o.optJSONArray("lyrics") ?: return null
         var translationLanguage: String? = null
         val lines = ArrayList<LyricLine>()
+        fun mapSyllables(objs: List<JSONObject>): List<LyricWord>? {
+            if (objs.isEmpty()) return null
+            val hasSpaces = objs.any { ' ' in it.optString("text") }
+            return objs.mapIndexed { idx, w ->
+                val t = w.optLong("time")
+                val rawText = w.optString("text")
+                val part = w.optBoolean("part", false)
+                val needsSpace = !hasSpaces && !part && idx < objs.lastIndex && rawText.isNotEmpty() &&
+                    !rawText.last().isWhitespace() && rawText.none { ch ->
+                        Character.UnicodeBlock.of(ch) in setOf(
+                            Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS,
+                            Character.UnicodeBlock.HIRAGANA,
+                            Character.UnicodeBlock.KATAKANA,
+                            Character.UnicodeBlock.HANGUL_SYLLABLES,
+                        )
+                    }
+                LyricWord(t, t + w.optLong("duration"), if (needsSpace) "$rawText " else rawText)
+            }.filter { it.text.isNotEmpty() }.takeIf { it.isNotEmpty() }
+        }
         for (i in 0 until arr.length()) {
             val l = arr.optJSONObject(i) ?: continue
             val syl = l.optJSONArray("syllabus")
             val all = syl?.let { s -> (0 until s.length()).mapNotNull { j -> s.optJSONObject(j) } }.orEmpty()
-            fun word(w: JSONObject): LyricWord { val t = w.optLong("time"); return LyricWord(t, t + w.optLong("duration"), w.optString("text")) }
-            var words = all.filterNot { it.optBoolean("isBackground") }.map(::word).takeIf { it.isNotEmpty() }
-            var back = all.filter { it.optBoolean("isBackground") }.map(::word).takeIf { it.isNotEmpty() }
+            var words = mapSyllables(all.filterNot { it.optBoolean("isBackground") })
+            var back = mapSyllables(all.filter { it.optBoolean("isBackground") })
             // A line of backing vocals only is a line of its own.
             if (words == null && back != null) { words = back; back = null }
             val text = words?.joinToString("") { it.text }?.trim() ?: l.optString("text").trim()
@@ -1169,14 +1222,15 @@ object LyricsApi {
     }
 
     // ── Word by word: BiniLyrics (Apple Music TTML + ISRC resolver from BitChord) ──
-    private fun fromBiniLyrics(
+    private data class BiniHit(val isrc: String?, val lyricsUrl: String?)
+
+    private fun biniIdentify(
         asked: String,
         title: String,
         artist: String,
         album: String,
         durationMs: Long,
-        onIsrc: (String) -> Unit = {},
-    ): Lyrics? {
+    ): BiniHit? {
         val dur = (durationMs / 1000).toInt()
         val url = buildString {
             append("https://lyrics-api.binimum.org/?track=").append(enc(asked))
@@ -1184,7 +1238,7 @@ object LyricsApi {
             if (album.isNotBlank()) append("&album=").append(enc(album))
             if (dur > 0) append("&duration=").append(dur)
         }
-        val body = httpGet(url, timeoutMs = 5000, provider = "binilyrics") ?: return null
+        val body = httpGet(url, timeoutMs = 4500, provider = "binilyrics") ?: return null
         val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return null
         val hit = (0 until results.length()).mapNotNull { results.optJSONObject(it) }.firstOrNull {
             sameSong(
@@ -1196,10 +1250,37 @@ object LyricsApi {
                 durationMs,
             )
         } ?: return null
-        hit.optString("isrc").takeIf { it.isNotBlank() }?.let(onIsrc)
-        val lyricsUrl = hit.optString("lyricsUrl").takeIf { it.isNotBlank() } ?: return null
+        return BiniHit(
+            isrc = hit.optString("isrc").takeIf { it.isNotBlank() },
+            lyricsUrl = hit.optString("lyricsUrl").takeIf { it.isNotBlank() },
+        )
+    }
+
+    private fun fromBiniLyricsHit(
+        preResolved: BiniHit?,
+        asked: String,
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+    ): Lyrics? {
+        val hit = preResolved ?: biniIdentify(asked, title, artist, album, durationMs) ?: return null
+        val lyricsUrl = hit.lyricsUrl ?: return null
         val ttml = httpGet(lyricsUrl, timeoutMs = 6000, provider = "binilyrics") ?: return null
         return parseTtml(ttml)?.copy(provider = "Apple Music · BiniLyrics")
+    }
+
+    private fun fromBiniLyrics(
+        asked: String,
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        onIsrc: (String) -> Unit = {},
+    ): Lyrics? {
+        val hit = biniIdentify(asked, title, artist, album, durationMs) ?: return null
+        hit.isrc?.let(onIsrc)
+        return fromBiniLyricsHit(hit, asked, title, artist, album, durationMs)
     }
 
     // ── Word by word: lrc.red (Apple Music TTML, found by ISRC) ──

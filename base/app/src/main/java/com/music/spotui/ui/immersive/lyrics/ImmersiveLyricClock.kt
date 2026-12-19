@@ -149,7 +149,7 @@ internal fun rememberLyricsPlayhead(
                 withFrameNanos { frameNanos ->
                     val system = System.nanoTime()
                     val now = if (abs(system - frameNanos) < SAME_CLOCK_NANOS) frameNanos else system
-                    val rawReading = Snapshot.withoutReadObservation { currentReading(true) }
+                    val rawReading = Snapshot.withoutReadObservation { currentReading(playing) }
                     val reading = rawReading.copy(
                         discontinuity = rawReading.discontinuity xor
                             (Snapshot.withoutReadObservation { head.discontinuity } shl 48),

@@ -316,6 +316,8 @@ private fun LyricLineText(
     /** Gets the time to play from: the start of the word tapped on a word-synced line. */
     onTap: ((Long) -> Unit)?,
     modifier: Modifier = Modifier,
+    nextLineMs: Long? = null,
+    clockState: androidx.compose.runtime.MutableLongState? = null,
     /** The line in Latin letters, shown under it (and under its backing vocals); null when it is off or there is none. */
     romanization: String? = null,
     /** The song has two singers: the second one's lines sit at the end of the row. */
@@ -331,11 +333,15 @@ private fun LyricLineText(
         1 -> shownPalette.text
         else -> shownPalette.highlight
     }
-    val color by animateColorAsState(target, tween(220), label = "lyricColor")
+    val color by animateColorAsState(
+        target,
+        tween(com.music.spotui.ui.look.LYRIC_SETTLE_MS, easing = com.music.spotui.ui.look.LYRIC_EASING),
+        label = "lyricColor",
+    )
     // Explained by Genius: a light dotted line under each row of the text.
     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     var pressAt by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    val swept = remember(line) { line.toSwept() }
+    val swept = remember(line, nextLineMs) { line.toSwept(nextLineMs) }
     val picked by animateFloatAsState(if (selected) 1f else 0f, tween(180), label = "lyricPicked")
     // Duet: the second voice at the end of the row (right in left-to-right), the first and the
     // lines sung together at the start. The text fills the row so its wrapped rows align as one block.
@@ -372,20 +378,30 @@ private fun LyricLineText(
     }
     Column(lineModifier) {
         val words = line.words
-        if (state == 0 && words != null && swept.isWordSynced) {
-            val clockState = remember { mutableLongStateOf(position()) }
-            clockState.longValue = position()
-            Box(Modifier.fillMaxWidth().then(underline)) {
+        if (state != 2 && words != null && swept.isWordSynced) {
+            val resolvedClock = clockState ?: remember { mutableLongStateOf(position()) }.also { it.longValue = position() }
+            val tail by animateFloatAsState(
+                targetValue = if (state < 0) 1f else com.music.spotui.ui.look.UNSUNG_ALPHA,
+                animationSpec = tween(com.music.spotui.ui.look.LYRIC_SETTLE_MS, easing = com.music.spotui.ui.look.LYRIC_EASING),
+                label = "inlineLyricTail",
+            )
+            val rowAlpha by animateFloatAsState(
+                targetValue = if (state == 0) 1f else 0.52f,
+                animationSpec = tween(com.music.spotui.ui.look.LYRIC_SETTLE_MS, easing = com.music.spotui.ui.look.LYRIC_EASING),
+                label = "inlineLyricRowAlpha",
+            )
+            Box(Modifier.fillMaxWidth().graphicsLayer { alpha = rowAlpha }.then(underline)) {
                 com.music.spotui.ui.look.SweptLyricLine(
                     line = swept,
-                    clock = clockState,
+                    clock = resolvedClock,
                     style = androidx.compose.ui.text.TextStyle(
                         fontSize = fontSize,
                         lineHeight = fontSize * 1.25f,
                         fontWeight = FontWeight.Bold,
                         textAlign = align,
                     ),
-                    dimAlpha = 0.42f,
+                    dimAlpha = tail,
+                    feather = state == 0,
                     color = shownPalette.highlight,
                     alignEnd = align == TextAlign.End,
                     laneLocked = duet && (line.voice == 1 || line.voice == 2),
@@ -523,12 +539,25 @@ fun LyricsScreen(
             .background(Color(0xFF0B0B0E))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
     ) {
-        com.music.spotui.ui.look.MeshGradientBackground(
-            palette = meshPalette,
-            modifier = Modifier.fillMaxSize(),
-            trackKey = "$trackId|$title",
-        )
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.24f)))
+        when (com.music.spotui.data.preferences.BitChordPlayerPrefs.playerBackdropStyle) {
+            com.music.spotui.data.preferences.PlayerBackdropStyle.AMOLED_BLACK -> {
+                Box(Modifier.fillMaxSize().background(Color.Black))
+            }
+            com.music.spotui.data.preferences.PlayerBackdropStyle.MESH -> {
+                com.music.spotui.ui.look.MeshGradientBackground(
+                    palette = meshPalette,
+                    modifier = Modifier.fillMaxSize(),
+                    trackKey = "$trackId|$title",
+                )
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.24f)))
+            }
+            else -> {
+                com.music.spotui.ui.look.FullArtworkBlurBackdrop(
+                    imageUrl = coverUrl.ifBlank { null },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
 
         Column(
             modifier = Modifier
@@ -954,6 +983,8 @@ fun InlineLyrics(
                         palette = palette,
                         fontSize = 22.sp * com.music.spotui.ui.components.rememberLyricsAppearance().scale,
                         position = position,
+                        nextLineMs = l.lines.getOrNull(i + 1)?.timeMs,
+                        clockState = head.clock,
                         translation = null,
                         onTap = null,
                         duet = l.hasDuet,

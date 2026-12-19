@@ -490,21 +490,26 @@ internal fun CurrentLyricLine(
             transitionSpec = {
                 val from = initialState
                 val to = targetState
+                // Match BitChord PlayerLyrics.kt CurrentLyricLine: adaptive fade (28% of line
+                // duration, clamped 160..700 ms) + 340 ms vertical slide-in.
+                val lineDur = ((to?.endMs ?: 0L) - (to?.startMs ?: 0L)).coerceAtLeast(0L)
+                val fadeMs = if (lineDur > 0L) (lineDur * 0.28f).toInt().coerceIn(160, 700) else 280
                 if (reduceMotion) {
                     fadeIn(tween(0)).togetherWith(fadeOut(tween(0)))
                 } else if (previewMaxLines >= 2 && from != null && to != null) {
                     val direction = to.index - from.index
                     if (kotlin.math.abs(direction) == 1) {
-                        (fadeIn(tween(260, easing = FastOutSlowInEasing)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { direction * it / previewMaxLines })
-                            .togetherWith(fadeOut(tween(260, easing = FastOutSlowInEasing)) + slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { -direction * it / previewMaxLines })
-                    } else fadeIn(tween(150)).togetherWith(fadeOut(tween(150)))
+                        (fadeIn(tween(fadeMs, easing = FastOutSlowInEasing)) + slideInVertically(tween(340, easing = FastOutSlowInEasing)) { direction * it / previewMaxLines })
+                            .togetherWith(fadeOut(tween(fadeMs, easing = FastOutSlowInEasing)) + slideOutVertically(tween(340, easing = FastOutSlowInEasing)) { -direction * it / previewMaxLines })
+                    } else fadeIn(tween(180)).togetherWith(fadeOut(tween(180)))
                 } else {
-                    slideInVertically(tween(320, easing = FastOutSlowInEasing)) { (it * 0.35f).toInt() }
+                    (fadeIn(tween(fadeMs, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(340, easing = FastOutSlowInEasing)) { (it * 0.42f).toInt() })
                         .togetherWith(
-                            fadeOut(tween(320, easing = FastOutSlowInEasing)) +
-                                slideOutVertically(tween(320, easing = FastOutSlowInEasing)) { -(it * 0.35f).toInt() },
+                            fadeOut(tween(fadeMs, easing = FastOutSlowInEasing)) +
+                                slideOutVertically(tween(340, easing = FastOutSlowInEasing)) { -(it * 0.42f).toInt() },
                         )
-                        .using(SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> tween(320, easing = FastOutSlowInEasing) }))
+                        .using(SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> tween(340, easing = FastOutSlowInEasing) }))
                 }
             },
             label = "currentLyricStrip",
@@ -589,6 +594,8 @@ internal fun CurrentLyricLine(
     }
 }
 
+private val SCRUBBER_LABEL_LIFT = (-9).dp
+
 @Composable
 internal fun PlayerScrubber(
     state: ImmersivePlayerState,
@@ -598,6 +605,7 @@ internal fun PlayerScrubber(
 ) {
     val scrub = rememberPlayerScrub(state.title, state.positionMs, state.durationMs)
     val frame = rememberFrameClock(state.playing && !state.buffering, fps = 15)
+    val blendOn = rememberChromeBlendEnabled()
     val tint = LocalPlayerTint.current
     Column(Modifier.fillMaxWidth().graphicsLayer { alpha = state.blend?.let { 0.3f + 0.7f * it.wordsAlpha() } ?: 1f }) {
         ThinSlider(
@@ -605,8 +613,10 @@ internal fun PlayerScrubber(
             onValueChange = scrub::drag,
             onValueChangeFinished = { scrub.release { onSeek((it * (state.seekLengthMs?.invoke() ?: state.durationMs)).toLong()) } },
             loading = state.buffering && !scrub.scrubbing,
-            activeColor = androidx.compose.ui.graphics.lerp(Color.White, tint, 0.30f).copy(alpha = 0.95f),
-            inactiveColor = tint.copy(alpha = 0.30f),
+            sheen = state.blend != null,
+            activeColor = if (blendOn) SliderChromeInk else androidx.compose.ui.graphics.lerp(Color.White, tint, 0.22f).copy(alpha = 0.95f),
+            inactiveColor = if (blendOn) VibrantChromeInk.copy(alpha = 0.34f) else tint.copy(alpha = 0.28f),
+            modifier = Modifier.vibrantChrome(blendOn),
         )
         PlayerScrubberReadout(
             times = { ScrubTimes(frame, scrub, state) },
@@ -648,12 +658,30 @@ internal fun PlayerScrubber(
     }
 }
 
-/** Keep the source below the times rather than layering a variable-width badge between them. */
+/**
+ * BitChord's single-row lifted scrubber readout (`SCRUBBER_LABEL_LIFT = -9.dp`):
+ * elapsed at start, quality/Mixing badge centred between, and remaining/total at end.
+ */
 @Composable
 internal fun PlayerScrubberReadout(times: @Composable () -> Unit, source: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    val blendOn = rememberChromeBlendEnabled()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val p = measurable.measure(constraints)
+                val lift = SCRUBBER_LABEL_LIFT.roundToPx()
+                layout(p.width, (p.height + lift).coerceAtLeast(0)) {
+                    p.place(0, lift)
+                }
+            }
+            .additiveChrome(blendOn),
+        contentAlignment = Alignment.Center,
+    ) {
         times()
-        source()
+        Box(Modifier.padding(horizontal = 56.dp), contentAlignment = Alignment.Center) {
+            source()
+        }
     }
 }
 
@@ -666,20 +694,25 @@ private fun ScrubTimes(
     frame.value
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val showTotal = com.music.spotui.data.preferences.BitChordPlayerPrefs.showTotalDuration
+    val blendOn = rememberChromeBlendEnabled()
+    val timeColor = if (blendOn) Color.White.copy(alpha = 0.62f) else LocalPlayerTint.current.copy(alpha = 0.72f)
     val shown = scrub.shown(state.positionMs(), state.durationMs)
     val duration = state.durationMs.coerceAtLeast(0L)
     val elapsed = (shown * duration).toLong()
     PlayerTimeLabels {
         Text(
             text = formatTime(elapsed),
-            style = Immersive.Caption,
-            color = LocalPlayerTint.current.copy(alpha = 0.72f),
+            style = Immersive.Caption.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+            color = timeColor,
         )
         Text(
             text = if (showTotal) formatTime(duration) else "-" + formatTime((duration - elapsed).coerceAtLeast(0L)),
-            style = Immersive.Caption,
-            color = LocalPlayerTint.current.copy(alpha = 0.72f),
-            modifier = Modifier.clickable {
+            style = Immersive.Caption.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+            color = timeColor,
+            modifier = Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
                 com.music.spotui.data.preferences.BitChordPlayerPrefs.setShowTotalDuration(ctx, !showTotal)
             },
         )
@@ -898,17 +931,30 @@ internal fun CircleGlyph(
     onClick: () -> Unit,
     active: Boolean = false,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 700f),
+        label = "circleGlyphScale",
+    )
     val discAlpha by animateFloatAsState(
-        targetValue = if (active) 0.40f else 0.24f,
+        targetValue = if (active) 0.24f else 0.12f,
         label = "glyphDisc",
     )
+    val blendOn = rememberChromeBlendEnabled()
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(32.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(CircleShape)
-            .background(LocalPlayerTint.current.copy(alpha = discAlpha))
+            .background(Color.White.copy(alpha = discAlpha))
+            .chromeRim(CircleShape, width = 0.65.dp)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
             ) {
                 Haptics.click()
@@ -924,8 +970,8 @@ internal fun CircleGlyph(
             Icon(
                 imageVector = glyph,
                 contentDescription = contentDescription,
-                tint = LocalPlayerTint.current,
-                modifier = Modifier.size(19.dp),
+                tint = if (active) Color.White else if (blendOn) Color.White.copy(alpha = 0.86f) else LocalPlayerTint.current,
+                modifier = Modifier.size(18.dp),
             )
         }
     }
@@ -1040,12 +1086,14 @@ private fun TransportGlyph(
         contentAlignment = Alignment.Center,
     ) {
         com.music.spotui.ui.components.GlyphSwap(iconRes) { res ->
+            val blendOn = rememberChromeBlendEnabled()
             Icon(
                 painter = painterResource(res),
                 contentDescription = contentDescription,
-                tint = Color.White,
+                tint = if (blendOn) BrightChromeInk else Color.White,
                 modifier = Modifier
                     .size(size)
+                    .vibrantChrome(blendOn)
                     .graphicsLayer {
                         val s = pressScale * kickPop.value
                         translationX = kickX.value.dp.toPx()
@@ -1061,14 +1109,19 @@ private val VOLUME_ROW_HEIGHT = 32.dp
 
 @Composable
 internal fun VolumeRow(volume: PlayerVolume) {
+    val blendOn = rememberChromeBlendEnabled()
+    val glyphTint = if (blendOn) VibrantChromeInk.copy(alpha = 0.78f) else LocalPlayerTint.current.copy(alpha = 0.5f)
     Row(
-        modifier = Modifier.fillMaxWidth().height(VOLUME_ROW_HEIGHT),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(VOLUME_ROW_HEIGHT)
+            .vibrantChrome(blendOn),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             Icons.AutoMirrored.Rounded.VolumeDown,
             contentDescription = stringResource(R.string.immersive_player_volume_down),
-            tint = LocalPlayerTint.current.copy(alpha = 0.5f),
+            tint = glyphTint,
             modifier = Modifier.size(20.dp),
         )
         Spacer(Modifier.width(10.dp))
@@ -1078,13 +1131,15 @@ internal fun VolumeRow(volume: PlayerVolume) {
             onValueChangeFinished = volume::release,
             idleHeight = 6.dp,
             activeHeight = 10.dp,
+            activeColor = if (blendOn) SliderChromeInk else Color.White.copy(alpha = 0.92f),
+            inactiveColor = if (blendOn) VibrantChromeInk.copy(alpha = 0.32f) else Color.White.copy(alpha = 0.26f),
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(10.dp))
         Icon(
             Icons.AutoMirrored.Rounded.VolumeUp,
             contentDescription = stringResource(R.string.immersive_player_volume_up),
-            tint = LocalPlayerTint.current.copy(alpha = 0.5f),
+            tint = glyphTint,
             modifier = Modifier.size(20.dp),
         )
     }
@@ -1103,7 +1158,8 @@ private fun Pill(content: @Composable androidx.compose.foundation.layout.RowScop
         modifier = Modifier
             .height(BOTTOM_ACTION_SIZE)
             .clip(CircleShape)
-            .background(LocalPlayerTint.current.copy(alpha = 0.12f))
+            .background(Color.White.copy(alpha = 0.12f))
+            .chromeRim(CircleShape, width = 0.65.dp)
             .animateContentSize(
                 animationSpec = spring(
                     dampingRatio = 0.82f,
@@ -1119,9 +1175,9 @@ private fun Pill(content: @Composable androidx.compose.foundation.layout.RowScop
 private fun PillDivider() {
     Box(
         Modifier
-            .width(1.dp)
-            .fillMaxHeight()
-            .background(LocalPlayerTint.current.copy(alpha = 0.20f)),
+            .width(0.75.dp)
+            .fillMaxHeight(0.58f)
+            .background(Color.White.copy(alpha = 0.16f)),
     )
 }
 
@@ -1134,11 +1190,12 @@ private fun PillSegment(
     highlighted: Boolean = false,
     width: Dp = PILL_SEGMENT_WIDTH,
 ) {
+    val blendOn = rememberChromeBlendEnabled()
     Box(
         modifier = Modifier
             .width(width)
             .height(BOTTOM_ACTION_SIZE)
-            .background(if (highlighted) LocalPlayerTint.current.copy(alpha = 0.14f) else Color.Transparent)
+            .background(if (highlighted) Color.White.copy(alpha = 0.86f) else Color.Transparent)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1149,7 +1206,11 @@ private fun PillSegment(
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        val tint = LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.72f)
+        val tint = when {
+            highlighted -> Color(0xFF121216)
+            blendOn -> Color.White.copy(alpha = CHROME_FULL_ALPHA)
+            else -> LocalPlayerTint.current.copy(alpha = 0.78f)
+        }
         if (icon != null) {
             Crossfade(
                 targetState = icon,
@@ -1176,11 +1237,13 @@ private fun BottomGlyph(
     onClick: () -> Unit,
     highlighted: Boolean = false,
 ) {
+    val blendOn = rememberChromeBlendEnabled()
     Box(
         modifier = Modifier
             .size(BOTTOM_ACTION_SIZE)
             .clip(CircleShape)
-            .background(if (highlighted) LocalPlayerTint.current.copy(alpha = 0.20f) else Color.Transparent)
+            .background(if (highlighted) Color.White.copy(alpha = 0.86f) else Color.Transparent)
+            .then(if (highlighted) Modifier.chromeRim(CircleShape, width = 0.65.dp) else Modifier.vibrantChrome(blendOn))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1194,7 +1257,11 @@ private fun BottomGlyph(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.84f),
+            tint = when {
+                highlighted -> Color(0xFF121216)
+                blendOn -> BrightChromeInk
+                else -> LocalPlayerTint.current.copy(alpha = 0.84f)
+            },
             modifier = Modifier.size(25.dp),
         )
     }

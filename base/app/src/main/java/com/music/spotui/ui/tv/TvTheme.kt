@@ -314,7 +314,8 @@ internal enum class TvAppearanceOption(val id: String, val label: String) {
 }
 
 internal enum class TvPlayerBackdropStyle(val id: String, val label: String) {
-    MESH("mesh", "Artwork Blur"),
+    MESH("mesh", "Dynamic Artwork"),
+    BLUR("blur", "Artwork Blur"),
     OLED("oled", "Pure Black");
 
     companion object {
