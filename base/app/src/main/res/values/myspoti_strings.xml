@@ -937,4 +937,14 @@
     <string name="settings_spatial_crossfeed_detail">Natural low-passed opposite-channel binaural crossfeed when Spatial Audio is active</string>
     <string name="settings_signal_path_title">Audio Signal Path</string>
     <string name="settings_signal_path_detail">Visual 5-stage pipeline showing Source, Decoder, Rate Matching, DSP, and Output Hardware</string>
+    <string name="settings_listen_together_title">Listen Together (Jam Party)</string>
+    <string name="settings_listen_together_detail">Host or join live 5-member NTP-synced WebSocket Jam listening rooms via invite link</string>
+    <string name="settings_network_proxy_title">Network Proxy (HTTP / SOCKS5)</string>
+    <string name="settings_network_proxy_detail">Route network traffic through HTTP, HTTPS, or SOCKS5 proxy servers with authentication</string>
+    <string name="settings_webdav_cloud_title">WebDAV Cloud Library &amp; Sync</string>
+    <string name="settings_webdav_cloud_detail">Stream lossless folders from Nextcloud or Synology WebDAV and sync Revera cloud backups</string>
+    <string name="settings_karaoke_scnet_title">4-Stem Neural Karaoke (SCNet)</string>
+    <string name="settings_karaoke_scnet_detail">On-device ONNX Runtime stem separation for Vocals, Drums, Bass, and Instruments</string>
+    <string name="settings_multi_canvas_title">Apple Music &amp; Community Animated Covers</string>
+    <string name="settings_multi_canvas_detail">Multi-provider editorial motion artwork and Community Canvas fallback</string>
 </resources>

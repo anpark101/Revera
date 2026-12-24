@@ -6,7 +6,6 @@
  */
 package com.music.spotui.automix
 
-import app.myspoti.automix.Harmonic
 import app.myspoti.automix.TrackAnalysis
 import app.myspoti.automix.segue.Clock
 import app.myspoti.automix.segue.KnotForm
@@ -216,7 +215,7 @@ object BitChordMixEngine {
         val beatLocked = outGrid != null && inGrid != null && abs(tempoRatio - 1.0) <= MAX_STRETCH_RATIO
 
         val hScore = if (outTrack.key in 0..23 && inTrack.key in 0..23) {
-            Harmonic.compatibility(outTrack.key, outTrack.keyStrength, inTrack.key, inTrack.keyStrength)
+            camelotCompatibility(outTrack.key, outTrack.keyStrength, inTrack.key, inTrack.keyStrength)
         } else 0.65
         val harmonicOk = !harmonicGate || hScore >= 0.42
 
@@ -614,5 +613,28 @@ object BitChordMixEngine {
             }
         }
         return Triple(low, mid, high)
+    }
+
+    internal fun camelotCompatibility(
+        keyA: Int,
+        strengthA: Double,
+        keyB: Int,
+        strengthB: Double,
+    ): Double {
+        if (keyA !in 0..23 || keyB !in 0..23 || strengthA < 0.35 || strengthB < 0.35) return 0.65
+        fun camelot(k: Int): Pair<Int, Boolean> {
+            val major = k < 12
+            val tonic = if (major) k else Math.floorMod(k - 12 + 3, 12)
+            return (Math.floorMod(tonic * 7 + 7, 12) + 1) to major
+        }
+        val (na, la) = camelot(keyA)
+        val (nb, lb) = camelot(keyB)
+        val dist = min(Math.floorMod(na - nb, 12), Math.floorMod(nb - na, 12)) + if (la != lb) 1 else 0
+        return when {
+            dist == 0 -> 1.0
+            dist == 1 -> 0.88
+            dist == 2 -> 0.52
+            else -> 0.22
+        }
     }
 }

@@ -947,6 +947,9 @@ object ReveraBackup {
         BC_PREF,
         "scrobble_prefs",
         "discord_rpc_prefs",
+        "bitchord_network_webdav",
+        "bitchord_listen_together",
+        "bitchord_canvas_prefs",
     )
 
     private val SECRET_KEYS = setOf(
@@ -955,6 +958,8 @@ object ReveraBackup {
         "lastfm_password",
         "listenbrainz_token",
         "discord_token",
+        "proxy_pass",
+        "webdav_pass",
     )
 
     data class Summary(val settingsCount: Int, val exportedAt: String)
@@ -964,27 +969,37 @@ object ReveraBackup {
         return "revera-backup-$stamp.json"
     }
 
+    fun exportJson(context: Context): String {
+        val (json, _) = buildExportJson(context)
+        return json
+    }
+
+    private fun buildExportJson(context: Context): Pair<String, Int> {
+        val root = JSONObject()
+        root.put("app", APP_TAG)
+        root.put("version", SCHEMA_VERSION)
+        root.put("exportedAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date()))
+        val filesObj = JSONObject()
+        var count = 0
+        for (fileName in BACKED_UP_FILES) {
+            val prefs = context.getSharedPreferences(fileName, Context.MODE_PRIVATE)
+            val entries = JSONObject()
+            for ((key, value) in prefs.all) {
+                if (key.startsWith("tok_") || key in SECRET_KEYS || value == null) continue
+                val typed = encodeTyped(value) ?: continue
+                entries.put(key, typed)
+                count++
+            }
+            filesObj.put(fileName, entries)
+        }
+        root.put("preferences", filesObj)
+        return root.toString(2) to count
+    }
+
     suspend fun exportTo(context: Context, target: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val root = JSONObject()
-            root.put("app", APP_TAG)
-            root.put("version", SCHEMA_VERSION)
-            root.put("exportedAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date()))
-            val filesObj = JSONObject()
-            var count = 0
-            for (fileName in BACKED_UP_FILES) {
-                val prefs = context.getSharedPreferences(fileName, Context.MODE_PRIVATE)
-                val entries = JSONObject()
-                for ((key, value) in prefs.all) {
-                    if (key in SECRET_KEYS || value == null) continue
-                    val typed = encodeTyped(value) ?: continue
-                    entries.put(key, typed)
-                    count++
-                }
-                filesObj.put(fileName, entries)
-            }
-            root.put("preferences", filesObj)
-            val bytes = root.toString(2).toByteArray(Charsets.UTF_8)
+            val (json, count) = buildExportJson(context)
+            val bytes = json.toByteArray(Charsets.UTF_8)
             context.contentResolver.openOutputStream(target, "wt")?.use { out ->
                 out.write(bytes)
                 out.flush()
@@ -993,38 +1008,45 @@ object ReveraBackup {
         }
     }
 
+    suspend fun importJson(context: Context, text: String): Int =
+        importSummaryFromJson(context, text).settingsCount
+
+    private suspend fun importSummaryFromJson(context: Context, text: String): Summary {
+        val root = JSONObject(text)
+        val app = root.optString("app")
+        require(app == APP_TAG || app == "bitchord") { "Not a valid Revera backup file" }
+        require(root.optInt("version", 1) <= SCHEMA_VERSION) { "Backup came from a newer version" }
+        val filesObj = root.optJSONObject("preferences") ?: JSONObject()
+        var applied = 0
+        for (fileName in BACKED_UP_FILES) {
+            val entries = filesObj.optJSONObject(fileName) ?: continue
+            val editor = context.getSharedPreferences(fileName, Context.MODE_PRIVATE).edit()
+            val keys = entries.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key.startsWith("tok_") || key in SECRET_KEYS) continue
+                val entry = entries.optJSONObject(key) ?: continue
+                if (applyTyped(editor, key, entry)) applied++
+            }
+            editor.apply()
+        }
+        withContext(Dispatchers.Main) {
+            UiScalePref.reload(context)
+            BitChordAudioPrefs.reload(context)
+            BitChordPlayerPrefs.reload(context)
+            PinnedPlaylistsPref.reload(context)
+            LockScreenPrefs.reload(context)
+            AppIconManager.reload(context)
+        }
+        return Summary(settingsCount = applied, exportedAt = root.optString("exportedAt"))
+    }
+
     suspend fun importFrom(context: Context, source: Uri): Result<Summary> = withContext(Dispatchers.IO) {
         runCatching {
             val text = context.contentResolver.openInputStream(source)?.use {
                 it.readBytes().toString(Charsets.UTF_8)
             } ?: error("Could not read backup file")
-            val root = JSONObject(text)
-            val app = root.optString("app")
-            require(app == APP_TAG || app == "bitchord") { "Not a valid Revera backup file" }
-            require(root.optInt("version", 1) <= SCHEMA_VERSION) { "Backup came from a newer version" }
-            val filesObj = root.optJSONObject("preferences") ?: JSONObject()
-            var applied = 0
-            for (fileName in BACKED_UP_FILES) {
-                val entries = filesObj.optJSONObject(fileName) ?: continue
-                val editor = context.getSharedPreferences(fileName, Context.MODE_PRIVATE).edit()
-                val keys = entries.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    if (key in SECRET_KEYS) continue
-                    val entry = entries.optJSONObject(key) ?: continue
-                    if (applyTyped(editor, key, entry)) applied++
-                }
-                editor.apply()
-            }
-            withContext(Dispatchers.Main) {
-                UiScalePref.reload(context)
-                BitChordAudioPrefs.reload(context)
-                BitChordPlayerPrefs.reload(context)
-                PinnedPlaylistsPref.reload(context)
-                LockScreenPrefs.reload(context)
-                AppIconManager.reload(context)
-            }
-            Summary(settingsCount = applied, exportedAt = root.optString("exportedAt"))
+            importSummaryFromJson(context, text)
         }
     }
 

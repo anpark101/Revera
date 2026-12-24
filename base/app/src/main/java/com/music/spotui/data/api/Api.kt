@@ -1232,8 +1232,10 @@ class Api constructor(
     suspend fun getCanvasUrl(trackId: String): String? {
         if (trackId.isBlank()) return null
         CanvasCache.map[trackId]?.let { return it.value }
-        if (!ready()) return null
-        val url = runCatching { api.extras.canvas("spotify:track:$trackId")?.videoUrl }.getOrNull()
+        val url = BitChordCanvasProviders.resolveForCurrentIfMatched(trackId) {
+            if (!ready()) null
+            else runCatching { api.extras.canvas("spotify:track:$trackId")?.videoUrl }.getOrNull()
+        }
         CanvasCache.map[trackId] = CanvasCache.Entry(url)
         return url
     }

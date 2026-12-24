@@ -278,6 +278,13 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_downloads), icon = Icons.Rounded.Download, chevron = true, onClick = { open(SettingsPage.Downloads) }) }
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_lyrics), icon = Icons.Rounded.Lyrics, chevron = true, onClick = { open(SettingsPage.Lyrics) }) }
         }
+        var showListenTogether by remember { mutableStateOf(false) }
+        var showProxySheet by remember { mutableStateOf(false) }
+        var showWebDavSheet by remember { mutableStateOf(false) }
+        val jamSnap = com.music.spotui.listentogether.ListenTogether.snapshot.collectAsStateWithLifecycle().value
+        if (showListenTogether) com.music.spotui.ui.components.ListenTogetherSheet(onDismiss = { showListenTogether = false })
+        if (showProxySheet) com.music.spotui.ui.components.NetworkProxySheet(onDismiss = { showProxySheet = false })
+        if (showWebDavSheet) com.music.spotui.ui.components.WebDavCloudSheet(onDismiss = { showWebDavSheet = false })
         immersiveGroup("more") {
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_display), icon = Icons.Rounded.Palette, chevron = true, onClick = { open(SettingsPage.Display) }) }
             if (!com.music.spotui.ui.tv.Tv.isTv(ctx)) row {
@@ -287,6 +294,37 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
                     icon = Icons.Rounded.Lock,
                     chevron = true,
                     onClick = { open(SettingsPage.LockScreen) },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = "Listen Together (Jam)",
+                    value = if (jamSnap != null) "Room ${jamSnap.code}" else "Idle",
+                    icon = Icons.Rounded.CastConnected,
+                    chevron = true,
+                    onClick = { showListenTogether = true },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = "Network Proxy",
+                    value = if (com.music.spotui.network.NetworkAndWebDavPrefs.proxyEnabled) {
+                        com.music.spotui.network.NetworkAndWebDavPrefs.proxyProtocol.name
+                    } else {
+                        "Off"
+                    },
+                    icon = Icons.Rounded.SignalCellularAlt,
+                    chevron = true,
+                    onClick = { showProxySheet = true },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = "WebDAV Cloud Library & Sync",
+                    value = if (com.music.spotui.network.WebDavConfig.isConfigured(com.music.spotui.network.NetworkAndWebDavPrefs.webDavUrl)) "Configured" else "Off",
+                    icon = Icons.Rounded.Storage,
+                    chevron = true,
+                    onClick = { showWebDavSheet = true },
                 )
             }
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_data), icon = Icons.Rounded.SignalCellularAlt, chevron = true, onClick = { open(SettingsPage.Data) }) }
@@ -1544,6 +1582,24 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                 ImmersiveSwitchRow(stringResource(R.string.canvas_wifi_only), checked = canvasWifiOnly,
                     onChecked = { canvasWifiOnly = it; com.music.spotui.data.preferences.setCanvasWifiOnly(ctx, it) },
                     detail = stringResource(R.string.canvas_wifi_only_detail))
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Apple Music & Community Animated Covers",
+                    checked = com.music.spotui.data.api.BitChordCanvasPrefs.multiProviderEnabled,
+                    onChecked = { com.music.spotui.data.api.BitChordCanvasPrefs.setMultiProvider(ctx, it) },
+                    detail = "Resolve Apple Music editorial motion artwork and Community Canvas when Spotify has none.",
+                )
+            }
+            if (com.music.spotui.data.api.BitChordCanvasPrefs.multiProviderEnabled) {
+                row {
+                    ImmersiveSwitchRow(
+                        title = "Prioritize Spotify Canvas",
+                        checked = com.music.spotui.data.api.BitChordCanvasPrefs.prioritizeSpotifyCanvas,
+                        onChecked = { com.music.spotui.data.api.BitChordCanvasPrefs.setPrioritizeSpotify(ctx, it) },
+                        detail = "Check Spotify Canvas before Apple Music motion artwork.",
+                    )
+                }
             }
             row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_music_video_title), checked = com.music.spotui.data.preferences.MusicVideoPref.on,

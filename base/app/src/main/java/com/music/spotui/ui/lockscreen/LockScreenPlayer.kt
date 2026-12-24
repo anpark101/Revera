@@ -186,7 +186,7 @@ fun LockScreenPlayer(
     val rawCover = song.coverUri.value
     val coverUrl = remember(rawCover) {
         val large = Covers.large(rawCover).orEmpty()
-        spotifyImageUrl(large).ifBlank { large }
+        spotifyImageUrl(large)?.takeIf { it.isNotBlank() } ?: large
     }
     val playing = song.playingState.value
     val songId = song.songId.value
@@ -724,8 +724,7 @@ private fun LockScreenClock(
                 lineHeight = 28.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.6).sp,
-                fontFeatureSettings = "case",
-                style = TextStyle(shadow = dateShadow),
+                style = TextStyle(shadow = dateShadow, fontFeatureSettings = "case"),
             )
             Text(
                 text = dateText,
@@ -998,7 +997,7 @@ private fun MediaCard(
                 color = if (blendEnabled) VibrantChromeInk else Color.White.copy(alpha = 0.60f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                fontFeatureSettings = "tnum",
+                style = TextStyle(fontFeatureSettings = "tnum"),
                 modifier = Modifier.vibrantChrome(blendEnabled),
             )
             ThinSlider(
@@ -1018,7 +1017,7 @@ private fun MediaCard(
                 color = if (blendEnabled) VibrantChromeInk else Color.White.copy(alpha = 0.60f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                fontFeatureSettings = "tnum",
+                style = TextStyle(fontFeatureSettings = "tnum"),
                 modifier = Modifier.vibrantChrome(blendEnabled),
             )
         }

@@ -105,6 +105,11 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_dolby_atmos_title, R.string.settings_dolby_atmos_detail, "Playback"),
         SettingsEntry(R.string.settings_spatial_crossfeed_title, R.string.settings_spatial_crossfeed_detail, "Playback"),
         SettingsEntry(R.string.settings_signal_path_title, R.string.settings_signal_path_detail, "Playback"),
+        SettingsEntry(R.string.settings_listen_together_title, R.string.settings_listen_together_detail, "Root"),
+        SettingsEntry(R.string.settings_network_proxy_title, R.string.settings_network_proxy_detail, "Root"),
+        SettingsEntry(R.string.settings_webdav_cloud_title, R.string.settings_webdav_cloud_detail, "Root"),
+        SettingsEntry(R.string.settings_karaoke_scnet_title, R.string.settings_karaoke_scnet_detail, "Playback"),
+        SettingsEntry(R.string.settings_multi_canvas_title, R.string.settings_multi_canvas_detail, "Display"),
     )
 
     val classic: List<SettingsEntry> = listOf(
@@ -186,6 +191,11 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_dolby_atmos_title, R.string.settings_dolby_atmos_detail, "0"),
         SettingsEntry(R.string.settings_spatial_crossfeed_title, R.string.settings_spatial_crossfeed_detail, "0"),
         SettingsEntry(R.string.settings_signal_path_title, R.string.settings_signal_path_detail, "0"),
+        SettingsEntry(R.string.settings_listen_together_title, R.string.settings_listen_together_detail, "6"),
+        SettingsEntry(R.string.settings_network_proxy_title, R.string.settings_network_proxy_detail, "6"),
+        SettingsEntry(R.string.settings_webdav_cloud_title, R.string.settings_webdav_cloud_detail, "6"),
+        SettingsEntry(R.string.settings_karaoke_scnet_title, R.string.settings_karaoke_scnet_detail, "0"),
+        SettingsEntry(R.string.settings_multi_canvas_title, R.string.settings_multi_canvas_detail, "4"),
     )
 
     /** Lower case, without accents, so "lecture" finds "Lecture" and "ecran" finds "écran". */

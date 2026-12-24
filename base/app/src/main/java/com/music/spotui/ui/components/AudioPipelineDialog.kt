@@ -138,7 +138,8 @@ fun AudioPipelineContent(
 
     val activeDsp = remember(
         bp.active,
-        EqualizerPref.presetId,
+        EqualizerPref.preset,
+        EqualizerPref.dynamicMode,
         BitChordAudioPrefs.karaokeEnabled,
         Spatial.current,
         BitChordAudioPrefs.loudnessNormalization,
@@ -426,8 +427,8 @@ fun AudioPipelineContent(
                     if (bp.active) {
                         add("Software DSP" to "100% Bypassed (Unscaled Integer Samples)")
                     } else {
-                        val eqPreset = EqualizerPref.presetId
-                        add("Equalizer" to if (Equalizer.current?.flat != false) "Flat (Bypassed)" else eqPreset.replaceFirstChar { it.uppercase() })
+                        val eqLabel = if (EqualizerPref.dynamicMode) "Dynamic Tone Pad" else EqualizerPref.preset.displayName
+                        add("Equalizer" to if (Equalizer.current?.flat != false) "Flat (Bypassed)" else eqLabel)
                         add(
                             "Sound Check" to if (LoudnessSpeakerGate.effectiveNormalizationActive()) {
                                 "Active (-14.5 LUFS Target)"

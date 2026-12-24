@@ -588,6 +588,20 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { canvasWifiOnly = it; com.music.spotui.data.preferences.setCanvasWifiOnly(ctx, it) },
             )
             OptionRow(
+                label = "Apple Music & Community Animated Covers",
+                detail = "Resolve Apple Music editorial motion artwork and Community Canvas when Spotify has none.",
+                checked = com.music.spotui.data.api.BitChordCanvasPrefs.multiProviderEnabled,
+                onChecked = { com.music.spotui.data.api.BitChordCanvasPrefs.setMultiProvider(ctx, it) },
+            )
+            if (com.music.spotui.data.api.BitChordCanvasPrefs.multiProviderEnabled) {
+                OptionRow(
+                    label = "Prioritize Spotify Canvas",
+                    detail = "Check Spotify Canvas before Apple Music motion artwork.",
+                    checked = com.music.spotui.data.api.BitChordCanvasPrefs.prioritizeSpotifyCanvas,
+                    onChecked = { com.music.spotui.data.api.BitChordCanvasPrefs.setPrioritizeSpotify(ctx, it) },
+                )
+            }
+            OptionRow(
                 label = stringResource(R.string.settings_music_video_title),
                 detail = stringResource(R.string.settings_music_video_detail),
                 checked = com.music.spotui.data.preferences.MusicVideoPref.on,
@@ -771,6 +785,34 @@ fun SettingsScreen(navController: NavController) {
             }
             }
             if (tab == 6) {
+            var showListenTogether by remember { mutableStateOf(false) }
+            var showProxySheet by remember { mutableStateOf(false) }
+            var showWebDavSheet by remember { mutableStateOf(false) }
+            if (showListenTogether) com.music.spotui.ui.components.ListenTogetherSheet(onDismiss = { showListenTogether = false })
+            if (showProxySheet) com.music.spotui.ui.components.NetworkProxySheet(onDismiss = { showProxySheet = false })
+            if (showWebDavSheet) com.music.spotui.ui.components.WebDavCloudSheet(onDismiss = { showWebDavSheet = false })
+            Column(
+                Modifier.fillMaxWidth().clickable { showListenTogether = true }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Listen Together (Jam Party)", color = AppText, fontSize = 16.sp)
+                Text("Host or join live 5-member NTP-synced listening rooms via invite link", color = AppMuted, fontSize = 12.sp)
+            }
+            Column(
+                Modifier.fillMaxWidth().clickable { showProxySheet = true }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Network Proxy (HTTP / SOCKS5)", color = AppText, fontSize = 16.sp)
+                Text("Route network requests through HTTP, HTTPS, or SOCKS5 with authentication", color = AppMuted, fontSize = 12.sp)
+            }
+            Column(
+                Modifier.fillMaxWidth().clickable { showWebDavSheet = true }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("WebDAV Cloud Library & Sync", color = AppText, fontSize = 16.sp)
+                Text("Stream lossless folders from Nextcloud / Synology and sync Revera cloud backups", color = AppMuted, fontSize = 12.sp)
+            }
+            Divider()
             Column(
                 Modifier.fillMaxWidth().clickable { sub = "scrobbling" }
                     .padding(horizontal = 20.dp, vertical = 10.dp),

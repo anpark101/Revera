@@ -720,6 +720,23 @@ class MainActivity : AppCompatActivity() {
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 val link = intent.data?.toString() ?: return
+                // Listen Together Jam invite link (https://bitchord.kushagrasingh.in/invite/XXXXXX).
+                com.music.spotui.listentogether.JamInvite.parseUri(intent.data)?.let { jam ->
+                    lifecycleScope.launch {
+                        com.music.spotui.listentogether.ListenTogether.joinParty(
+                            context = this@MainActivity,
+                            rawCodeOrLink = jam.code,
+                            serverOrigin = jam.serverOrigin,
+                        ).onSuccess {
+                            android.widget.Toast.makeText(
+                                this@MainActivity,
+                                "Joined Jam room ${jam.code}",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                    return
+                }
                 // A pass QR code opened by the camera (orpheon://pass?…): its confirmation, never a send on its own.
                 if (com.music.spotui.pass.PassLinks.offer(this, link, signedIn)) return
                 // A collaborative-playlist invitation (…?pt=) or a spotify.link short link: kept / resolved there.

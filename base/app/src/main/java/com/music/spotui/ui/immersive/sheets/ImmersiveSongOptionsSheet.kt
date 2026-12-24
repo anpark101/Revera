@@ -100,6 +100,8 @@ fun ImmersiveSongOptionsSheet(
     var showAbLoop by remember { mutableStateOf(false) }
     var showSignalPath by remember { mutableStateOf(false) }
     var showMixView by remember { mutableStateOf(false) }
+    var showListenTogether by remember { mutableStateOf(false) }
+    if (showListenTogether) { com.music.spotui.ui.components.ListenTogetherSheet(onDismiss = { showListenTogether = false; onDismiss() }); return }
     if (showSignalPath) { com.music.spotui.ui.components.AudioPipelineDialog(onDismiss = { showSignalPath = false; onDismiss() }); return }
     if (showMixView) {
         com.music.spotui.ui.components.MixViewDialog(
@@ -361,6 +363,11 @@ fun ImmersiveSongOptionsSheet(
             }
             ImmersiveSheetRow(Icons.Rounded.Analytics, stringResource(R.string.nerd_title)) { showNerd = true }
             ImmersiveSheetRow(Icons.Rounded.GraphicEq, "Audio Signal Path") { showSignalPath = true }
+            val jamSnap = com.music.spotui.listentogether.ListenTogether.snapshot.collectAsState().value
+            ImmersiveSheetRow(
+                Icons.Rounded.Devices,
+                if (jamSnap != null) "Listen Together (Room ${jamSnap.code})" else "Listen Together (Jam)",
+            ) { showListenTogether = true }
             if (com.music.spotui.automix.AutoMix.on && com.music.spotui.di.LocalPlayer.active.value) {
                 ImmersiveSheetRow(Icons.Rounded.GraphicEq, "Dual-Deck DJ Mix View") { showMixView = true }
             }

@@ -116,6 +116,11 @@ fun SongOptionsSheet(
     var showAbLoop by remember { mutableStateOf(false) }
     var showSignalPath by remember { mutableStateOf(false) }
     var showMixView by remember { mutableStateOf(false) }
+    var showListenTogether by remember { mutableStateOf(false) }
+    if (showListenTogether) {
+        ListenTogetherSheet(onDismiss = { showListenTogether = false; onDismiss() })
+        return
+    }
     if (showSignalPath) {
         AudioPipelineDialog(onDismiss = { showSignalPath = false; onDismiss() })
         return
@@ -379,6 +384,11 @@ fun SongOptionsSheet(
                 }
                 MenuRow(Icons.Outlined.Analytics, stringResource(R.string.nerd_title)) { showNerd = true }
                 MenuRow(Icons.Outlined.GraphicEq, "Audio Signal Path") { showSignalPath = true }
+                val jamSnap = com.music.spotui.listentogether.ListenTogether.snapshot.collectAsState().value
+                MenuRow(
+                    Icons.Outlined.Share,
+                    if (jamSnap != null) "Listen Together (Room ${jamSnap.code})" else "Listen Together (Jam)",
+                ) { showListenTogether = true }
                 if (com.music.spotui.automix.AutoMix.on && com.music.spotui.di.LocalPlayer.active.value) {
                     MenuRow(Icons.Outlined.GraphicEq, "Dual-Deck DJ Mix View") { showMixView = true }
                 }

@@ -194,7 +194,17 @@ object OfflineCrypto {
             if (file == null || !isEncrypted(file)) {
                 usingOther = true
                 active = other
-                return other.open(dataSpec)
+                val specToOpen = dataSpec.uri.host?.let { host ->
+                    if (com.music.spotui.network.WebDavAuth.shouldAuthorize(host)) {
+                        val auth = com.music.spotui.network.WebDavAuth.authHeader
+                        if (!auth.isNullOrBlank()) {
+                            dataSpec.buildUpon()
+                                .setHttpRequestHeaders(dataSpec.httpRequestHeaders + ("Authorization" to auth))
+                                .build()
+                        } else dataSpec
+                    } else dataSpec
+                } ?: dataSpec
+                return other.open(specToOpen)
             }
             transferInitializing(dataSpec)
             val r = RandomAccessFile(file, "r")
