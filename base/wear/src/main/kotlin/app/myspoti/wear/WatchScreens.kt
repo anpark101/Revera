@@ -124,15 +124,27 @@ internal fun WatchPager(
     onSyncExtensions: () -> Unit,
     initialPage: Int = 0,
     artwork: Paintable? = playing?.cover?.let { remember(it) { CoilPaintable(it) } },
+    onOpenAudioOutput: (() -> Unit)? = null,
+    useMeshBackground: Boolean = false,
 ) {
     val pager = rememberPagerState(initialPage = initialPage) { 2 }
     AppScaffold {
         HorizontalPagerScaffold(pagerState = pager) {
             HorizontalPager(state = pager) { page ->
                 if (page == 0) {
-                    WatchPlayer(playing, error, artwork, onPrevious, onToggle, onNext, volume, active = pager.currentPage == 0)
+                    WatchPlayer(
+                        playing = playing,
+                        error = error,
+                        artwork = artwork,
+                        onPrevious = onPrevious,
+                        onToggle = onToggle,
+                        onNext = onNext,
+                        volume = volume,
+                        active = pager.currentPage == 0,
+                        useMeshBackground = useMeshBackground,
+                    )
                 } else {
-                    WatchLibrary(lists, onPlay, onRetry, extensionsNote, onSyncExtensions)
+                    WatchLibrary(lists, onPlay, onRetry, extensionsNote, onSyncExtensions, onOpenAudioOutput)
                 }
             }
         }
@@ -149,6 +161,7 @@ internal fun WatchPlayer(
     onNext: () -> Unit,
     volume: WatchVolumeUi,
     active: Boolean = true,
+    useMeshBackground: Boolean = false,
 ) {
     // The crown turns the volume on the player page, the level shown at the edge meanwhile.
     val focus = remember { FocusRequester() }
@@ -198,7 +211,11 @@ internal fun WatchPlayer(
                 }
             },
             background = {
-                RadialBackground(color = MaterialTheme.colorScheme.primaryContainer)
+                if (useMeshBackground && artwork == null) {
+                    WearMeshBackground()
+                } else {
+                    RadialBackground(color = MaterialTheme.colorScheme.primaryContainer)
+                }
                 WatchArtwork(artwork)
             },
         )
@@ -242,6 +259,7 @@ internal fun WatchLibrary(
     onRetry: () -> Unit,
     extensionsNote: String,
     onSyncExtensions: () -> Unit,
+    onOpenAudioOutput: (() -> Unit)? = null,
 ) {
     val state = rememberTransformingLazyColumnState()
     val spec = rememberTransformationSpec()
@@ -288,6 +306,18 @@ internal fun WatchLibrary(
                     secondaryLabel = { Text(extensionsNote, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec), transformation = SurfaceTransformation(spec),
                 ) { Text(stringResource(R.string.wear_extensions_sync), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+            if (onOpenAudioOutput != null) {
+                item {
+                    Button(
+                        onClick = onOpenAudioOutput,
+                        colors = ButtonDefaults.filledTonalButtonColors(),
+                        icon = { Icon(WatchIcons.Headphones, contentDescription = null) },
+                        secondaryLabel = { Text("Headphones & speaker", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                        transformation = SurfaceTransformation(spec),
+                    ) { Text("Audio Output", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
             }
         }
     }

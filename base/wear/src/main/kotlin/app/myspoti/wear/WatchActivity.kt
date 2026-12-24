@@ -67,6 +67,13 @@ internal fun WatchApp() {
     var attempt by remember { mutableStateOf(0) }
     // null: being read; a failure: the phone is not there or not signed in.
     val lists by produceState<Result<List<WatchList>>?>(null, attempt) { value = runCatching { PhoneLink(context.applicationContext).library() } }
+    val ambient = rememberWearAmbientState()
+    WatchPlaybackHapticsEffect(playing = playing, ambientActive = ambient.active)
+
+    if (ambient.active) {
+        WatchAmbientOverlay(playing = playing, ambient = ambient)
+        return
+    }
 
     WatchPager(
         playing = playing,
@@ -86,6 +93,8 @@ internal fun WatchApp() {
                     .fold({ n -> context.getString(R.string.wear_extensions_synced, n) }, { e -> context.getString(R.string.wear_failed, e.message ?: "?") })
             }
         },
+        onOpenAudioOutput = { WatchAudioOutput.openPicker(context) },
+        useMeshBackground = true,
     )
 }
 

@@ -157,7 +157,13 @@ internal fun TvSettings(
     var showScrobbleDialog by remember { mutableStateOf(false) }
     var showDiscordDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
+    var showSignalPathDialog by remember { mutableStateOf(false) }
+    var showListenTogetherSheet by remember { mutableStateOf(false) }
+    var showProxySheet by remember { mutableStateOf(false) }
+    var showWebDavSheet by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
+    val usbTracks by TvUsbMusic.tracks.collectAsState()
+    val jamSnap by com.music.spotui.listentogether.ListenTogether.snapshot.collectAsState()
     var blurb by remember {
         mutableStateOf("Configure interface zoom, 10-band equalizer, spatial audio, 10-foot synced lyrics, scrobbling, and display preferences.")
     }
@@ -192,7 +198,8 @@ internal fun TvSettings(
 
     val accountName = ProfileCache.name?.takeIf { it.isNotBlank() } ?: "Signed in"
     val modalOpen = showZoomDialog || showEqDialog || showHiddenSongsDialog || tuneLyrics || showScrobbleDialog ||
-        showDiscordDialog || showPinDialog || confirmSignOut
+        showDiscordDialog || showPinDialog || showSignalPathDialog || showListenTogetherSheet ||
+        showProxySheet || showWebDavSheet || confirmSignOut
     var wasModalOpen by remember { mutableStateOf(false) }
     var focusBeforeModal by remember { mutableStateOf<FocusRequester?>(null) }
 
@@ -404,6 +411,57 @@ internal fun TvSettings(
                             onClick = { EqualizerPref.setSpatial(context, !spatial) },
                         )
                     }
+                    item(key = "bit_perfect") {
+                        val bpMode = BitChordAudioPrefs.bitPerfectMode
+                        TvListRow(
+                            title = "Bit-Perfect & HDMI / USB DAC Output",
+                            value = bpMode.label,
+                            leadingIcon = Icons.Rounded.GraphicEq,
+                            onFocused = { blurb = bpMode.subtitle },
+                            onClick = {
+                                val modes = com.music.spotui.data.preferences.BitPerfectMode.entries
+                                val next = modes[(modes.indexOf(bpMode) + 1) % modes.size]
+                                BitChordAudioPrefs.setBitPerfectMode(context, next)
+                            },
+                        )
+                    }
+                    item(key = "smart_buffer") {
+                        val sb = BitChordAudioPrefs.smartTrackBuffer
+                        TvListRow(
+                            title = "Smart Track Buffering",
+                            value = if (sb) "On" else "Off",
+                            leadingIcon = Icons.Rounded.Speed,
+                            onFocused = { blurb = "Pre-buffer the full current and upcoming track to local storage for instant seeks and zero dropouts." },
+                            onClick = { BitChordAudioPrefs.setSmartTrackBuffer(context, !sb) },
+                        )
+                    }
+                    item(key = "signal_path") {
+                        TvListRow(
+                            title = "Audio Signal Path Inspector",
+                            leadingIcon = Icons.Rounded.GraphicEq,
+                            onFocused = { blurb = "Inspect the live 5-stage pipeline from Source through Decoder, Rate Matching, DSP, and TV Output Hardware." },
+                            onClick = { showSignalPathDialog = true },
+                        )
+                    }
+                    item(key = "usb_music") {
+                        TvListRow(
+                            title = "USB Flash Drive Music",
+                            value = if (usbTracks.isEmpty()) "Scan & Play" else "${usbTracks.size} tracks",
+                            leadingIcon = Icons.Rounded.Devices,
+                            onFocused = { blurb = "Scan removable USB drives plugged into your Android TV for lossless FLAC, WAV, MP3, and M4A music." },
+                            onClick = {
+                                scope.launch {
+                                    val found = TvUsbMusic.scanRemovableDrives(context)
+                                    if (found.isEmpty()) {
+                                        Toast.makeText(context, "No audio files found on USB storage", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        TvUsbMusic.playAll()
+                                        Toast.makeText(context, "Playing ${found.size} USB tracks", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                        )
+                    }
                     item(key = "connect") {
                         val onText = stringResource(R.string.tv_settings_connect_summary)
                         TvListRow(
@@ -542,6 +600,37 @@ internal fun TvSettings(
                     }
 
                     item(key = "h_account") { TvListHeader("Integrations, Backup & Account") }
+                    item(key = "listen_together") {
+                        TvListRow(
+                            title = "Listen Together (Jam Party)",
+                            value = if (jamSnap != null) "Room ${jamSnap!!.code}" else "Idle",
+                            leadingIcon = Icons.Rounded.CastConnected,
+                            onFocused = { blurb = "Host or join live 5-member NTP-synced listening rooms from your living-room TV." },
+                            onClick = { showListenTogetherSheet = true },
+                        )
+                    }
+                    item(key = "network_proxy") {
+                        TvListRow(
+                            title = "Network Proxy (HTTP / SOCKS5)",
+                            value = if (com.music.spotui.network.NetworkAndWebDavPrefs.proxyEnabled) {
+                                com.music.spotui.network.NetworkAndWebDavPrefs.proxyProtocol.name
+                            } else {
+                                "Off"
+                            },
+                            leadingIcon = Icons.Rounded.Devices,
+                            onFocused = { blurb = "Route TV network requests through HTTP, HTTPS, or SOCKS5 proxy servers." },
+                            onClick = { showProxySheet = true },
+                        )
+                    }
+                    item(key = "webdav_cloud") {
+                        TvListRow(
+                            title = "WebDAV Cloud Library & Sync",
+                            value = if (com.music.spotui.network.WebDavConfig.isConfigured(com.music.spotui.network.NetworkAndWebDavPrefs.webDavUrl)) "Configured" else "Off",
+                            leadingIcon = Icons.Rounded.Backup,
+                            onFocused = { blurb = "Stream lossless music folders from Nextcloud or Synology NAS over WebDAV and sync cloud backups." },
+                            onClick = { showWebDavSheet = true },
+                        )
+                    }
                     item(key = "scrobbling") {
                         val scrobbleStatus = when {
                             lbEnabled && lfmEnabled -> "ListenBrainz + Last.fm"
@@ -678,6 +767,30 @@ internal fun TvSettings(
                 showDiscordDialog = false
                 runCatching { discordFocus.requestFocus() }
             }
+        }
+
+        if (showSignalPathDialog) {
+            com.music.spotui.ui.components.AudioPipelineDialog(
+                onDismiss = { showSignalPathDialog = false },
+            )
+        }
+
+        if (showListenTogetherSheet) {
+            com.music.spotui.ui.components.ListenTogetherSheet(
+                onDismiss = { showListenTogetherSheet = false },
+            )
+        }
+
+        if (showProxySheet) {
+            com.music.spotui.ui.components.NetworkProxySheet(
+                onDismiss = { showProxySheet = false },
+            )
+        }
+
+        if (showWebDavSheet) {
+            com.music.spotui.ui.components.WebDavCloudSheet(
+                onDismiss = { showWebDavSheet = false },
+            )
         }
 
         if (showPinDialog) {

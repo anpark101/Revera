@@ -666,7 +666,7 @@ object NetworkAndWebDavPrefs {
                     artist = artist,
                     album = folderName,
                     durationMs = 0L,
-                    artUri = coverUrl?.let(Uri::parse),
+                    artUri = coverUrl?.let(Uri::parse) ?: Uri.EMPTY,
                 )
             }
             _webDavTracks.value = tracks
@@ -679,7 +679,7 @@ object NetworkAndWebDavPrefs {
         if (index !in list.indices) return
         LocalPlayer.play(
             list = list,
-            startIndex = index,
+            index = index,
             shuffle = false,
             context = "WebDAV Cloud",
             contextUri = WebDavConfig.BROWSE_ID,

@@ -614,11 +614,11 @@ object ListenTogether {
     }
 
     private fun sendReport(socket: WebSocket) {
-        val np = SongPlayer.nowPlaying.value
+        val posMs = SongPlayer.getCurrentPosition()
         val playing = Graph.currentSongState.playingState.value
         val msg = buildJsonObject {
             put("type", "report")
-            put("positionMs", np.positionMs)
+            put("positionMs", posMs)
             put("isPlaying", playing)
         }.toString()
         socket.send(msg)
@@ -717,25 +717,29 @@ object ListenTogether {
         _activities.value = (listOf(entry) + _activities.value).take(30)
     }
 
+    private fun currentTrackIdString(): String =
+        SongPlayer.nowPlaying.value.uri.substringAfterLast(':')
+
     private fun startLocalPlaybackMirror() {
         localObserverJob?.cancel()
         localObserverJob = scope.launch {
-            var lastTrackId = Graph.currentSongState.songId.value
+            var lastTrackId = currentTrackIdString()
             var lastPlaying = Graph.currentSongState.playingState.value
             while (isActive && inParty) {
                 delay(650L)
                 if (applyingRemoteState || !canControl) continue
                 val curTrack = currentPlayerPartyTrack()
                 val curPlaying = Graph.currentSongState.playingState.value
+                val posMs = SongPlayer.getCurrentPosition()
                 if (curTrack != null && curTrack.videoId != lastTrackId && curTrack.videoId.isNotBlank()) {
                     lastTrackId = curTrack.videoId
-                    sendSetTrack(curTrack, SongPlayer.nowPlaying.value.positionMs, curPlaying)
+                    sendSetTrack(curTrack, posMs, curPlaying)
                 } else if (curPlaying != lastPlaying) {
                     lastPlaying = curPlaying
                     if (curPlaying) {
-                        sendPlay(SongPlayer.nowPlaying.value.positionMs)
+                        sendPlay(posMs)
                     } else {
-                        sendPause(SongPlayer.nowPlaying.value.positionMs)
+                        sendPause(posMs)
                     }
                 }
             }
@@ -746,7 +750,7 @@ object ListenTogether {
         applyingRemoteState = true
         try {
             val remoteTrack = playback.currentTrack
-            val localId = Graph.currentSongState.songId.value
+            val localId = currentTrackIdString()
             val targetPos = clock.partyPositionMs(playback)
             var startedNewTrack = false
             if (remoteTrack != null && remoteTrack.videoId.isNotBlank() && remoteTrack.videoId != localId) {
@@ -766,7 +770,7 @@ object ListenTogether {
                 }
             }
             if (!startedNewTrack) {
-                val localPos = SongPlayer.nowPlaying.value.positionMs
+                val localPos = SongPlayer.getCurrentPosition()
                 if (abs(targetPos - localPos) > DRIFT_TOLERANCE_MS && targetPos >= 0L) {
                     SongPlayer.seekTo(targetPos)
                 }
@@ -791,15 +795,14 @@ object ListenTogether {
         val state = Graph.currentSongState
         val title = state.title.value.trim()
         if (title.isBlank()) return null
-        val np = SongPlayer.nowPlaying.value
-        val id = state.songId.value.ifBlank { np.uri.substringAfterLast(':') }
+        val id = currentTrackIdString()
         if (id.isBlank()) return null
         return PartyTrack(
             videoId = id,
             title = title,
             artist = state.singer.value,
-            album = np.albumName.takeIf { it.isNotBlank() },
-            durationSec = (np.durationMs / 1000L).toInt().coerceAtLeast(0),
+            album = state.album.value.takeIf { it.isNotBlank() },
+            durationSec = (SongPlayer.getDuration() / 1000L).toInt().coerceAtLeast(0),
             thumbnailUrl = state.coverUri.value.takeIf { it.isNotBlank() },
             addedBy = displayName,
         )
@@ -816,12 +819,12 @@ object ListenTogether {
         socket.send(JsonObject(map).toString())
     }
 
-    fun sendPlay(positionMs: Long = SongPlayer.nowPlaying.value.positionMs) {
+    fun sendPlay(positionMs: Long = SongPlayer.getCurrentPosition()) {
         if (!canControl) return
         sendControl("play") { it["positionMs"] = JsonPrimitive(positionMs.coerceAtLeast(0L)) }
     }
 
-    fun sendPause(positionMs: Long = SongPlayer.nowPlaying.value.positionMs) {
+    fun sendPause(positionMs: Long = SongPlayer.getCurrentPosition()) {
         if (!canControl) return
         sendControl("pause") { it["positionMs"] = JsonPrimitive(positionMs.coerceAtLeast(0L)) }
     }

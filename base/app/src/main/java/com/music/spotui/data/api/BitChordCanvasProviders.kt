@@ -121,7 +121,7 @@ object BitChordCanvasProviders {
 
         val state = runCatching { Graph.currentSongState }.getOrNull()
         val np = runCatching { SongPlayer.nowPlaying.value }.getOrNull()
-        val isCurrent = state?.songId?.value == trackId || np?.uri == "spotify:track:$trackId"
+        val isCurrent = np?.uri == "spotify:track:$trackId" || np?.uri?.endsWith(":$trackId") == true
         val isNext = np?.next?.spotifyTrackId == trackId
 
         val title = when {
@@ -132,11 +132,11 @@ object BitChordCanvasProviders {
 
         val artist = when {
             isCurrent -> state?.singer?.value.orEmpty()
-            isNext -> np?.next?.artist.orEmpty()
+            isNext -> np?.next?.singer.orEmpty()
             else -> ""
         }.cleanSearchNoise()
 
-        val album = if (isCurrent) np?.albumName?.takeIf { it.isNotBlank() } else null
+        val album: String? = if (isCurrent) state?.album?.value?.takeIf { it.isNotBlank() } else null
 
         suspend fun askExternal(): String? {
             if (title.isBlank() || artist.isBlank()) return null
