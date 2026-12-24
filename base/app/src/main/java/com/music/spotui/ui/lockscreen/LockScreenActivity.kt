@@ -35,7 +35,6 @@ import app.myspoti.MainActivity
 import com.music.spotui.data.preferences.LockScreenPrefs
 import com.music.spotui.di.AppForeground
 import com.music.spotui.ui.components.CanvasPlayer
-import com.music.spotui.ui.immersive.ImmersiveTheme
 import com.music.spotui.ui.look.ProvideLook
 import com.music.spotui.ui.theme.SpotuiTheme
 
@@ -110,36 +109,34 @@ class LockScreenActivity : ComponentActivity() {
 
             SpotuiTheme {
                 ProvideLook {
-                    ImmersiveTheme(dark = true) {
-                        LockScreenPlayer(
-                            resetKey = resetKey,
-                            onUnlock = {
-                                requestUnlock(
-                                    onSucceeded = { closeQuietly() },
-                                    onCancelled = { resetKey++ },
-                                )
-                            },
-                            onOpenApp = {
-                                requestUnlock(
-                                    onSucceeded = {
-                                        startActivity(
-                                            Intent(this@LockScreenActivity, MainActivity::class.java)
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                                        )
-                                        closeQuietly()
-                                    },
-                                    onCancelled = { resetKey++ },
-                                )
-                            },
-                            onOpenCamera = { openCameraOverLockScreen() },
-                            torchAvailable = torchCameraId != null,
-                            torchOn = torchOn,
-                            onToggleTorch = {
-                                val id = torchCameraId ?: return@LockScreenPlayer
-                                runCatching { cameraManager?.setTorchMode(id, !torchOn) }
-                            },
-                        )
-                    }
+                    LockScreenPlayer(
+                        resetKey = resetKey,
+                        onUnlock = {
+                            requestUnlock(
+                                onSucceeded = { closeQuietly() },
+                                onCancelled = { resetKey++ },
+                            )
+                        },
+                        onOpenApp = {
+                            requestUnlock(
+                                onSucceeded = {
+                                    startActivity(
+                                        Intent(this@LockScreenActivity, MainActivity::class.java)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                                    )
+                                    closeQuietly()
+                                },
+                                onCancelled = { resetKey++ },
+                            )
+                        },
+                        onOpenCamera = { openCameraOverLockScreen() },
+                        torchAvailable = torchCameraId != null,
+                        torchOn = torchOn,
+                        onToggleTorch = {
+                            val id = torchCameraId ?: return@LockScreenPlayer
+                            runCatching { cameraManager?.setTorchMode(id, !torchOn) }
+                        },
+                    )
                 }
             }
         }

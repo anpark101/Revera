@@ -3,19 +3,30 @@ package com.music.spotui.ui.components
 import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -49,28 +60,64 @@ import java.util.Locale
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StatsForNerdsSheet(onDismiss: () -> Unit) {
+fun StatsForNerdsSheet(
+    initialVisualSignalPath: Boolean = true,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
-    val sections by produceState(emptyList<NerdSection>()) {
-        while (true) {
-            value = NerdStats.read(context)
-            delay(1_000L)
+    var showVisual by remember { mutableStateOf(initialVisualSignalPath) }
+    val sections by produceState(emptyList<NerdSection>(), showVisual) {
+        if (!showVisual) {
+            while (true) {
+                value = NerdStats.read(context)
+                delay(1_000L)
+            }
         }
     }
-    LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828)) {
+    LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF1C1C20)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-            Text(stringResource(R.string.nerd_title), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            sections.forEach { s ->
-                Text(s.title, color = AppText, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 2.dp))
-                s.rows.forEach { (label, value) ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
-                        Text(label, color = AppMuted, fontSize = 13.sp, modifier = Modifier.weight(0.4f).padding(end = 12.dp))
-                        Text(value, color = AppText, fontSize = 14.sp, modifier = Modifier.weight(0.6f))
+            if (showVisual) {
+                AudioPipelineContent(
+                    onOpenRawTelemetry = { showVisual = false },
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.nerd_title),
+                        color = AppText,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickable { showVisual = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "Signal Path",
+                            color = AppText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
-                s.note?.let { Text(it, color = AppMuted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) }
+                sections.forEach { s ->
+                    Text(s.title, color = AppText, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 2.dp))
+                    s.rows.forEach { (label, value) ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
+                            Text(label, color = AppMuted, fontSize = 13.sp, modifier = Modifier.weight(0.4f).padding(end = 12.dp))
+                            Text(value, color = AppText, fontSize = 14.sp, modifier = Modifier.weight(0.6f))
+                        }
+                    }
+                    s.note?.let { Text(it, color = AppMuted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) }
+                }
             }
         }
     }

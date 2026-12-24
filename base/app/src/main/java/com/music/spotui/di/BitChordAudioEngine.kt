@@ -263,7 +263,7 @@ class KaraokeVocalProcessor : BaseAudioProcessor() {
 fun createSpotifyDspProcessors(): Array<AudioProcessor> = arrayOf(
     EqualizerProcessor(),
     KaraokeVocalProcessor(),
-    SpatialProcessor(),
+    SpatialProcessor(crossfeedSource = { BitChordAudioPrefs.spatialCrossfeedVolatile }),
     LoudnessAndBalanceProcessor(),
 )
 
@@ -689,14 +689,30 @@ object NerdStats {
         )
     }
 
-    fun activeDspSummary(): String {
+    fun activeDspStages(): List<String> {
+        if (BitPerfectOutput.status.value.active) return emptyList()
         val stages = mutableListOf<String>()
         if (Equalizer.current?.flat == false) stages += "EQ"
         if (BitChordAudioPrefs.isKaraokeProcessingActive()) stages += "Karaoke"
-        if ((Spatial.current ?: 1f) > 1f) stages += "Spatial"
+        if ((Spatial.current ?: 1f) > 1f) {
+            stages += if (BitChordAudioPrefs.spatialCrossfeedVolatile) "Spatial+Crossfeed" else "Spatial"
+        }
         if (LoudnessSpeakerGate.effectiveNormalizationActive()) stages += "Sound Check"
         if (abs(StereoBalance.current) >= 0.01f) stages += "Balance"
         if (runCatching { com.music.spotui.automix.AutoMix.on }.getOrDefault(false)) stages += "AutoMix"
+        return stages
+    }
+
+    fun activeDspSummary(): String {
+        val bp = BitPerfectOutput.status.value
+        if (bp.active) {
+            return when {
+                bp.verified -> "Bit-Perfect Verified"
+                bp.dacLimited -> "Sinc DAC Fit"
+                else -> "Bit-Perfect Direct"
+            }
+        }
+        val stages = activeDspStages()
         return if (stages.isEmpty()) "Bit-exact" else stages.joinToString("+")
     }
 }

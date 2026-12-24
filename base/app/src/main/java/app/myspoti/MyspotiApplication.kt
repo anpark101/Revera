@@ -31,6 +31,8 @@ class MyspotiApplication : Application() {
         SongPlayer.attachEngine(Graph.currentSongState)
         // Headphones or Bluetooth gone: pause rather than play on the speaker.
         com.music.spotui.di.NoisyAudio.register(this)
+        // Bit-Perfect USB DAC / Wired Hi-Res Audio output probe & USB permission watcher.
+        com.music.spotui.di.BitPerfectOutput.init(this)
         // Full-screen lock screen music player (BitChord v1.12): watches screen off/on & unlock.
         com.music.spotui.ui.lockscreen.LockScreenController.register(this)
         // Downloaded songs are no longer reported to Spotify: drop the old report queue,

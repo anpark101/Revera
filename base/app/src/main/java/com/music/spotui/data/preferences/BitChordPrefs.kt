@@ -68,13 +68,62 @@ object UiScalePref {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Audio Pipeline & DSP Preferences (Sound Check, 32-bit Float, USB DAC, Sleep Fade)
+// Audio Pipeline & DSP Preferences (Bit-Perfect, Smart Buffer, Sound Check, Spatial, Atmos)
 // ─────────────────────────────────────────────────────────────────────────────
+
+enum class BitPerfectMode(val id: String, val label: String, val subtitle: String) {
+    OFF(
+        id = "off",
+        label = "Off",
+        subtitle = "Standard Android audio pipeline with Equalizer, Spatial Audio & AutoMix",
+    ),
+    USB_DIRECT(
+        id = "usb_direct",
+        label = "USB Direct (UAC1 / UAC2)",
+        subtitle = "Bypass mixer on USB DACs with hardware USB Feature Unit dB volume control",
+    ),
+    DAP_EXCLUSIVE(
+        id = "dap_exclusive",
+        label = "DAP / Wired Exclusive",
+        subtitle = "Pin output to wired headphone / internal Hi-Res DAC at native sample rate",
+    ),
+    USB_ANDROID(
+        id = "usb_android",
+        label = "USB (Android 14+ Bit-Perfect)",
+        subtitle = "Use Android 14+ MIXER_BEHAVIOR_BIT_PERFECT bypass on supported USB DACs",
+    ),
+    ;
+
+    companion object {
+        fun fromId(id: String?): BitPerfectMode = entries.firstOrNull { it.id == id } ?: OFF
+    }
+}
+
+enum class OutputPcmMode(val id: String, val label: String, val subtitle: String) {
+    AUTO("auto", "Auto", "Match decoded track precision automatically"),
+    FLOAT_32("float_32", "32-bit Float", "IEEE-754 floating-point headroom across DSP stages"),
+    PCM_24("pcm_24", "24-bit Integer", "24-bit integer precision on supported outputs"),
+    PCM_16("pcm_16", "16-bit PCM", "Universal 16-bit integer output"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): OutputPcmMode = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
 
 object BitChordAudioPrefs {
     private const val KEY_LOUDNESS = "loudness_normalization"
     private const val KEY_LOUDNESS_SPEAKER_OFF = "loudness_off_on_speaker"
     private const val KEY_FLOAT_32 = "output_pcm_float32"
+    private const val KEY_OUTPUT_PCM_MODE = "output_pcm_mode"
+    private const val KEY_BIT_PERFECT_MODE = "bit_perfect_mode"
+    private const val KEY_CONVERT_LIMITED_DAC = "convert_for_limited_dac"
+    private const val KEY_USB_FIXED_VOLUME = "usb_allow_fixed_volume"
+    private const val KEY_SMART_TRACK_BUFFER = "smart_track_buffer"
+    private const val KEY_DOLBY_ATMOS = "dolby_atmos_enabled"
+    private const val KEY_DIRECT_SOURCE_STREAM = "direct_source_stream"
+    private const val KEY_UPGRADE_SLACK_SEC = "upgrade_length_slack_sec"
+    private const val KEY_SPATIAL_CROSSFEED = "spatial_crossfeed_enabled"
     private const val KEY_PREFER_USB_DAC = "prefer_usb_dac"
     private const val KEY_SLEEP_FADE = "sleep_timer_fade_out"
     private const val KEY_AUTO_PLAY_BT = "auto_play_on_bluetooth"
@@ -100,6 +149,66 @@ object BitChordAudioPrefs {
     var outputFloat32 by mutableStateOf(
         safeAppPrefs()?.getBoolean(KEY_FLOAT_32, false) ?: false,
     )
+        private set
+
+    /** BitChord v1.12 explicit output PCM format policy. */
+    var outputPcmMode by mutableStateOf(
+        safeAppPrefs()?.getString(KEY_OUTPUT_PCM_MODE, null)?.let(OutputPcmMode::fromId)
+            ?: if (outputFloat32) OutputPcmMode.FLOAT_32 else OutputPcmMode.AUTO,
+    )
+        private set
+
+    /** BitChord v1.12 Bit-Perfect Output mode (Off / USB Direct / DAP Exclusive / Android 14+ USB). */
+    @Volatile var bitPerfectModeVolatile: BitPerfectMode =
+        BitPerfectMode.fromId(safeAppPrefs()?.getString(KEY_BIT_PERFECT_MODE, BitPerfectMode.OFF.id))
+        private set
+    var bitPerfectMode by mutableStateOf(bitPerfectModeVolatile)
+        private set
+
+    /** Polyphase Kaiser-windowed sinc resampling + TPDF dither when a DAC lacks the track's sample rate. */
+    @Volatile var convertForLimitedDacVolatile: Boolean =
+        safeAppPrefs()?.getBoolean(KEY_CONVERT_LIMITED_DAC, true) ?: true
+        private set
+    var convertForLimitedDac by mutableStateOf(convertForLimitedDacVolatile)
+        private set
+
+    /** Safety opt-in allowing USB Direct playback on DACs without hardware Feature Unit volume control. */
+    @Volatile var usbAllowFixedVolumeVolatile: Boolean =
+        safeAppPrefs()?.getBoolean(KEY_USB_FIXED_VOLUME, false) ?: false
+        private set
+    var usbAllowFixedVolume by mutableStateOf(usbAllowFixedVolumeVolatile)
+        private set
+
+    /** BitChord v1.12 Smart Track Buffering (off by default): buffers whole playing & next track to disk. */
+    @Volatile var smartTrackBufferVolatile: Boolean =
+        safeAppPrefs()?.getBoolean(KEY_SMART_TRACK_BUFFER, false) ?: false
+        private set
+    var smartTrackBuffer by mutableStateOf(smartTrackBufferVolatile)
+        private set
+
+    /** Prefer Dolby Atmos (E-AC-3 JOC / E-AC-3) streams when hardware decoder is present and Bit-Perfect is off. */
+    var dolbyAtmos by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_DOLBY_ATMOS, false) ?: false,
+    )
+        private set
+
+    /** Prefer direct progressive source streams over segmented manifests where available. */
+    var directSourceStream by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_DIRECT_SOURCE_STREAM, false) ?: false,
+    )
+        private set
+
+    /** Maximum track duration difference (0..15s) accepted when matching lossless / high-res source upgrades. */
+    var upgradeLengthSlackSeconds by mutableIntStateOf(
+        (safeAppPrefs()?.getInt(KEY_UPGRADE_SLACK_SEC, 3) ?: 3).coerceIn(0, 15),
+    )
+        private set
+
+    /** BitChord's 15 ms low-passed opposite-channel acoustic crossfeed inside SpatialProcessor. */
+    @Volatile var spatialCrossfeedVolatile: Boolean =
+        safeAppPrefs()?.getBoolean(KEY_SPATIAL_CROSSFEED, true) ?: true
+        private set
+    var spatialCrossfeed by mutableStateOf(spatialCrossfeedVolatile)
         private set
 
     /** Automatically routes local playback to an attached USB DAC / USB headset when connected. */
@@ -214,10 +323,86 @@ object BitChordAudioPrefs {
     }
 
     fun setOutputFloat32(context: Context, on: Boolean) {
-        if (outputFloat32 == on) return
+        val nextMode = if (on) OutputPcmMode.FLOAT_32 else OutputPcmMode.AUTO
         outputFloat32 = on
-        bcPrefs(context).edit().putBoolean(KEY_FLOAT_32, on).apply()
+        outputPcmMode = nextMode
+        bcPrefs(context).edit()
+            .putBoolean(KEY_FLOAT_32, on)
+            .putString(KEY_OUTPUT_PCM_MODE, nextMode.id)
+            .apply()
         runCatching { com.music.spotui.di.LocalPlayer.rebuildForOutputMode() }
+    }
+
+    fun setOutputPcmMode(context: Context, mode: OutputPcmMode) {
+        if (outputPcmMode == mode) return
+        outputPcmMode = mode
+        val wantFloat = mode == OutputPcmMode.FLOAT_32
+        outputFloat32 = wantFloat
+        bcPrefs(context).edit()
+            .putString(KEY_OUTPUT_PCM_MODE, mode.id)
+            .putBoolean(KEY_FLOAT_32, wantFloat)
+            .apply()
+        runCatching { com.music.spotui.di.LocalPlayer.rebuildForOutputMode() }
+    }
+
+    fun setBitPerfectMode(context: Context, mode: BitPerfectMode) {
+        if (bitPerfectMode == mode) return
+        bitPerfectModeVolatile = mode
+        bitPerfectMode = mode
+        bcPrefs(context).edit().putString(KEY_BIT_PERFECT_MODE, mode.id).apply()
+        runCatching { com.music.spotui.di.BitPerfectOutput.onModeChanged(context, mode) }
+        runCatching { com.music.spotui.di.LocalPlayer.rebuildForOutputMode() }
+    }
+
+    fun setConvertForLimitedDac(context: Context, on: Boolean) {
+        convertForLimitedDacVolatile = on
+        convertForLimitedDac = on
+        bcPrefs(context).edit().putBoolean(KEY_CONVERT_LIMITED_DAC, on).apply()
+        if (bitPerfectMode != BitPerfectMode.OFF) {
+            runCatching { com.music.spotui.di.LocalPlayer.rebuildForOutputMode() }
+        }
+    }
+
+    fun setUsbAllowFixedVolume(context: Context, on: Boolean) {
+        usbAllowFixedVolumeVolatile = on
+        usbAllowFixedVolume = on
+        bcPrefs(context).edit().putBoolean(KEY_USB_FIXED_VOLUME, on).apply()
+        if (bitPerfectMode == BitPerfectMode.USB_DIRECT) {
+            runCatching { com.music.spotui.di.LocalPlayer.rebuildForOutputMode() }
+        }
+    }
+
+    fun setSmartTrackBuffer(context: Context, on: Boolean) {
+        smartTrackBufferVolatile = on
+        smartTrackBuffer = on
+        bcPrefs(context).edit().putBoolean(KEY_SMART_TRACK_BUFFER, on).apply()
+        if (!on) {
+            runCatching { com.music.spotui.di.SmartTrackBuffer.clearActive() }
+        } else {
+            runCatching { com.music.spotui.di.LocalPlayer.warmCurrentTrackBuffer() }
+        }
+    }
+
+    fun setDolbyAtmos(context: Context, on: Boolean) {
+        dolbyAtmos = on
+        bcPrefs(context).edit().putBoolean(KEY_DOLBY_ATMOS, on).apply()
+    }
+
+    fun setDirectSourceStream(context: Context, on: Boolean) {
+        directSourceStream = on
+        bcPrefs(context).edit().putBoolean(KEY_DIRECT_SOURCE_STREAM, on).apply()
+    }
+
+    fun setUpgradeLengthSlackSeconds(context: Context, seconds: Int) {
+        val clamped = seconds.coerceIn(0, 15)
+        upgradeLengthSlackSeconds = clamped
+        bcPrefs(context).edit().putInt(KEY_UPGRADE_SLACK_SEC, clamped).apply()
+    }
+
+    fun setSpatialCrossfeed(context: Context, on: Boolean) {
+        spatialCrossfeedVolatile = on
+        spatialCrossfeed = on
+        bcPrefs(context).edit().putBoolean(KEY_SPATIAL_CROSSFEED, on).apply()
     }
 
     fun setPreferUsbDac(context: Context, on: Boolean) {
@@ -236,6 +421,21 @@ object BitChordAudioPrefs {
         loudnessNormalization = p.getBoolean(KEY_LOUDNESS, true)
         loudnessOffOnSpeaker = p.getBoolean(KEY_LOUDNESS_SPEAKER_OFF, true)
         outputFloat32 = p.getBoolean(KEY_FLOAT_32, false)
+        outputPcmMode = p.getString(KEY_OUTPUT_PCM_MODE, null)?.let(OutputPcmMode::fromId)
+            ?: if (outputFloat32) OutputPcmMode.FLOAT_32 else OutputPcmMode.AUTO
+        bitPerfectModeVolatile = BitPerfectMode.fromId(p.getString(KEY_BIT_PERFECT_MODE, BitPerfectMode.OFF.id))
+        bitPerfectMode = bitPerfectModeVolatile
+        convertForLimitedDacVolatile = p.getBoolean(KEY_CONVERT_LIMITED_DAC, true)
+        convertForLimitedDac = convertForLimitedDacVolatile
+        usbAllowFixedVolumeVolatile = p.getBoolean(KEY_USB_FIXED_VOLUME, false)
+        usbAllowFixedVolume = usbAllowFixedVolumeVolatile
+        smartTrackBufferVolatile = p.getBoolean(KEY_SMART_TRACK_BUFFER, false)
+        smartTrackBuffer = smartTrackBufferVolatile
+        dolbyAtmos = p.getBoolean(KEY_DOLBY_ATMOS, false)
+        directSourceStream = p.getBoolean(KEY_DIRECT_SOURCE_STREAM, false)
+        upgradeLengthSlackSeconds = p.getInt(KEY_UPGRADE_SLACK_SEC, 3).coerceIn(0, 15)
+        spatialCrossfeedVolatile = p.getBoolean(KEY_SPATIAL_CROSSFEED, true)
+        spatialCrossfeed = spatialCrossfeedVolatile
         preferUsbDac = p.getBoolean(KEY_PREFER_USB_DAC, false)
         sleepTimerFadeOut = p.getBoolean(KEY_SLEEP_FADE, true)
         autoPlayOnBluetooth = p.getBoolean(KEY_AUTO_PLAY_BT, false)

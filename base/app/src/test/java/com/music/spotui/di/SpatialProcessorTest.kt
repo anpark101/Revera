@@ -148,4 +148,23 @@ class SpatialProcessorTest {
         val inputPeak = (2 * 4096 until 2 * 4096 + 2 * 32).maxOf { abs(input[it].toInt()) }
         assertTrue("first $firstPeak vs $inputPeak", firstPeak <= inputPeak * 1.15)
     }
+
+    @Test fun crossfeedAddsDelayedOppositeChannelRoomEnergy() {
+        val pureMidSide = SpatialProcessor(source = { 1.6f }, crossfeedSource = { false }).also {
+            it.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_16BIT))
+            it.flush()
+        }
+        val withCrossfeed = SpatialProcessor(source = { 1.6f }, crossfeedSource = { true }).also {
+            it.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_16BIT))
+            it.flush()
+        }
+        val input = stereo(180.0, 0.5, 0.0, rate / 2)
+        val outPure = run(pureMidSide, input)
+        val outXfeed = run(withCrossfeed, input)
+        // After the 15 ms delay ring fills (~661 frames), crossfeed alters the opposite ear's phase/level.
+        val diffTail = (2 * 2000 until outPure.size step 2).sumOf { idx ->
+            abs(outXfeed[idx + 1].toInt() - outPure[idx + 1].toInt()).toLong()
+        }
+        assertTrue("Expected crossfeed contribution in right ear, diffTail=$diffTail", diffTail > 10_000L)
+    }
 }

@@ -33,11 +33,21 @@ object Spatial {
  * PCM only: mono and multichannel pass untouched (the processor is then inactive).
  */
 @UnstableApi
-class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) : BaseAudioProcessor() {
+class SpatialProcessor(
+    private val source: () -> Float? = { Spatial.current },
+    private val crossfeedSource: () -> Boolean = { false },
+) : BaseAudioProcessor() {
     private var float = false
     private var width = 1f
     private var limiterGain = 1f
     private var release = 0f
+
+    // BitChord 15 ms low-passed opposite-channel acoustic crossfeed ring buffer.
+    private var delayLeft = FloatArray(0)
+    private var delayRight = FloatArray(0)
+    private var delayIndex = 0
+    private var lpLeft = 0f
+    private var lpRight = 0f
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val enc = inputAudioFormat.encoding
@@ -46,6 +56,12 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
         float = enc == C.ENCODING_PCM_FLOAT
         // Back up in about 200 ms once a peak has passed.
         release = 1f - exp(-1f / (0.2f * inputAudioFormat.sampleRate))
+        val delayFrames = (0.015f * inputAudioFormat.sampleRate).toInt().coerceAtLeast(1)
+        delayLeft = FloatArray(delayFrames)
+        delayRight = FloatArray(delayFrames)
+        delayIndex = 0
+        lpLeft = 0f
+        lpRight = 0f
         return inputAudioFormat
     }
 
@@ -53,10 +69,20 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
         // A new stream (or a seek) starts at the width, not gliding to it.
         width = target()
         limiterGain = 1f
+        if (delayLeft.isNotEmpty()) delayLeft.fill(0f)
+        if (delayRight.isNotEmpty()) delayRight.fill(0f)
+        delayIndex = 0
+        lpLeft = 0f
+        lpRight = 0f
     }
 
     override fun onReset() {
         width = 1f; limiterGain = 1f
+        delayLeft = FloatArray(0)
+        delayRight = FloatArray(0)
+        delayIndex = 0
+        lpLeft = 0f
+        lpRight = 0f
     }
 
     private fun target(): Float = source()?.coerceIn(1f, Spatial.MAX_WIDTH) ?: 1f
@@ -72,6 +98,7 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
             out.flip()
             return
         }
+        val useCrossfeed = crossfeedSource() && delayLeft.isNotEmpty()
         val frameBytes = if (float) 8 else 4
         val frames = inputBuffer.remaining() / frameBytes
         if (frames == 0) return
@@ -87,6 +114,11 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
             val unwinding = width == 1f
             if (unwinding) limiterGain += (1f - limiterGain) * GLIDE_RATE
             val gain = makeup(width)
+            val xfeedGain = if (useCrossfeed && !unwinding) {
+                CROSSFEED_GAIN * ((width - 1f) / 0.5f).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
             repeat(block) {
                 val l = if (float) inputBuffer.float else inputBuffer.short * (1f / 32768f)
                 val r = if (float) inputBuffer.float else inputBuffer.short * (1f / 32768f)
@@ -94,6 +126,17 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
                 val side = (l - r) * 0.5f * width
                 var outL = (mid + side) * gain
                 var outR = (mid - side) * gain
+                if (xfeedGain > 0f) {
+                    val dl = delayLeft[delayIndex]
+                    val dr = delayRight[delayIndex]
+                    lpLeft = LOWPASS_COEFF * dr + (1f - LOWPASS_COEFF) * lpLeft
+                    lpRight = LOWPASS_COEFF * dl + (1f - LOWPASS_COEFF) * lpRight
+                    delayLeft[delayIndex] = l
+                    delayRight[delayIndex] = r
+                    delayIndex = (delayIndex + 1) % delayLeft.size
+                    outL += lpLeft * xfeedGain
+                    outR += lpRight * xfeedGain
+                }
                 // The limiter: down at once to what keeps this frame under the ceiling, back up slowly.
                 if (!unwinding) {
                     val peak = max(abs(outL), abs(outR))
@@ -129,5 +172,7 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
         private const val SETTLED = 0.001f
         /** -0.1 dBFS. */
         private const val CEILING = 0.9886f
+        private const val CROSSFEED_GAIN = 0.20f
+        private const val LOWPASS_COEFF = 0.30f
     }
 }

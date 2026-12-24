@@ -5,6 +5,7 @@ import app.myspoti.host.android.AppLog
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -32,9 +33,9 @@ object ExtStreamCache {
         // A cache that fails (full storage) never stops the song: it is read from the network.
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-    /** The player's sources: an extension's song through the cache, anything else as before. */
+    /** The player's sources: an extension's song through the cache, HTTP(S) through SmartTrackBuffer when enabled, anything else as before. */
     class Factory(private val context: Context) : DataSource.Factory {
-        private val plain = OfflineCrypto.Factory(context)
+        private val plain = com.music.spotui.di.SmartTrackBuffer.Factory(context, OfflineCrypto.Factory(context))
         private val viaCache by lazy { cached(context) }
         override fun createDataSource(): DataSource = Routing(plain.createDataSource()) { viaCache.createDataSource() }
     }
@@ -104,13 +105,31 @@ object ExtStreamCache {
      */
     fun cacheAhead(context: Context, uri: Uri, keepGoing: () -> Boolean) {
         if (uri.scheme != ExtensionAudio.SCHEME) return
-        val cap = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2
+        val smart = com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
+        val cap = if (smart) C.LENGTH_UNSET.toLong() else com.music.spotui.data.AppStorage.mediaCacheLimit() / 2
         val spec = DataSpec.Builder().setUri(uri).setLength(cap).build()
-        val writer = CacheWriter(cached(context).createDataSource(), spec, null) { _, _, _ -> }
+        val trackKey = uri.lastPathSegment.orEmpty()
+        var lastLen = 0L
+        var lastCached = 0L
+        val writer = CacheWriter(cached(context).createDataSource(), spec, null) { requestLength, bytesCached, _ ->
+            lastLen = if (requestLength > 0L) requestLength else 0L
+            lastCached = bytesCached
+            if (smart) {
+                com.music.spotui.di.SmartTrackBuffer.reportExtensionBuffer(trackKey, bytesCached, lastLen, active = true)
+            }
+        }
         val watch = Thread {
             while (keepGoing()) runCatching { Thread.sleep(250) }.onFailure { return@Thread }
             writer.cancel()
         }.apply { isDaemon = true; name = "ext-cache-watch"; start() }
-        try { writer.cache() } finally { watch.interrupt() }
+        try {
+            writer.cache()
+            if (smart) {
+                val doneTotal = if (lastLen > 0L) lastLen else lastCached
+                com.music.spotui.di.SmartTrackBuffer.reportExtensionBuffer(trackKey, lastCached, doneTotal, active = false)
+            }
+        } finally {
+            watch.interrupt()
+        }
     }
 }

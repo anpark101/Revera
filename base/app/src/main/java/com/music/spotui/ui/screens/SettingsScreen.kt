@@ -114,6 +114,7 @@ fun SettingsScreen(navController: NavController) {
         "uiscale" -> { com.music.spotui.ui.immersive.pages.UiScalePage(back = { sub = null }); return }
         "lockscreen" -> { com.music.spotui.ui.immersive.pages.LockScreenSettingsPage(back = { sub = null }); return }
         "appicon" -> { com.music.spotui.ui.immersive.pages.AppIconPage(back = { sub = null }); return }
+        "bitperfect" -> { com.music.spotui.ui.immersive.pages.BitPerfectOutputPage(back = { sub = null }); return }
     }
     // One tab per group (see below); kept up here so a search hit can open one.
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
@@ -250,6 +251,42 @@ fun SettingsScreen(navController: NavController) {
                     onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setLoudnessOffOnSpeaker(ctx, it) },
                 )
             }
+            var showPipeline by remember { mutableStateOf(false) }
+            Column(
+                Modifier.fillMaxWidth().clickable { sub = "bitperfect" }.padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Bit-Perfect & Hi-Res Output (${com.music.spotui.data.preferences.BitChordAudioPrefs.bitPerfectMode.label})", color = AppText, fontSize = 16.sp)
+                Text("USB Direct UAC1/UAC2 hardware volume, DAP Exclusive & Android 14+ mixer bypass", color = AppMuted, fontSize = 12.sp)
+            }
+            Column(
+                Modifier.fillMaxWidth().clickable { showPipeline = true }.padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text("Audio Signal Path", color = AppText, fontSize = 16.sp)
+                Text("Visual 5-stage pipeline: Source, Decoder, Rate Matching, DSP & Hardware Output", color = AppMuted, fontSize = 12.sp)
+            }
+            if (showPipeline) {
+                com.music.spotui.ui.components.AudioPipelineSheet(onDismiss = { showPipeline = false })
+            }
+            OptionRow(
+                label = "Smart Track Buffering",
+                detail = "Buffer the entire playing and upcoming track to disk for instant seeks and drop-free playback",
+                checked = com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBuffer,
+                onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setSmartTrackBuffer(ctx, it) },
+            )
+            if (com.music.spotui.di.DeviceCodecs.playsDolbyAtmos) {
+                OptionRow(
+                    label = "Dolby Atmos",
+                    detail = "Prefer Dolby Atmos E-AC-3 JOC spatial streams when available",
+                    checked = com.music.spotui.data.preferences.BitChordAudioPrefs.dolbyAtmos,
+                    onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setDolbyAtmos(ctx, it) },
+                )
+            }
+            OptionRow(
+                label = "15 ms Acoustic Crossfeed",
+                detail = "Natural low-passed opposite-channel headphone crossfeed when Spatial Audio is active",
+                checked = com.music.spotui.data.preferences.BitChordAudioPrefs.spatialCrossfeed,
+                onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setSpatialCrossfeed(ctx, it) },
+            )
             OptionRow(
                 label = "32-bit Float Hi-Res PCM",
                 detail = "Keep 32-bit float audio headroom through ExoPlayer AudioSink",

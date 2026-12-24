@@ -15,9 +15,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -703,4 +705,142 @@ internal fun requestAddPlaybackTile(context: android.content.Context) {
         ).show()
     }
 }
+
+@Composable
+internal fun BitPerfectOutputPage(back: () -> Unit) {
+    val ctx = LocalContext.current
+    val bp by com.music.spotui.di.BitPerfectOutput.status.collectAsState()
+    val currentMode = com.music.spotui.data.preferences.BitChordAudioPrefs.bitPerfectMode
+    val pcmMode = com.music.spotui.data.preferences.BitChordAudioPrefs.outputPcmMode
+    var showPipeline by remember { mutableStateOf(false) }
+
+    val statusSubtitle = when {
+        bp.active -> "${bp.driver} · ${bp.deviceName} (${bp.sampleRateHz / 1000.0} kHz / ${bp.outputBits}-bit)"
+        currentMode == com.music.spotui.data.preferences.BitPerfectMode.OFF -> "Standard Android audio pipeline"
+        !bp.fallbackReason.isNullOrBlank() -> bp.fallbackReason!!
+        else -> "${currentMode.label} armed — starts on next lossless / PCM stream"
+    }
+
+    ImmersivePage(
+        title = "Bit-Perfect & Hi-Res Output",
+        subtitle = statusSubtitle,
+        onBack = back,
+    ) {
+        immersiveGroup(
+            key = "bp_mode",
+            header = "Bit-Perfect Output Mode",
+            footer = "When active, Equalizer, Spatial Audio, Sound Check, Karaoke, and AutoMix are bypassed so unscaled integer PCM reaches your DAC untouched.",
+        ) {
+            for (mode in com.music.spotui.data.preferences.BitPerfectMode.entries) {
+                val supported = mode != com.music.spotui.data.preferences.BitPerfectMode.USB_ANDROID ||
+                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                row {
+                    ImmersiveChoiceRow(
+                        title = mode.label,
+                        detail = if (supported) mode.subtitle else "Requires Android 14 (API 34) or newer",
+                        selected = currentMode == mode,
+                        onClick = {
+                            if (supported) {
+                                com.music.spotui.data.preferences.BitChordAudioPrefs.setBitPerfectMode(ctx, mode)
+                            } else {
+                                Toast.makeText(ctx, "Android 14+ required for system mixer bit-perfect mode", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        if (bp.dacVolumeAvailable) {
+            immersiveGroup(
+                key = "bp_dac_volume",
+                header = "Hardware USB DAC Volume",
+                footer = "Adjusts your USB DAC's internal UAC1/UAC2 Feature Unit attenuator in 1/256 dB steps without scaling digital PCM samples.",
+            ) {
+                row {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Attenuation", color = Immersive.Text)
+                            Text(
+                                String.format(java.util.Locale.US, "%.1f dB", bp.dacVolumeDb),
+                                color = Immersive.TextSecondary,
+                            )
+                        }
+                        val frac = com.music.spotui.di.DacVolume.fractionForDb(bp.dacVolumeDb, bp.dacMinDb, bp.dacMaxDb)
+                        Slider(
+                            value = frac,
+                            onValueChange = { com.music.spotui.di.BitPerfectOutput.setHardwareVolumeFraction(ctx, it) },
+                            steps = com.music.spotui.di.DacVolume.STEPS - 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (currentMode != com.music.spotui.data.preferences.BitPerfectMode.OFF) {
+            immersiveGroup(
+                key = "bp_dac_options",
+                header = "DAC Compatibility & Safety",
+                footer = "Fixed-volume USB DACs play at 0 dBFS full scale — enable Fixed-Volume USB DACs only when an external amplifier or analog knob controls volume.",
+            ) {
+                row {
+                    ImmersiveSwitchRow(
+                        title = "Convert for Rate-Limited DACs",
+                        detail = "Use 64-tap Kaiser-windowed sinc resampling + TPDF dither when a track exceeds your DAC's max rate.",
+                        checked = com.music.spotui.data.preferences.BitChordAudioPrefs.convertForLimitedDac,
+                        onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setConvertForLimitedDac(ctx, it) },
+                    )
+                }
+                if (currentMode == com.music.spotui.data.preferences.BitPerfectMode.USB_DIRECT) {
+                    row {
+                        ImmersiveSwitchRow(
+                            title = "Allow Fixed-Volume USB DACs",
+                            detail = "Permit unattenuated 0 dBFS output on USB DACs without hardware Feature Unit volume.",
+                            checked = com.music.spotui.data.preferences.BitChordAudioPrefs.usbAllowFixedVolume,
+                            onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setUsbAllowFixedVolume(ctx, it) },
+                        )
+                    }
+                }
+            }
+        }
+
+        immersiveGroup(
+            key = "bp_pcm_mode",
+            header = "Standard Mixer PCM Precision",
+            footer = "Applies when Bit-Perfect Output is Off or in standby.",
+        ) {
+            for (m in com.music.spotui.data.preferences.OutputPcmMode.entries) {
+                row {
+                    ImmersiveChoiceRow(
+                        title = m.label,
+                        detail = m.subtitle,
+                        selected = pcmMode == m,
+                        onClick = { com.music.spotui.data.preferences.BitChordAudioPrefs.setOutputPcmMode(ctx, m) },
+                    )
+                }
+            }
+        }
+
+        immersiveGroup(key = "bp_signal_path", header = "Diagnostics") {
+            row {
+                ImmersiveGroupRow(
+                    title = "Inspect Audio Signal Path",
+                    detail = "Live 5-stage visualizer: Source, Decoder, Rate Matching, DSP & Hardware Output",
+                    chevron = true,
+                    onClick = { showPipeline = true },
+                )
+            }
+        }
+    }
+
+    if (showPipeline) {
+        com.music.spotui.ui.components.AudioPipelineSheet(
+            onDismiss = { showPipeline = false },
+        )
+    }
+}
+
 

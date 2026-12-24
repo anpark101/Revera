@@ -185,10 +185,10 @@ fun LockScreenPlayer(
     val artist = song.singer.value
     val rawCover = song.coverUri.value
     val coverUrl = remember(rawCover) {
-        val large = Covers.large(rawCover)
+        val large = Covers.large(rawCover).orEmpty()
         spotifyImageUrl(large).ifBlank { large }
     }
-    val playing = song.isPlaying.value
+    val playing = song.playingState.value
     val songId = song.songId.value
     val liked = vm.likeState.value
     val buffering = SongPlayer.isBuffering

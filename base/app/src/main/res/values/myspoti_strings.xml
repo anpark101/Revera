@@ -927,4 +927,14 @@
     <string name="settings_app_icon_detail">Choose between Classic Green, BitChord Crimson, OLED Monochrome, and accent launcher icons</string>
     <string name="settings_qs_tile_title">Quick Settings Playback Tile</string>
     <string name="settings_qs_tile_detail">Add a Play / Pause tile with live track subtitle to Android Quick Settings</string>
+    <string name="settings_bit_perfect_title">Bit-Perfect &amp; Hi-Res Output</string>
+    <string name="settings_bit_perfect_detail">USB Direct UAC1/UAC2 hardware volume, DAP Exclusive, Android 14+ mixer bypass, and Kaiser sinc DAC converter</string>
+    <string name="settings_smart_buffer_title">Smart Track Buffering</string>
+    <string name="settings_smart_buffer_detail">Buffer the entire playing and upcoming track to disk for instant seeks and drop-free playback</string>
+    <string name="settings_dolby_atmos_title">Dolby Atmos</string>
+    <string name="settings_dolby_atmos_detail">Prefer Dolby Atmos E-AC-3 JOC streams when supported by device hardware</string>
+    <string name="settings_spatial_crossfeed_title">15 ms Acoustic Crossfeed</string>
+    <string name="settings_spatial_crossfeed_detail">Natural low-passed opposite-channel binaural crossfeed when Spatial Audio is active</string>
+    <string name="settings_signal_path_title">Audio Signal Path</string>
+    <string name="settings_signal_path_detail">Visual 5-stage pipeline showing Source, Decoder, Rate Matching, DSP, and Output Hardware</string>
 </resources>

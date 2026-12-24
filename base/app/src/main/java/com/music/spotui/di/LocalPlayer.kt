@@ -107,17 +107,26 @@ object LocalPlayer {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private open class AudioRenderers : androidx.media3.exoplayer.DefaultRenderersFactory(Graph.app) {
         override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink {
-            val wantFloat = enableFloatOutput || com.music.spotui.data.preferences.BitChordAudioPrefs.outputFloat32
+            val wantFloat = enableFloatOutput ||
+                com.music.spotui.data.preferences.BitChordAudioPrefs.outputFloat32 ||
+                com.music.spotui.data.preferences.BitChordAudioPrefs.outputPcmMode == com.music.spotui.data.preferences.OutputPcmMode.FLOAT_32
             val builder = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(wantFloat)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioTrackBufferSizeProvider(PCM_BUFFER)
             val stage = com.music.spotui.automix.SegueProcessor()
             lastSegueStage = stage
+            val normalSink = builder.setAudioProcessors(
+                arrayOf(
+                    stage,
+                    EqualizerProcessor(),
+                    KaraokeVocalProcessor(),
+                    SpatialProcessor(crossfeedSource = { com.music.spotui.data.preferences.BitChordAudioPrefs.spatialCrossfeedVolatile }),
+                    LoudnessAndBalanceProcessor(),
+                ),
+            ).build()
             return com.music.spotui.automix.SegueSink(
-                builder.setAudioProcessors(
-                    arrayOf(stage, EqualizerProcessor(), KaraokeVocalProcessor(), SpatialProcessor(), LoudnessAndBalanceProcessor()),
-                ).build(),
+                BitPerfectRoutingSink(context, normalSink),
                 stage,
             )
         }
@@ -176,8 +185,10 @@ object LocalPlayer {
             crossfadeSeconds = CrossfadePref.seconds, speed = rate(), skipSilence = pref.skipSilence,
             loudnessNormalization = LoudnessSpeakerGate.effectiveNormalizationActive(),
             balance = StereoBalance.current,
-            float32Output = com.music.spotui.data.preferences.BitChordAudioPrefs.outputFloat32,
+            float32Output = com.music.spotui.data.preferences.BitChordAudioPrefs.outputFloat32 ||
+                com.music.spotui.data.preferences.BitChordAudioPrefs.outputPcmMode == com.music.spotui.data.preferences.OutputPcmMode.FLOAT_32,
             karaokeActive = com.music.spotui.data.preferences.BitChordAudioPrefs.isKaraokeProcessingActive(),
+            bitPerfectRequested = com.music.spotui.data.preferences.BitChordAudioPrefs.bitPerfectModeVolatile != com.music.spotui.data.preferences.BitPerfectMode.OFF,
         )
         val mode = if (on) androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
             else androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
@@ -446,6 +457,27 @@ object LocalPlayer {
     )
 
     private var ahead: kotlinx.coroutines.Job? = null
+    private var currentSmartJob: kotlinx.coroutines.Job? = null
+
+    /** Warms the currently playing extension track whole when Smart Track Buffering is enabled. */
+    fun warmCurrentTrackBuffer() {
+        if (!com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile) return
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val p = exo ?: return@post
+            val curUri = p.currentMediaItem?.localConfiguration?.uri
+            if (curUri != null && curUri.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME) {
+                currentSmartJob?.cancel()
+                currentSmartJob = prefetch.launch {
+                    if (!com.music.spotui.data.DataSaver.active) {
+                        com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, curUri) {
+                            isActive && com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
+                        }
+                    }
+                }
+            }
+            prefetchNext(p)
+        }
+    }
 
     /**
      * Resolves the next item's audio ahead (ExtensionAudio keeps the answer for its data source),
@@ -456,20 +488,33 @@ object LocalPlayer {
      */
     private fun prefetchNext(p: ExoPlayer) {
         ahead?.cancel()
+        val smart = com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
+        if (smart) {
+            val curUri = p.currentMediaItem?.localConfiguration?.uri
+            if (curUri != null && curUri.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME) {
+                currentSmartJob?.cancel()
+                currentSmartJob = prefetch.launch {
+                    if (!com.music.spotui.data.DataSaver.active) {
+                        com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, curUri) {
+                            isActive && com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
+                        }
+                    }
+                }
+            }
+        }
         val i = p.nextMediaItemIndex
         if (i == C.INDEX_UNSET) return
         val uri = p.getMediaItemAt(i).localConfiguration?.uri ?: return
         if (uri.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return
         ahead = prefetch.launch {
-            // Not at once: a song skipped in its first seconds would have cost its source an ask
-            // for nothing, and sources limit how often they are asked (the song is asked anyway
-            // when it starts).
-            kotlinx.coroutines.delay(AHEAD_DELAY_MS)
+            // Not at once unless Smart Track Buffering is enabled: a song skipped in its first seconds
+            // would otherwise cost its source an ask for nothing.
+            kotlinx.coroutines.delay(if (smart) 1_500L else AHEAD_DELAY_MS)
             // Over the network, which no player state shows: the service's Wi-Fi lock covers it.
             app.myspoti.host.android.PlaybackService.noteNetworkLoad()
             runCatching {
                 val s = com.music.spotui.extensions.ExtensionAudio.resolve(uri, ahead = true) ?: return@launch
-                val cheap = !com.music.spotui.data.DataSaver.metered
+                val cheap = smart || !com.music.spotui.data.DataSaver.metered
                 if (s.manifest != null) {
                     val live = com.music.spotui.data.offline.DashLive.open(s.manifest!!, s.headers, com.music.spotui.data.offline.OfflineDownloader.DownloadUa)
                     if (cheap && isActive) live.warm()

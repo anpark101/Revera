@@ -94,7 +94,7 @@ import com.music.spotui.discord.DiscordPrefs
 import com.music.spotui.scrobble.ScrobblePrefs
 
 /** Where the Immersive Settings are: the list of categories, one category, or a choice inside it. */
-internal enum class SettingsPage { Root, Playback, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library, Scrobbling, Discord, UiScale, LockScreen, AppIcon }
+internal enum class SettingsPage { Root, Playback, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library, Scrobbling, Discord, UiScale, LockScreen, AppIcon, BitPerfect }
 
 private val StreamingChoices = listOf(
     Triple(StreamingQuality.AUTO, R.string.quality_streaming_auto, R.string.quality_streaming_auto_detail),
@@ -176,6 +176,7 @@ fun ImmersiveSettingsScreen(navController: NavController) {
             SettingsPage.UiScale -> UiScalePage(back)
             SettingsPage.LockScreen -> LockScreenSettingsPage(back)
             SettingsPage.AppIcon -> AppIconPage(back)
+            SettingsPage.BitPerfect -> BitPerfectOutputPage(back)
         }
     }
 }
@@ -504,6 +505,80 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                         onChecked = { BitChordAudioPrefs.setLoudnessOffOnSpeaker(ctx, it) },
                     )
                 }
+            }
+            row {
+                var showPipeline by remember { mutableStateOf(false) }
+                ImmersiveGroupRow(
+                    title = "Bit-Perfect & Hi-Res Output",
+                    value = BitChordAudioPrefs.bitPerfectMode.label,
+                    detail = "USB Direct UAC1/UAC2 hardware volume, DAP Exclusive & Android 14+ mixer bypass.",
+                    chevron = true,
+                    onClick = { open(SettingsPage.BitPerfect) },
+                )
+                if (showPipeline) {
+                    com.music.spotui.ui.components.AudioPipelineSheet(onDismiss = { showPipeline = false })
+                }
+            }
+            row {
+                var showPipeline by remember { mutableStateOf(false) }
+                ImmersiveGroupRow(
+                    title = "Audio Signal Path",
+                    detail = "Live 5-stage pipeline: Source, Decoder, Rate Matching, DSP & Hardware Output.",
+                    chevron = true,
+                    onClick = { showPipeline = true },
+                )
+                if (showPipeline) {
+                    com.music.spotui.ui.components.AudioPipelineSheet(onDismiss = { showPipeline = false })
+                }
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Smart Track Buffering",
+                    detail = "Buffer the entire playing and upcoming track to disk for instant seeks and drop-free playback.",
+                    checked = BitChordAudioPrefs.smartTrackBuffer,
+                    onChecked = { BitChordAudioPrefs.setSmartTrackBuffer(ctx, it) },
+                )
+            }
+            if (com.music.spotui.di.DeviceCodecs.playsDolbyAtmos) {
+                row {
+                    val bpOn = BitChordAudioPrefs.bitPerfectMode != com.music.spotui.data.preferences.BitPerfectMode.OFF
+                    ImmersiveSwitchRow(
+                        title = "Dolby Atmos",
+                        detail = if (bpOn) "Disabled while Bit-Perfect Output is enabled." else "Prefer Dolby Atmos E-AC-3 JOC spatial streams when available.",
+                        checked = BitChordAudioPrefs.dolbyAtmos && !bpOn,
+                        enabled = !bpOn,
+                        onChecked = { BitChordAudioPrefs.setDolbyAtmos(ctx, it) },
+                    )
+                }
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "15 ms Acoustic Crossfeed",
+                    detail = "Natural low-passed opposite-channel headphone crossfeed when Spatial Audio is active.",
+                    checked = BitChordAudioPrefs.spatialCrossfeed,
+                    onChecked = { BitChordAudioPrefs.setSpatialCrossfeed(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Prefer Direct Source Stream",
+                    detail = "Prefer single progressive source files over segmented manifests where offered.",
+                    checked = BitChordAudioPrefs.directSourceStream,
+                    onChecked = { BitChordAudioPrefs.setDirectSourceStream(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = "Source Match Length Slack",
+                    value = "${BitChordAudioPrefs.upgradeLengthSlackSeconds} s",
+                    detail = "Maximum duration difference accepted when matching lossless source upgrades.",
+                    onClick = {
+                        val steps = listOf(0, 2, 3, 5, 8, 12, 15)
+                        val cur = steps.indexOf(BitChordAudioPrefs.upgradeLengthSlackSeconds)
+                        val next = steps[(cur + 1) % steps.size]
+                        BitChordAudioPrefs.setUpgradeLengthSlackSeconds(ctx, next)
+                    },
+                )
             }
             row {
                 ImmersiveSwitchRow(

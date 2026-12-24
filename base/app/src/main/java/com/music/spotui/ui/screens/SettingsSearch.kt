@@ -100,6 +100,11 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_lock_screen_title, R.string.settings_lock_screen_detail, "LockScreen"),
         SettingsEntry(R.string.settings_app_icon_title, R.string.settings_app_icon_detail, "AppIcon"),
         SettingsEntry(R.string.settings_qs_tile_title, R.string.settings_qs_tile_detail, "Display"),
+        SettingsEntry(R.string.settings_bit_perfect_title, R.string.settings_bit_perfect_detail, "BitPerfect"),
+        SettingsEntry(R.string.settings_smart_buffer_title, R.string.settings_smart_buffer_detail, "Playback"),
+        SettingsEntry(R.string.settings_dolby_atmos_title, R.string.settings_dolby_atmos_detail, "Playback"),
+        SettingsEntry(R.string.settings_spatial_crossfeed_title, R.string.settings_spatial_crossfeed_detail, "Playback"),
+        SettingsEntry(R.string.settings_signal_path_title, R.string.settings_signal_path_detail, "Playback"),
     )
 
     val classic: List<SettingsEntry> = listOf(
@@ -176,6 +181,11 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_lock_screen_title, R.string.settings_lock_screen_detail, "lockscreen"),
         SettingsEntry(R.string.settings_app_icon_title, R.string.settings_app_icon_detail, "appicon"),
         SettingsEntry(R.string.settings_qs_tile_title, R.string.settings_qs_tile_detail, "4"),
+        SettingsEntry(R.string.settings_bit_perfect_title, R.string.settings_bit_perfect_detail, "bitperfect"),
+        SettingsEntry(R.string.settings_smart_buffer_title, R.string.settings_smart_buffer_detail, "0"),
+        SettingsEntry(R.string.settings_dolby_atmos_title, R.string.settings_dolby_atmos_detail, "0"),
+        SettingsEntry(R.string.settings_spatial_crossfeed_title, R.string.settings_spatial_crossfeed_detail, "0"),
+        SettingsEntry(R.string.settings_signal_path_title, R.string.settings_signal_path_detail, "0"),
     )
 
     /** Lower case, without accents, so "lecture" finds "Lecture" and "ecran" finds "écran". */
