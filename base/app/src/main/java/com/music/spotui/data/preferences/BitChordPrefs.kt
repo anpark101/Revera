@@ -750,6 +750,8 @@ object ReveraBackup {
                 BitChordAudioPrefs.reload(context)
                 BitChordPlayerPrefs.reload(context)
                 PinnedPlaylistsPref.reload(context)
+                LockScreenPrefs.reload(context)
+                AppIconManager.reload(context)
             }
             Summary(settingsCount = applied, exportedAt = root.optString("exportedAt"))
         }
@@ -783,3 +785,167 @@ object ReveraBackup {
             else -> false
         }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Lock Screen Music Player Preferences (BitChord v1.12)
+// ─────────────────────────────────────────────────────────────────────────────
+
+object LockScreenPrefs {
+    private const val KEY_ENABLED = "lock_screen_player"
+    private const val KEY_WHEN_PAUSED = "lock_screen_when_paused"
+    private const val KEY_LARGE_CLOCK = "lock_screen_large_clock"
+    private const val KEY_ANIMATED_ARTWORK = "lock_screen_animated_artwork"
+    private const val KEY_TALL_ARTWORK = "lock_screen_tall_artwork"
+    private const val KEY_QUICK_ACTIONS = "lock_screen_quick_actions"
+    private const val KEY_KEEP_AWAKE = "lock_screen_keep_awake"
+
+    @Volatile
+    var enabledVolatile: Boolean = safeAppPrefs()?.getBoolean(KEY_ENABLED, false) ?: false
+        private set
+
+    @Volatile
+    var whenPausedVolatile: Boolean = safeAppPrefs()?.getBoolean(KEY_WHEN_PAUSED, false) ?: false
+        private set
+
+    var enabled by mutableStateOf(enabledVolatile)
+        private set
+
+    var whenPaused by mutableStateOf(whenPausedVolatile)
+        private set
+
+    var largeClock by mutableStateOf(safeAppPrefs()?.getBoolean(KEY_LARGE_CLOCK, true) ?: true)
+        private set
+
+    var animatedArtwork by mutableStateOf(safeAppPrefs()?.getBoolean(KEY_ANIMATED_ARTWORK, true) ?: true)
+        private set
+
+    var tallArtwork by mutableStateOf(safeAppPrefs()?.getBoolean(KEY_TALL_ARTWORK, true) ?: true)
+        private set
+
+    var quickActions by mutableStateOf(safeAppPrefs()?.getBoolean(KEY_QUICK_ACTIONS, true) ?: true)
+        private set
+
+    var keepAwake by mutableStateOf(safeAppPrefs()?.getBoolean(KEY_KEEP_AWAKE, false) ?: false)
+        private set
+
+    fun setEnabled(context: Context, on: Boolean) {
+        enabledVolatile = on
+        enabled = on
+        bcPrefs(context).edit().putBoolean(KEY_ENABLED, on).apply()
+    }
+
+    fun setWhenPaused(context: Context, on: Boolean) {
+        whenPausedVolatile = on
+        whenPaused = on
+        bcPrefs(context).edit().putBoolean(KEY_WHEN_PAUSED, on).apply()
+    }
+
+    fun setLargeClock(context: Context, on: Boolean) {
+        largeClock = on
+        bcPrefs(context).edit().putBoolean(KEY_LARGE_CLOCK, on).apply()
+    }
+
+    fun setAnimatedArtwork(context: Context, on: Boolean) {
+        animatedArtwork = on
+        bcPrefs(context).edit().putBoolean(KEY_ANIMATED_ARTWORK, on).apply()
+    }
+
+    fun setTallArtwork(context: Context, on: Boolean) {
+        tallArtwork = on
+        bcPrefs(context).edit().putBoolean(KEY_TALL_ARTWORK, on).apply()
+    }
+
+    fun setQuickActions(context: Context, on: Boolean) {
+        quickActions = on
+        bcPrefs(context).edit().putBoolean(KEY_QUICK_ACTIONS, on).apply()
+    }
+
+    fun setKeepAwake(context: Context, on: Boolean) {
+        keepAwake = on
+        bcPrefs(context).edit().putBoolean(KEY_KEEP_AWAKE, on).apply()
+    }
+
+    fun reload(context: Context) {
+        val p = bcPrefs(context)
+        enabledVolatile = p.getBoolean(KEY_ENABLED, false)
+        whenPausedVolatile = p.getBoolean(KEY_WHEN_PAUSED, false)
+        enabled = enabledVolatile
+        whenPaused = whenPausedVolatile
+        largeClock = p.getBoolean(KEY_LARGE_CLOCK, true)
+        animatedArtwork = p.getBoolean(KEY_ANIMATED_ARTWORK, true)
+        tallArtwork = p.getBoolean(KEY_TALL_ARTWORK, true)
+        quickActions = p.getBoolean(KEY_QUICK_ACTIONS, true)
+        keepAwake = p.getBoolean(KEY_KEEP_AWAKE, false)
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Launcher App Icon Variants (BitChord AppIcon parity + Revera Accents)
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum class ReveraAppIcon(
+    val id: String,
+    val label: String,
+    val aliasClassName: String,
+    val accentHex: Long,
+    val oledBackground: Boolean = false,
+) {
+    Default("green", "Classic Green", "app.myspoti.engine.ui.LauncherGreen", 0xFF1ED760),
+    Crimson("crimson", "BitChord Crimson", "app.myspoti.engine.ui.LauncherCrimson", 0xFFFA2D48),
+    Monochrome("monochrome", "OLED Monochrome", "app.myspoti.engine.ui.LauncherMonochrome", 0xFFFFFFFF, oledBackground = true),
+    Blue("blue", "Ocean Blue", "app.myspoti.engine.ui.LauncherBlue", 0xFF509BF5),
+    Purple("purple", "Electric Violet", "app.myspoti.engine.ui.LauncherPurple", 0xFFB49BC8),
+    Pink("pink", "Rose Pink", "app.myspoti.engine.ui.LauncherPink", 0xFFF573A0),
+    Orange("orange", "Sunset Amber", "app.myspoti.engine.ui.LauncherOrange", 0xFFFF8A3D);
+
+    companion object {
+        fun fromId(id: String?): ReveraAppIcon =
+            entries.firstOrNull { it.id == id } ?: Default
+    }
+}
+
+object AppIconManager {
+    private const val KEY_APP_ICON = "launcher_app_icon"
+
+    var current by mutableStateOf(
+        ReveraAppIcon.fromId(safeAppPrefs()?.getString(KEY_APP_ICON, null)),
+    )
+        private set
+
+    /**
+     * Enables [choice]'s launcher `<activity-alias>` BEFORE disabling the rest so the app never
+     * briefly disappears from the home screen, using `DONT_KILL_APP` so playback continues.
+     */
+    fun apply(context: Context, choice: ReveraAppIcon) {
+        val pm = context.packageManager
+        val target = android.content.ComponentName(context.packageName, choice.aliasClassName)
+        runCatching {
+            if (pm.getComponentEnabledSetting(target) != android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                pm.setComponentEnabledSetting(
+                    target,
+                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP,
+                )
+            }
+            for (entry in ReveraAppIcon.entries) {
+                if (entry == choice) continue
+                val other = android.content.ComponentName(context.packageName, entry.aliasClassName)
+                if (pm.getComponentEnabledSetting(other) != android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                    pm.setComponentEnabledSetting(
+                        other,
+                        android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        android.content.pm.PackageManager.DONT_KILL_APP,
+                    )
+                }
+            }
+        }
+        current = choice
+        bcPrefs(context).edit().putString(KEY_APP_ICON, choice.id).apply()
+    }
+
+    fun reload(context: Context) {
+        val next = ReveraAppIcon.fromId(bcPrefs(context).getString(KEY_APP_ICON, null))
+        apply(context, next)
+    }
+}
+

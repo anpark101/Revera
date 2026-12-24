@@ -78,10 +78,15 @@ import kotlinx.coroutines.launch
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material.icons.rounded.ZoomIn
+import com.music.spotui.data.preferences.AppIconManager
 import com.music.spotui.data.preferences.BitChordAudioPrefs
 import com.music.spotui.data.preferences.BitChordPlayerPrefs
+import com.music.spotui.data.preferences.LockScreenPrefs
 import com.music.spotui.data.preferences.PlayerBackdropStyle
 import com.music.spotui.data.preferences.ReveraBackup
 import com.music.spotui.data.preferences.UiScalePref
@@ -89,7 +94,7 @@ import com.music.spotui.discord.DiscordPrefs
 import com.music.spotui.scrobble.ScrobblePrefs
 
 /** Where the Immersive Settings are: the list of categories, one category, or a choice inside it. */
-internal enum class SettingsPage { Root, Playback, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library, Scrobbling, Discord, UiScale }
+internal enum class SettingsPage { Root, Playback, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library, Scrobbling, Discord, UiScale, LockScreen, AppIcon }
 
 private val StreamingChoices = listOf(
     Triple(StreamingQuality.AUTO, R.string.quality_streaming_auto, R.string.quality_streaming_auto_detail),
@@ -169,6 +174,8 @@ fun ImmersiveSettingsScreen(navController: NavController) {
             SettingsPage.Scrobbling -> ScrobblingPage(back)
             SettingsPage.Discord -> DiscordPage(back)
             SettingsPage.UiScale -> UiScalePage(back)
+            SettingsPage.LockScreen -> LockScreenSettingsPage(back)
+            SettingsPage.AppIcon -> AppIconPage(back)
         }
     }
 }
@@ -272,6 +279,15 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
         }
         immersiveGroup("more") {
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_display), icon = Icons.Rounded.Palette, chevron = true, onClick = { open(SettingsPage.Display) }) }
+            if (!com.music.spotui.ui.tv.Tv.isTv(ctx)) row {
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.settings_lock_screen_title),
+                    value = if (LockScreenPrefs.enabled) "On" else "Off",
+                    icon = Icons.Rounded.Lock,
+                    chevron = true,
+                    onClick = { open(SettingsPage.LockScreen) },
+                )
+            }
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_data), icon = Icons.Rounded.SignalCellularAlt, chevron = true, onClick = { open(SettingsPage.Data) }) }
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_storage), icon = Icons.Rounded.Storage, chevron = true, onClick = { open(SettingsPage.Storage) }) }
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_app), icon = Icons.Rounded.Info, chevron = true, onClick = { open(SettingsPage.App) }) }
@@ -1122,6 +1138,37 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     chevron = true,
                     onClick = { open(SettingsPage.UiScale) },
                 )
+            }
+            if (!com.music.spotui.ui.tv.Tv.isTv(ctx)) {
+                row {
+                    ImmersiveGroupRow(
+                        title = stringResource(R.string.settings_app_icon_title),
+                        detail = stringResource(R.string.settings_app_icon_detail),
+                        value = AppIconManager.current.label,
+                        icon = Icons.Rounded.Apps,
+                        chevron = true,
+                        onClick = { open(SettingsPage.AppIcon) },
+                    )
+                }
+                row {
+                    ImmersiveGroupRow(
+                        title = stringResource(R.string.settings_lock_screen_title),
+                        detail = stringResource(R.string.settings_lock_screen_detail),
+                        value = if (LockScreenPrefs.enabled) "On" else "Off",
+                        icon = Icons.Rounded.Lock,
+                        chevron = true,
+                        onClick = { open(SettingsPage.LockScreen) },
+                    )
+                }
+                row {
+                    ImmersiveGroupRow(
+                        title = stringResource(R.string.settings_qs_tile_title),
+                        detail = stringResource(R.string.settings_qs_tile_detail),
+                        icon = Icons.Rounded.Widgets,
+                        chevron = true,
+                        onClick = { requestAddPlaybackTile(ctx) },
+                    )
+                }
             }
             row { AccentRow(com.music.spotui.data.preferences.Look.IMMERSIVE) }
             // Material You is the Classic look's: this look's colours come from the playing cover.

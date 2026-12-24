@@ -55,6 +55,7 @@ class NowPlayingWidget : AppWidgetProvider() {
             if (next == shown) return
             shown = next
             val app = context.applicationContext
+            PlaybackTile.sync(app, title = title, artist = artist, playing = playing)
             val manager = AppWidgetManager.getInstance(app)
             val ids = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
             if (ids.isEmpty()) return

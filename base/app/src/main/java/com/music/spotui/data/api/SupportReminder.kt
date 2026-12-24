@@ -145,11 +145,10 @@ object SupportReminder {
     }
 
     private fun applyIconAliases(context: Context, value: Accent) {
-        val pm = context.packageManager
-        for (a in Accent.entries) {
-            val state = if (a == value) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            pm.setComponentEnabledSetting(ComponentName(context, aliasOf(a)), state, PackageManager.DONT_KILL_APP)
-        }
+        com.music.spotui.data.preferences.AppIconManager.apply(
+            context,
+            com.music.spotui.data.preferences.ReveraAppIcon.fromId(value.key),
+        )
         icon = value
         prefs(context).edit().putString("icon", value.key).apply()
     }

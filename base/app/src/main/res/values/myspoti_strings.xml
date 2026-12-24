@@ -921,4 +921,10 @@
     <string name="settings_backdrop_detail">Mesh gradient, fast cached artwork blur, pure black OLED, and live audio HUD</string>
     <string name="settings_backup_title">Export &amp; Import Revera Settings Backup</string>
     <string name="settings_backup_detail">Save or restore preferences, EQ, Tone Pad, pinned playlists, and integrations</string>
+    <string name="settings_lock_screen_title">Lock Screen Player</string>
+    <string name="settings_lock_screen_detail">Full-screen cover art, Liquid Glass clock, synced lyrics, and quick actions over the lock screen</string>
+    <string name="settings_app_icon_title">App Icon</string>
+    <string name="settings_app_icon_detail">Choose between Classic Green, BitChord Crimson, OLED Monochrome, and accent launcher icons</string>
+    <string name="settings_qs_tile_title">Quick Settings Playback Tile</string>
+    <string name="settings_qs_tile_detail">Add a Play / Pause tile with live track subtitle to Android Quick Settings</string>
 </resources>

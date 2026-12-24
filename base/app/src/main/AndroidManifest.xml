@@ -23,6 +23,8 @@
     <!-- "Visible files" downloads only: plain songs in the phone's Music folder need full
          access to shared storage. Granted in Android Settings, never asked for up front. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- Lock screen music player (BitChord v1.12): granted explicitly by the user in Settings. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- Android TV: listed in the TV launcher (a short version of the app, ui/tv); nothing here needs a touchscreen. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -46,6 +48,8 @@
         <!-- Samsung DeX: the app keeps running (and playing) when the window moves to or from DeX. -->
         <meta-data android:name="com.samsung.android.keepalive.density" android:value="true" />
         <meta-data android:name="com.samsung.android.multidisplay.keep_process_alive" android:value="true" />
+        <!-- Samsung One UI 7+: Now Bar / Live Notification support for the media session. -->
+        <meta-data android:name="com.samsung.android.support.ongoing_activity" android:value="true" />
         <!-- Cover art for Android Auto (content:// only); Spotify image CDN hosts only. -->
         <provider
             android:name="com.music.spotui.di.ArtworkProvider"
@@ -112,6 +116,16 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <!-- Listed as a default music player candidate in Android's Default Apps settings. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.APP_MUSIC" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MUSIC_PLAYER" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             <!-- The pass QR code of a TV, a computer or another phone (PassInvite, PassLinks): the phone's
@@ -225,6 +239,42 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <activity-alias
+            android:name=".ui.LauncherCrimson"
+            android:targetActivity="app.myspoti.MainActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_crimson"
+            android:roundIcon="@mipmap/ic_launcher_crimson">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".ui.LauncherMonochrome"
+            android:targetActivity="app.myspoti.MainActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_monochrome_alias"
+            android:roundIcon="@mipmap/ic_launcher_monochrome_alias">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Full-screen lock screen music player (BitChord v1.12): standalone task over the keyguard. -->
+        <activity
+            android:name="com.music.spotui.ui.lockscreen.LockScreenActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:showWhenLocked="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:theme="@style/Theme.Revera" />
 
         <!-- Spotify's account pages, in a browser that shares the app's sign-in. -->
         <activity
@@ -271,6 +321,17 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_now_playing_info" />
         </receiver>
+        <!-- Quick Settings tile: Play / Pause toggle with current track subtitle. -->
+        <service
+            android:name="com.music.spotui.widget.PlaybackTile"
+            android:exported="true"
+            android:icon="@drawable/msp_ic_notification"
+            android:label="${appLabel}"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <!-- The watch's app (same id and signature) asks for the account's session, playlists, songs and extensions. -->
         <service android:name="com.music.spotui.wear.WearLinkService" android:exported="true">
             <intent-filter>

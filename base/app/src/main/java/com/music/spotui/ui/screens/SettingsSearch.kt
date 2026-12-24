@@ -97,6 +97,9 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_usb_dac_title, R.string.settings_usb_dac_detail, "Playback"),
         SettingsEntry(R.string.settings_backdrop_title, R.string.settings_backdrop_detail, "Display"),
         SettingsEntry(R.string.settings_backup_title, R.string.settings_backup_detail, "App"),
+        SettingsEntry(R.string.settings_lock_screen_title, R.string.settings_lock_screen_detail, "LockScreen"),
+        SettingsEntry(R.string.settings_app_icon_title, R.string.settings_app_icon_detail, "AppIcon"),
+        SettingsEntry(R.string.settings_qs_tile_title, R.string.settings_qs_tile_detail, "Display"),
     )
 
     val classic: List<SettingsEntry> = listOf(
@@ -170,6 +173,9 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_sound_check_title, R.string.settings_sound_check_detail, "0"),
         SettingsEntry(R.string.settings_usb_dac_title, R.string.settings_usb_dac_detail, "0"),
         SettingsEntry(R.string.settings_backup_title, R.string.settings_backup_detail, "5"),
+        SettingsEntry(R.string.settings_lock_screen_title, R.string.settings_lock_screen_detail, "lockscreen"),
+        SettingsEntry(R.string.settings_app_icon_title, R.string.settings_app_icon_detail, "appicon"),
+        SettingsEntry(R.string.settings_qs_tile_title, R.string.settings_qs_tile_detail, "4"),
     )
 
     /** Lower case, without accents, so "lecture" finds "Lecture" and "ecran" finds "écran". */

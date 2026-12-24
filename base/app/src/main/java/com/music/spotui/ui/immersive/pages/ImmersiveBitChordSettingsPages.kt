@@ -1,11 +1,17 @@
 package com.music.spotui.ui.immersive.pages
 
 import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -19,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -460,3 +467,240 @@ private fun ImmersiveInputField(
         )
     }
 }
+
+@Composable
+internal fun LockScreenSettingsPage(back: () -> Unit) {
+    val ctx = LocalContext.current
+    var overlayGranted by remember { mutableStateOf(com.music.spotui.ui.lockscreen.LockScreenAccess.canDrawOverlays(ctx)) }
+    var miuiGranted by remember {
+        mutableStateOf(
+            com.music.spotui.ui.lockscreen.LockScreenAccess.miuiShowWhenLocked(ctx) &&
+                com.music.spotui.ui.lockscreen.LockScreenAccess.miuiBackgroundStart(ctx),
+        )
+    }
+    var pendingEnableOnReturn by remember { mutableStateOf(false) }
+
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        overlayGranted = com.music.spotui.ui.lockscreen.LockScreenAccess.canDrawOverlays(ctx)
+        miuiGranted = com.music.spotui.ui.lockscreen.LockScreenAccess.miuiShowWhenLocked(ctx) &&
+            com.music.spotui.ui.lockscreen.LockScreenAccess.miuiBackgroundStart(ctx)
+        if (pendingEnableOnReturn && overlayGranted && miuiGranted) {
+            pendingEnableOnReturn = false
+            com.music.spotui.data.preferences.LockScreenPrefs.setEnabled(ctx, true)
+        }
+    }
+
+    val allGranted = overlayGranted && miuiGranted
+    val enabled = com.music.spotui.data.preferences.LockScreenPrefs.enabled
+
+    ImmersivePage(
+        title = "Lock Screen Player",
+        subtitle = if (enabled && allGranted) "Active when locked" else "Disabled",
+        onBack = back,
+    ) {
+        immersiveGroup(
+            key = "lock_main",
+            header = "Lock Screen Overlay",
+            footer = "Shows full-screen album artwork, iOS-style Liquid Glass clock digits, synced word-by-word lyrics, and frosted media controls over the lock screen while music plays. Swipe up anywhere to unlock.",
+        ) {
+            row {
+                ImmersiveSwitchRow(
+                    title = "Lock Screen Music Player",
+                    detail = if (allGranted) {
+                        "Show full-screen player over the lock screen when waking the phone"
+                    } else {
+                        "Requires 'Display over other apps' permission to appear over the lock screen"
+                    },
+                    checked = enabled && allGranted,
+                    onChecked = { want ->
+                        if (want && !allGranted) {
+                            pendingEnableOnReturn = true
+                            com.music.spotui.ui.lockscreen.LockScreenAccess.openNextMissing(ctx)
+                        } else {
+                            pendingEnableOnReturn = false
+                            com.music.spotui.data.preferences.LockScreenPrefs.setEnabled(ctx, want)
+                        }
+                    },
+                )
+            }
+            if (!overlayGranted) {
+                row {
+                    ImmersiveGroupRow(
+                        title = "Grant 'Display over other apps'",
+                        detail = "Required by Android 10+ so Revera can present the player when the screen wakes",
+                        chevron = true,
+                        onClick = {
+                            pendingEnableOnReturn = true
+                            com.music.spotui.ui.lockscreen.LockScreenAccess.openOverlaySettings(ctx)
+                        },
+                    )
+                }
+            }
+            if (com.music.spotui.ui.lockscreen.LockScreenAccess.isXiaomi && !miuiGranted) {
+                row {
+                    ImmersiveGroupRow(
+                        title = "Grant MIUI / HyperOS Lock Screen Access",
+                        detail = "Enable 'Show on Lock screen' and 'Start in background' in Xiaomi App Permissions",
+                        chevron = true,
+                        onClick = {
+                            pendingEnableOnReturn = true
+                            com.music.spotui.ui.lockscreen.LockScreenAccess.openMiuiPermissions(ctx)
+                        },
+                    )
+                }
+            }
+            row {
+                ImmersiveGroupRow(
+                    title = "Preview Lock Screen Player",
+                    detail = "Open a live preview of the lock screen player right now",
+                    chevron = true,
+                    onClick = {
+                        ctx.startActivity(
+                            android.content.Intent(ctx, com.music.spotui.ui.lockscreen.LockScreenActivity::class.java)
+                                .putExtra(com.music.spotui.ui.lockscreen.LockScreenActivity.EXTRA_PREVIEW, true)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                        )
+                    },
+                )
+            }
+        }
+
+        immersiveGroup(
+            key = "lock_appearance",
+            header = "Clock & Artwork",
+        ) {
+            row {
+                ImmersiveSwitchRow(
+                    title = "Large Liquid Glass Clock",
+                    detail = "Display tall iOS-style frosted glass digits above the artwork instead of a compact single-line clock",
+                    checked = com.music.spotui.data.preferences.LockScreenPrefs.largeClock,
+                    onChecked = { com.music.spotui.data.preferences.LockScreenPrefs.setLargeClock(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Tall 3:4 Portrait Artwork",
+                    detail = "Extend album cover sleeve to a tall 3:4 ratio melting into the blurred backdrop",
+                    checked = com.music.spotui.data.preferences.LockScreenPrefs.tallArtwork,
+                    onChecked = { com.music.spotui.data.preferences.LockScreenPrefs.setTallArtwork(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Animated Canvas Artwork",
+                    detail = "Play looping Spotify Canvas visuals on the lock screen when available",
+                    checked = com.music.spotui.data.preferences.LockScreenPrefs.animatedArtwork,
+                    onChecked = { com.music.spotui.data.preferences.LockScreenPrefs.setAnimatedArtwork(ctx, it) },
+                )
+            }
+        }
+
+        immersiveGroup(
+            key = "lock_behavior",
+            header = "Behavior & Shortcuts",
+        ) {
+            row {
+                ImmersiveSwitchRow(
+                    title = "Show When Paused",
+                    detail = "Keep showing the lock screen player while a track is loaded and paused",
+                    checked = com.music.spotui.data.preferences.LockScreenPrefs.whenPaused,
+                    onChecked = { com.music.spotui.data.preferences.LockScreenPrefs.setWhenPaused(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Bottom Corner Quick Actions",
+                    detail = "Show Flashlight and Open Revera (hold for Camera) buttons in the bottom corners",
+                    checked = com.music.spotui.data.preferences.LockScreenPrefs.quickActions,
+                    onChecked = { com.music.spotui.data.preferences.LockScreenPrefs.setQuickActions(ctx, it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    title = "Keep Screen Awake While Visible",
+                    detail = "Prevent the lock screen from timing out while viewing artwork or synced lyrics",
+                    checked = com.music.spotui.data.preferences.LockScreenPrefs.keepAwake,
+                    onChecked = { com.music.spotui.data.preferences.LockScreenPrefs.setKeepAwake(ctx, it) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AppIconPage(back: () -> Unit) {
+    val ctx = LocalContext.current
+    val selected = com.music.spotui.data.preferences.AppIconManager.current
+
+    ImmersivePage(
+        title = "App Icon",
+        subtitle = selected.label,
+        onBack = back,
+    ) {
+        immersiveGroup(
+            key = "app_icons",
+            header = "Launcher Icon",
+            footer = "Changes the home screen and app drawer icon without interrupting music playback. Some launchers take a few seconds to refresh.",
+        ) {
+            for (icon in com.music.spotui.data.preferences.ReveraAppIcon.entries) {
+                row {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .background(
+                                    color = Color(if (icon.oledBackground) 0xFF09090B else 0xFF141416),
+                                    shape = RoundedCornerShape(8.dp),
+                                )
+                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .background(color = Color(icon.accentHex), shape = CircleShape),
+                            )
+                        }
+                        ImmersiveChoiceRow(
+                            title = icon.label,
+                            selected = icon == selected,
+                            onClick = { com.music.spotui.data.preferences.AppIconManager.apply(ctx, icon) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun requestAddPlaybackTile(context: android.content.Context) {
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        val statusBar = context.getSystemService(android.app.StatusBarManager::class.java)
+        val icon = android.graphics.drawable.Icon.createWithResource(context, app.myspoti.engine.R.drawable.msp_ic_notification)
+        statusBar?.requestAddTileService(
+            android.content.ComponentName(context, com.music.spotui.widget.PlaybackTile::class.java),
+            context.getString(app.myspoti.engine.R.string.app_name),
+            icon,
+            context.mainExecutor,
+        ) { result ->
+            when (result) {
+                android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                    Toast.makeText(context, "Playback tile added to Quick Settings", Toast.LENGTH_SHORT).show()
+                android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                    Toast.makeText(context, "Playback tile is already in Quick Settings", Toast.LENGTH_SHORT).show()
+            }
+        }
+    } else {
+        Toast.makeText(
+            context,
+            "Pull down Quick Settings, tap Edit, and drag the Revera tile into your panel.",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+}
+

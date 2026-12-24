@@ -112,6 +112,8 @@ fun SettingsScreen(navController: NavController) {
         "scrobbling" -> { com.music.spotui.ui.immersive.pages.ScrobblingPage(back = { sub = null }); return }
         "discord" -> { com.music.spotui.ui.immersive.pages.DiscordPage(back = { sub = null }); return }
         "uiscale" -> { com.music.spotui.ui.immersive.pages.UiScalePage(back = { sub = null }); return }
+        "lockscreen" -> { com.music.spotui.ui.immersive.pages.LockScreenSettingsPage(back = { sub = null }); return }
+        "appicon" -> { com.music.spotui.ui.immersive.pages.AppIconPage(back = { sub = null }); return }
     }
     // One tab per group (see below); kept up here so a search hit can open one.
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
@@ -574,6 +576,29 @@ fun SettingsScreen(navController: NavController) {
             ) {
                 Text("Interface Size (Zoom): ${com.music.spotui.data.preferences.UiScalePref.percent}%", color = AppText, fontSize = 16.sp)
                 Text("Scale text, artwork, and controls from 80% up to 150%", color = AppMuted, fontSize = 12.sp)
+            }
+            if (!com.music.spotui.ui.tv.Tv.isTv(ctx)) {
+                Column(
+                    Modifier.fillMaxWidth().clickable { sub = "appicon" }
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    Text("${stringResource(R.string.settings_app_icon_title)}: ${com.music.spotui.data.preferences.AppIconManager.current.label}", color = AppText, fontSize = 16.sp)
+                    Text(stringResource(R.string.settings_app_icon_detail), color = AppMuted, fontSize = 12.sp)
+                }
+                Column(
+                    Modifier.fillMaxWidth().clickable { sub = "lockscreen" }
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    Text(stringResource(R.string.settings_lock_screen_title), color = AppText, fontSize = 16.sp)
+                    Text(stringResource(R.string.settings_lock_screen_detail), color = AppMuted, fontSize = 12.sp)
+                }
+                Column(
+                    Modifier.fillMaxWidth().clickable { com.music.spotui.ui.immersive.pages.requestAddPlaybackTile(ctx) }
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    Text(stringResource(R.string.settings_qs_tile_title), color = AppText, fontSize = 16.sp)
+                    Text(stringResource(R.string.settings_qs_tile_detail), color = AppMuted, fontSize = 12.sp)
+                }
             }
             OptionRow(
                 label = "High Refresh Rate (90 / 120 Hz)",
