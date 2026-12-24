@@ -34,13 +34,9 @@ object Spatial {
  */
 @UnstableApi
 class SpatialProcessor(
+    private val crossfeedSource: () -> Boolean = { false },
     private val source: () -> Float? = { Spatial.current },
-    private val crossfeedSource: () -> Boolean,
 ) : BaseAudioProcessor() {
-    constructor(source: () -> Float? = { Spatial.current }) : this(
-        source = source,
-        crossfeedSource = { false },
-    )
     private var float = false
     private var width = 1f
     private var limiterGain = 1f
