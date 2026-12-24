@@ -880,11 +880,9 @@ private fun MediaCard(
     onOpenApp: () -> Unit,
 ) {
     val scrub = rememberPlayerScrub(
-        positionMs = { positionMs },
+        trackKey = "$title|$artist|$durationMs",
+        position = { positionMs },
         durationMs = durationMs,
-        seekLengthMs = { durationMs },
-        playing = playing && !buffering,
-        onSeekTo = onSeekTo,
     )
 
     Column(
@@ -981,10 +979,12 @@ private fun MediaCard(
         Spacer(Modifier.height(10.dp))
 
         // Hairline scrubber + elapsed / remaining timestamps
+        val shownFraction = scrub.shown(positionMs, durationMs)
+        val shownMs = (shownFraction * durationMs).toLong().coerceIn(0L, durationMs.coerceAtLeast(0L))
         val rightTimeMs = if (showTotalDuration) {
             durationMs
         } else {
-            -(durationMs - scrub.shownMs).coerceAtLeast(0L)
+            -(durationMs - shownMs).coerceAtLeast(0L)
         }
 
         Row(
@@ -993,7 +993,7 @@ private fun MediaCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = formatLockTime(scrub.shownMs),
+                text = formatLockTime(shownMs),
                 color = if (blendEnabled) VibrantChromeInk else Color.White.copy(alpha = 0.60f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1001,9 +1001,11 @@ private fun MediaCard(
                 modifier = Modifier.vibrantChrome(blendEnabled),
             )
             ThinSlider(
-                value = { scrub.progress },
+                value = { scrub.shown(positionMs, durationMs) },
                 onValueChange = { scrub.drag(it) },
-                onValueChangeFinished = { scrub.release() },
+                onValueChangeFinished = {
+                    scrub.release { frac -> onSeekTo((frac * durationMs).toLong()) }
+                },
                 loading = buffering && durationMs <= 0L,
                 sheen = buffering,
                 idleHeight = 6.dp,
