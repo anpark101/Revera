@@ -114,6 +114,19 @@ fun SongOptionsSheet(
     var showNerd by remember { mutableStateOf(false) }
     var showQuality by remember { mutableStateOf(false) }
     var showAbLoop by remember { mutableStateOf(false) }
+    var showSignalPath by remember { mutableStateOf(false) }
+    var showMixView by remember { mutableStateOf(false) }
+    if (showSignalPath) {
+        AudioPipelineDialog(onDismiss = { showSignalPath = false; onDismiss() })
+        return
+    }
+    if (showMixView) {
+        MixViewDialog(
+            view = com.music.spotui.di.LocalPlayer.currentMixTransitionView(),
+            onDismiss = { showMixView = false; onDismiss() },
+        )
+        return
+    }
     if (showAbLoop) {
         AbLoopSheet(onDismiss = { showAbLoop = false; onDismiss() })
         return
@@ -365,6 +378,10 @@ fun SongOptionsSheet(
                     MenuRow(Icons.Outlined.GraphicEq, stringResource(R.string.quality_sheet_title)) { showQuality = true }
                 }
                 MenuRow(Icons.Outlined.Analytics, stringResource(R.string.nerd_title)) { showNerd = true }
+                MenuRow(Icons.Outlined.GraphicEq, "Audio Signal Path") { showSignalPath = true }
+                if (com.music.spotui.automix.AutoMix.on && com.music.spotui.di.LocalPlayer.active.value) {
+                    MenuRow(Icons.Outlined.GraphicEq, "Dual-Deck DJ Mix View") { showMixView = true }
+                }
             }
             // Entries from extensions (menu.items), after the app's own; each names its extension.
             if (hasId) com.music.spotui.extensions.ExtensionMenuEntries(

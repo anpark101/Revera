@@ -980,8 +980,34 @@ object Extensions {
 
         val found = HookDispatch.audioSource(asked) { (id, rt) ->
             val a = ask(id, rt, Hook.AUDIO_SOURCE, input, timeoutMs, recordNetworkCooldown = !ahead, parse = AudioStream::parse)
-            answers[id] = PlayAttempt.Ask(id, a.outcome.key, a.ms, detail = a.outcome.detail)
-            a.value
+            val candidate = a.value
+            val slackSec = com.music.spotui.data.preferences.BitChordAudioPrefs.upgradeLengthSlackSeconds
+            val lengthMismatch = candidate != null &&
+                missingIsrc &&
+                track.durationMs > 15_000L &&
+                (candidate.durationMs ?: 0L) > 15_000L &&
+                kotlin.math.abs((candidate.durationMs ?: 0L) - track.durationMs) > (slackSec * 1_000L).coerceAtLeast(1_500L)
+            val isAtmosStream = candidate != null && (
+                candidate.codec?.contains("eac3", ignoreCase = true) == true ||
+                    candidate.codec?.contains("ec+3", ignoreCase = true) == true ||
+                    candidate.codec?.contains("atmos", ignoreCase = true) == true ||
+                    candidate.mimeType?.contains("eac3", ignoreCase = true) == true
+                )
+            val atmosBlocked = isAtmosStream && !com.music.spotui.di.DeviceCodecs.atmosWanted
+            when {
+                lengthMismatch -> {
+                    answers[id] = PlayAttempt.Ask(id, Outcome.Skipped().key, a.ms, detail = "length mismatch (> ${slackSec}s slack)")
+                    null
+                }
+                atmosBlocked -> {
+                    answers[id] = PlayAttempt.Ask(id, Outcome.Skipped().key, a.ms, detail = "Dolby Atmos stream skipped (Atmos disabled or unsupported)")
+                    null
+                }
+                else -> {
+                    answers[id] = PlayAttempt.Ask(id, a.outcome.key, a.ms, detail = a.outcome.detail)
+                    candidate
+                }
+            }
         }
         val ms = System.currentTimeMillis() - t0
         // A source cut short because one above it answered was not needed.
@@ -992,7 +1018,15 @@ object Extensions {
             return null
         }
         misses.forget(track.id)
-        val (c, a) = found
+        val (c, rawStream) = found
+        val a = if (com.music.spotui.data.preferences.BitChordAudioPrefs.directSourceStream &&
+            rawStream.url.isNotBlank() &&
+            rawStream.manifest != null
+        ) {
+            rawStream.copy(manifest = null)
+        } else {
+            rawStream
+        }
         log(c.first, "audio for ${track.title} ($ms ms)")
         did(Area.AUDIO, c.first, "Audio of ${track.title} from ${c.second.manifest.name}")
         val own = qualityLine(c.first, app.myspoti.extensions.SettingSection.PLAYBACK)

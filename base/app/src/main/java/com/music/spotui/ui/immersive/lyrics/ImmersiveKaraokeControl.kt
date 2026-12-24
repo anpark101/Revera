@@ -57,18 +57,27 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
+import com.music.spotui.data.preferences.BitChordAudioPrefs
 import com.music.spotui.data.preferences.KaraokePrefs
 import com.music.spotui.data.preferences.KaraokeStem
+import com.music.spotui.karaoke.KaraokeModelStore
+import com.music.spotui.karaoke.KaraokeNeuralCoordinator
+import com.music.spotui.karaoke.KaraokeStatus
 import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.glass
 import com.music.spotui.ui.look.ThinSlider
 import kotlin.math.roundToInt
 
 /**
- * BitChord v1.11 Karaoke 4-stem mic button & stem mixer popup:
- * Tapping toggles Karaoke on/off; when active, opens a floating 4-stem column
- * (Vocals, Drums, Bass, Instruments) with individual sliders and quick-mute discs.
+ * BitChord v1.12 Karaoke 4-stem mic button, Beta confirmation dialog, live `KaraokeStatus` pill,
+ * and 4-stem mixer popup (Vocals, Drums, Bass, Instruments) powered by SCNet ONNX + Live DSP.
  */
 @Composable
 internal fun ImmersiveKaraokeButton(
@@ -77,10 +86,45 @@ internal fun ImmersiveKaraokeButton(
     val context = LocalContext.current
     val on = KaraokePrefs.sessionEnabled
     var popupOpen by remember { mutableStateOf(false) }
+    var showBetaConfirm by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
+    val status by KaraokeNeuralCoordinator.status.collectAsState()
+    val modelState by KaraokeModelStore.state.collectAsState()
 
     LaunchedEffect(on) {
         popupOpen = on
+        KaraokeNeuralCoordinator.refreshStatus()
+    }
+
+    if (showBetaConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBetaConfirm = false },
+            title = { Text("Enable Karaoke 4-Stem Mixer?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Karaoke separates Vocals, Drums, Bass, and Instruments in real time. " +
+                        "Live 4-Stem DSP starts immediately on any stream, and BitChord's SCNet Neural AI (26.8 MB) " +
+                        "activates on local & downloaded tracks for studio-grade isolation. Neural separation uses extra battery while active.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        BitChordAudioPrefs.setKaraokeBetaConfirmed(context, true)
+                        showBetaConfirm = false
+                        KaraokePrefs.setSessionEnabled(true)
+                        popupOpen = true
+                    },
+                ) {
+                    Text("Sing Along", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBetaConfirm = false }) {
+                    Text("Not Now")
+                }
+            },
+        )
     }
 
     val lit = on || focused
@@ -105,9 +149,13 @@ internal fun ImmersiveKaraokeButton(
             .onFocusChanged { focused = it.isFocused }
             .immersiveClickable(
                 onClick = {
-                    val next = !on
-                    KaraokePrefs.setSessionEnabled(next)
-                    popupOpen = next
+                    if (!on && !BitChordAudioPrefs.karaokeBetaConfirmed) {
+                        showBetaConfirm = true
+                    } else {
+                        val next = !on
+                        KaraokePrefs.setSessionEnabled(next)
+                        popupOpen = next
+                    }
                 },
                 pressedScale = 0.9f,
             )
@@ -136,6 +184,36 @@ internal fun ImmersiveKaraokeButton(
                             .glass(RoundedCornerShape(20.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
+                        val neuralReady = KaraokeNeuralCoordinator.activeMasks?.readyAtPlayhead == true &&
+                            BitChordAudioPrefs.karaokeNeuralEngine
+                        val badgeLabel = when {
+                            status == KaraokeStatus.NotOnThisOutput -> "Bit-Perfect Bypass"
+                            modelState is KaraokeModelStore.State.Downloading ->
+                                "AI Model ${(modelState as KaraokeModelStore.State.Downloading).percent}%"
+                            neuralReady -> "Neural AI · 4 Stems"
+                            BitChordAudioPrefs.karaokeNeuralEngine && modelState is KaraokeModelStore.State.NotDownloaded ->
+                                "Live DSP · Tap for AI"
+                            else -> "Live 4-Stem DSP"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .clickable(
+                                    enabled = modelState is KaraokeModelStore.State.NotDownloaded ||
+                                        modelState is KaraokeModelStore.State.Failed,
+                                ) {
+                                    KaraokeModelStore.startDownload(context)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = badgeLabel,
+                                color = Color.White.copy(alpha = 0.90f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         for (stem in KaraokeStem.entries) {
                             KaraokeStemRow(
                                 stem = stem,

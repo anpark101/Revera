@@ -1,6 +1,6 @@
 /*
  * Adapted from BitChord (https://github.com/kushagrasinghx/BitChord), GPL-3.0-or-later,
- * playback/audio/bitperfect/*, data/sources/DeviceCodecs.kt, AudioOutputPolicy.kt,
+ * playback/audio/bitperfect/, data/sources/DeviceCodecs.kt, AudioOutputPolicy.kt,
  * and AudioOutputStatus.kt (v1.12).
  * Integrated for Revera (Media3 1.8.0 ForwardingAudioSink + pure-Kotlin USB UAC1/UAC2 control).
  */

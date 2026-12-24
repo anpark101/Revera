@@ -82,6 +82,12 @@ class KaraokeVocalProcessor : BaseAudioProcessor() {
     private var gOther = 1f
     private var limiterGain = 1f
 
+    // Neural ONNX SCNet 4-stem STFT overlap-add engine when TrackMasks are ready at the playhead.
+    private val stemCut = com.music.spotui.karaoke.StemCut(channels = 2)
+    private var neuralIn = FloatArray(0)
+    private var neuralOut = FloatArray(0)
+    private var neuralActiveLastBlock = false
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val enc = inputAudioFormat.encoding
         if ((enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) ||
@@ -114,6 +120,15 @@ class KaraokeVocalProcessor : BaseAudioProcessor() {
         gDrums = if (active) BitChordAudioPrefs.karaokeDrumsVolatile else 1f
         gBass = if (active) BitChordAudioPrefs.karaokeBassVolatile else 1f
         gOther = if (active) BitChordAudioPrefs.karaokeOtherVolatile else 1f
+        stemCut.levels[com.music.spotui.karaoke.StemSeparator.DRUMS] = gDrums
+        stemCut.levels[com.music.spotui.karaoke.StemSeparator.BASS] = gBass
+        stemCut.levels[com.music.spotui.karaoke.StemSeparator.OTHER] = gOther
+        stemCut.levels[com.music.spotui.karaoke.StemSeparator.VOCALS] = gVocals
+        val startSample = if (sampleRate > 0) {
+            (LocalPlayer.estimatedPositionMsVolatile * sampleRate) / 1_000L
+        } else 0L
+        stemCut.reset(startSample)
+        neuralActiveLastBlock = false
     }
 
     override fun onReset() {
@@ -150,6 +165,50 @@ class KaraokeVocalProcessor : BaseAudioProcessor() {
         if (frames == 0) return
         val out = replaceOutputBuffer(frames * frameBytes)
         inputBuffer.order(ByteOrder.nativeOrder())
+
+        val masks = if (channels == 2 && BitChordAudioPrefs.karaokeNeuralEngineVolatile) {
+            com.music.spotui.karaoke.KaraokeNeuralCoordinator.activeMasks
+        } else null
+        if (masks != null && masks.readyAtPlayhead) {
+            if (!neuralActiveLastBlock) {
+                val startSample = (LocalPlayer.estimatedPositionMsVolatile * sampleRate) / 1_000L
+                stemCut.reset(startSample)
+                neuralActiveLastBlock = true
+            }
+            stemCut.levels[com.music.spotui.karaoke.StemSeparator.DRUMS] = wantDrums
+            stemCut.levels[com.music.spotui.karaoke.StemSeparator.BASS] = wantBass
+            stemCut.levels[com.music.spotui.karaoke.StemSeparator.OTHER] = wantOther
+            stemCut.levels[com.music.spotui.karaoke.StemSeparator.VOCALS] = wantVocals
+            val needed = frames * 2
+            if (neuralIn.size < needed) {
+                neuralIn = FloatArray(needed)
+                neuralOut = FloatArray(needed)
+            }
+            for (i in 0 until frames) {
+                val l = if (floatPcm) inputBuffer.float else inputBuffer.short * (1f / 32768f)
+                val r = if (floatPcm) inputBuffer.float else inputBuffer.short * (1f / 32768f)
+                neuralIn[i * 2] = l
+                neuralIn[i * 2 + 1] = r
+            }
+            stemCut.process(neuralIn, frames, neuralOut) { centre, ch, into ->
+                masks.sharesAt(centre, sampleRate, ch, into)
+            }
+            for (i in 0 until frames) {
+                val finalL = neuralOut[i * 2].coerceIn(-CEILING, CEILING)
+                val finalR = neuralOut[i * 2 + 1].coerceIn(-CEILING, CEILING)
+                if (floatPcm) {
+                    out.putFloat(finalL)
+                    out.putFloat(finalR)
+                } else {
+                    out.putShort((finalL * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+                    out.putShort((finalR * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+                }
+            }
+            gVocals = wantVocals; gDrums = wantDrums; gBass = wantBass; gOther = wantOther
+            out.flip()
+            return
+        }
+        neuralActiveLastBlock = false
 
         for (i in 0 until frames) {
             gVocals += (wantVocals - gVocals) * GLIDE_RATE

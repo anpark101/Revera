@@ -194,6 +194,15 @@ object AutoMix {
         private set
     fun changeOrpheon(value: Boolean) { orpheon = value; Graph.app.getSharedPreferences(PREFS, 0).edit().putBoolean("automix_orpheon", value).apply(); com.music.spotui.di.LocalPlayer.autoMixSettingsChanged() }
 
+    /** BitChord v1.12 10-Style DJ transition planner (Bass Swap, Filter Sweep, Beat Echo Out, Quick Swap, etc.). */
+    var bitchordPlanner by mutableStateOf(Graph.app.getSharedPreferences(PREFS, 0).getBoolean("automix_bitchord_planner", false))
+        private set
+    fun changeBitchordPlanner(value: Boolean) {
+        bitchordPlanner = value
+        Graph.app.getSharedPreferences(PREFS, 0).edit().putBoolean("automix_bitchord_planner", value).apply()
+        com.music.spotui.di.LocalPlayer.autoMixSettingsChanged()
+    }
+
     /** The [app.myspoti.automix.segue.MixIdea]s the Orpheon planner plays with, as their bits: each is one switch of the Mix Lab. */
     var ideas by mutableStateOf(Graph.app.getSharedPreferences(PREFS, 0).getInt("automix_ideas",
         if (app.myspoti.engine.BuildConfig.APPLICATION_ID == "app.myspoti.automixlab") app.myspoti.automix.segue.MixIdea.DEFAULT else 0))
@@ -211,6 +220,36 @@ object AutoMix {
     /** The policy's decision for two analysed songs. The listener's settings may only tighten its limits. */
     fun decide(a: TrackAnalysis, b: TrackAnalysis, earliestExit: Double, sameAlbum: Boolean, listener: Float,
                genreA: app.myspoti.automix.segue.GenreFamily? = null, genreB: app.myspoti.automix.segue.GenreFamily? = null): app.myspoti.automix.segue.SegueDecision {
+        if (bitchordPlanner && !sameAlbum) {
+            val bounds = configuredDurationBounds().forPlaybackRate(listener.toDouble())
+            val styleOverride = com.music.spotui.data.preferences.BitChordAudioPrefs.bitchordMixStyleOverrideVolatile
+                .takeUnless { it == "auto" }
+            val bcPlan = BitChordMixEngine.plan(
+                outTrack = a,
+                inTrack = b,
+                overrideStyleId = styleOverride,
+                minSeconds = bounds.minSeconds.coerceAtLeast(1.5),
+                maxSeconds = bounds.maxSeconds.coerceAtMost(32.0),
+                harmonicGate = harmonic,
+            )
+            if (bcPlan != null &&
+                bcPlan.outgoing.anchorUs >= (earliestExit * 1e6).toLong() &&
+                app.myspoti.automix.segue.SegueDeck.playable(bcPlan)
+            ) {
+                val styleEnum = bcPlan.origin.corpus.substringAfterLast(':').let(MixStyleId::fromId)
+                return app.myspoti.automix.segue.SegueDecision(
+                    level = if (bcPlan.pulse.state == app.myspoti.automix.segue.PulseState.LOCKED) {
+                        app.myspoti.automix.segue.SegueLevel.LOCKED_LONG
+                    } else {
+                        app.myspoti.automix.segue.SegueLevel.SIMPLE_FADE
+                    },
+                    plan = bcPlan,
+                    attempts = emptyList(),
+                    swapShare = styleEnum?.bassSwapFraction?.toDouble() ?: 0.5,
+                    style = bcPlan.origin.corpus,
+                )
+            }
+        }
         val s = settings(playbackRate = listener.toDouble())
         val d = app.myspoti.automix.segue.SeguePolicy.decide(app.myspoti.automix.segue.SegueRequest(a, b, (earliestExit * 1e6).toLong(),
             listenerRate = (listener * app.myspoti.automix.segue.SegueFormat.RATE_NOMINAL).toLong(),
@@ -401,7 +440,14 @@ object AutoMix {
             val t1 = System.currentTimeMillis()
             // On battery 3: measured on the S24, 5 made the same song's analysis slower (7.6 s against 5.5 s),
             // the extra cores being small ones and the next song's decode running meanwhile.
-            val threads = if (performancePriority) 1 else if (frugal()) 2 else if (charging()) THREADS else minOf(THREADS, 3)
+            val perfMode = com.music.spotui.data.preferences.BitChordAudioPrefs.automixPerformanceModeVolatile
+            val threads = when {
+                performancePriority || perfMode == AutomixPerformanceMode.EFFICIENT -> 1
+                perfMode == AutomixPerformanceMode.PERFORMANCE -> minOf(THREADS, 4)
+                frugal() -> 2
+                charging() -> THREADS
+                else -> minOf(THREADS, perfMode.onnxThreads.coerceAtLeast(2))
+            }
             val a = Analyzer.analyze(pcm.mid, pcm.side, model(), { cancelled() || resolved !== streamOf(uri) }, threads, pcm.length)
             if (cancelled() || cacheKey != key(uri) || resolved !== streamOf(uri)) return null
             synchronized(diskLock) {

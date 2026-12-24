@@ -440,6 +440,49 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.LyricsKeepAwakePref.on,
                 onChecked = { com.music.spotui.data.preferences.LyricsKeepAwakePref.set(ctx, it) },
             )
+            OptionRow(
+                label = "Karaoke 4-Stem Mixer (Beta)",
+                detail = "Show the real-time Vocals, Drums, Bass & Instruments stem mixer button on Lyrics.",
+                checked = com.music.spotui.data.preferences.KaraokePrefs.featureEnabled,
+                onChecked = { com.music.spotui.data.preferences.KaraokePrefs.setFeatureEnabled(ctx, it) },
+            )
+            if (com.music.spotui.data.preferences.KaraokePrefs.featureEnabled) {
+                OptionRow(
+                    label = "Neural AI 4-Stem Engine (SCNet)",
+                    detail = "Use BitChord's SCNet int8 ONNX neural separator on local & downloaded tracks.",
+                    checked = com.music.spotui.data.preferences.BitChordAudioPrefs.karaokeNeuralEngine,
+                    onChecked = { com.music.spotui.data.preferences.BitChordAudioPrefs.setKaraokeNeuralEngine(ctx, it) },
+                )
+                if (com.music.spotui.data.preferences.BitChordAudioPrefs.karaokeNeuralEngine) {
+                    val modelState by com.music.spotui.karaoke.KaraokeModelStore.state.collectAsState()
+                    val subtitle = when (val st = modelState) {
+                        com.music.spotui.karaoke.KaraokeModelStore.State.NotDownloaded ->
+                            "26.8 MB SHA-256 verified ONNX model · Tap to download"
+                        is com.music.spotui.karaoke.KaraokeModelStore.State.Downloading ->
+                            "Downloading SCNet 4-stem model (${st.percent}%)…"
+                        com.music.spotui.karaoke.KaraokeModelStore.State.Ready ->
+                            "26.8 MB installed and verified · Tap to delete"
+                        is com.music.spotui.karaoke.KaraokeModelStore.State.Failed ->
+                            "Download error: ${st.reason} · Tap to retry"
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                when (modelState) {
+                                    com.music.spotui.karaoke.KaraokeModelStore.State.Ready ->
+                                        com.music.spotui.karaoke.KaraokeModelStore.deleteModel(ctx)
+                                    is com.music.spotui.karaoke.KaraokeModelStore.State.Downloading -> {}
+                                    else -> com.music.spotui.karaoke.KaraokeModelStore.startDownload(ctx)
+                                }
+                            }
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                    ) {
+                        Text("SCNet Neural Model", color = AppText, fontSize = 16.sp)
+                        Text(subtitle, color = AppMuted, fontSize = 12.sp)
+                    }
+                }
+            }
             // The song in Latin letters under its lines, when the lyrics carry one (as in the lyrics' menu).
             OptionRow(
                 label = stringResource(R.string.lyrics_romanization),
@@ -929,6 +972,13 @@ private fun TransitionsRow() {
     val automix = com.music.spotui.automix.AutoMix
     val mode = transition.mode
     var intro by remember { mutableStateOf(false) }
+    var showMixView by remember { mutableStateOf(false) }
+    if (showMixView) {
+        com.music.spotui.ui.components.MixViewDialog(
+            view = com.music.spotui.di.LocalPlayer.currentMixTransitionView(),
+            onDismiss = { showMixView = false },
+        )
+    }
     @Composable
     fun Chip(label: String, selected: Boolean, onClick: () -> Unit) = Text(
         label,
@@ -988,6 +1038,79 @@ private fun TransitionsRow() {
         // The planner: Orpheon by default, the earlier one as a way back.
         OptionRow(stringResource(R.string.settings_automix_orpheon), stringResource(R.string.settings_automix_orpheon_detail),
             checked = automix.orpheon, onChecked = automix::changeOrpheon)
+        OptionRow(
+            label = "BitChord v1.12 10-Style DJ Planner",
+            detail = "Use BitChord's 10 named club & phrase transitions (Bass Swap, Filter Sweep, Beat Echo Out, Quick Swap, Early Handover…).",
+            checked = automix.bitchordPlanner,
+            onChecked = automix::changeBitchordPlanner,
+        )
+        if (automix.bitchordPlanner) {
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+                Text("BitChord DJ Transition Style", color = AppText, fontSize = 16.sp)
+                Text(
+                    "Choose Smart Strategy or pin one of BitChord v1.12's 10 transition styles.",
+                    color = AppMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 10.dp),
+                ) {
+                    Chip(
+                        label = "Automatic",
+                        selected = com.music.spotui.data.preferences.BitChordAudioPrefs.bitchordMixStyleOverride == "auto",
+                    ) { com.music.spotui.data.preferences.BitChordAudioPrefs.setBitchordMixStyleOverride(ctx, "auto") }
+                    com.music.spotui.automix.MixStyleId.entries.forEach { st ->
+                        Chip(
+                            label = st.title,
+                            selected = com.music.spotui.data.preferences.BitChordAudioPrefs.bitchordMixStyleOverride == st.id,
+                        ) { com.music.spotui.data.preferences.BitChordAudioPrefs.setBitchordMixStyleOverride(ctx, st.id) }
+                    }
+                }
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showMixView = true }
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Dual-Deck DJ Mix View", color = AppText, fontSize = 16.sp)
+                Text(
+                    "Inspect Deck A & Deck B 3-band colored waveforms, BPMs, Camelot keys, bass swap, and fader curves.",
+                    color = AppMuted,
+                    fontSize = 12.sp,
+                )
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = AppMuted)
+        }
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+            Text("AutoMix CPU Budget", color = AppText, fontSize = 16.sp)
+            Text(
+                com.music.spotui.data.preferences.BitChordAudioPrefs.automixPerformanceMode.description,
+                color = AppMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 10.dp),
+            ) {
+                com.music.spotui.automix.AutomixPerformanceMode.entries.forEach { perf ->
+                    Chip(
+                        label = perf.label,
+                        selected = com.music.spotui.data.preferences.BitChordAudioPrefs.automixPerformanceMode == perf,
+                    ) { com.music.spotui.data.preferences.BitChordAudioPrefs.setAutomixPerformanceMode(ctx, perf) }
+                }
+            }
+        }
         // Each Orpheon idea on its own switch, only in the Mix Lab build, so their text is not translated.
         if (app.myspoti.engine.BuildConfig.APPLICATION_ID == "app.myspoti.automixlab") {
             for (idea in app.myspoti.automix.segue.MixIdea.values()) OptionRow(idea.title, idea.detail,

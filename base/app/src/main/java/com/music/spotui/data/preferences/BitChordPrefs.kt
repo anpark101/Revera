@@ -132,6 +132,10 @@ object BitChordAudioPrefs {
     private const val KEY_KARAOKE_DRUMS = "karaoke_stem_drums"
     private const val KEY_KARAOKE_BASS = "karaoke_stem_bass"
     private const val KEY_KARAOKE_OTHER = "karaoke_stem_other"
+    private const val KEY_KARAOKE_NEURAL = "karaoke_neural_scnet"
+    private const val KEY_KARAOKE_BETA_CONFIRMED = "karaoke_beta_confirmed"
+    private const val KEY_AUTOMIX_PERF_MODE = "automix_performance_mode"
+    private const val KEY_BITCHORD_MIX_STYLE = "bitchord_mix_style_override"
 
     /** BitChord's Sound Check: levels tracks toward a consistent perceived loudness with peak limiting. */
     var loudnessNormalization by mutableStateOf(
@@ -259,6 +263,33 @@ object BitChordAudioPrefs {
     var karaokeOther by mutableFloatStateOf(karaokeOtherVolatile)
         private set
 
+    /** Uses BitChord's SCNet int8 ONNX 4-stem neural separator on local/cached tracks when downloaded. */
+    @Volatile var karaokeNeuralEngineVolatile: Boolean =
+        safeAppPrefs()?.getBoolean(KEY_KARAOKE_NEURAL, true) ?: true
+        private set
+    var karaokeNeuralEngine by mutableStateOf(karaokeNeuralEngineVolatile)
+        private set
+
+    /** Remembers that the listener acknowledged BitChord's Karaoke (Beta) thermal & AutoMix notice. */
+    var karaokeBetaConfirmed by mutableStateOf(
+        safeAppPrefs()?.getBoolean(KEY_KARAOKE_BETA_CONFIRMED, false) ?: false,
+    )
+        private set
+
+    /** BitChord v1.12 AutoMix background CPU & ONNX BeatThis thread tier. */
+    @Volatile var automixPerformanceModeVolatile: com.music.spotui.automix.AutomixPerformanceMode =
+        com.music.spotui.automix.AutomixPerformanceMode.fromId(safeAppPrefs()?.getString(KEY_AUTOMIX_PERF_MODE, null))
+        private set
+    var automixPerformanceMode by mutableStateOf(automixPerformanceModeVolatile)
+        private set
+
+    /** `"auto"` (MixStrategy smart selector) or a pinned BitChord v1.12 [com.music.spotui.automix.MixStyleId.id]. */
+    @Volatile var bitchordMixStyleOverrideVolatile: String =
+        safeAppPrefs()?.getString(KEY_BITCHORD_MIX_STYLE, "auto") ?: "auto"
+        private set
+    var bitchordMixStyleOverride by mutableStateOf(bitchordMixStyleOverrideVolatile)
+        private set
+
     fun isKaraokeProcessingActive(): Boolean =
         karaokeEnabledVolatile && (
             karaokeVocalsVolatile < 0.995f ||
@@ -272,6 +303,37 @@ object BitChordAudioPrefs {
         karaokeEnabledVolatile = next
         karaokeEnabled = next
         runCatching { com.music.spotui.di.LocalPlayer.applyOffload() }
+        runCatching { com.music.spotui.di.LocalPlayer.refreshKaraokeTrack() }
+    }
+
+    fun setKaraokeNeuralEngine(context: Context, on: Boolean) {
+        karaokeNeuralEngineVolatile = on
+        karaokeNeuralEngine = on
+        bcPrefs(context).edit().putBoolean(KEY_KARAOKE_NEURAL, on).apply()
+        runCatching { com.music.spotui.di.LocalPlayer.refreshKaraokeTrack() }
+    }
+
+    fun setKaraokeBetaConfirmed(context: Context, confirmed: Boolean = true) {
+        karaokeBetaConfirmed = confirmed
+        bcPrefs(context).edit().putBoolean(KEY_KARAOKE_BETA_CONFIRMED, confirmed).apply()
+    }
+
+    fun setAutomixPerformanceMode(context: Context, mode: com.music.spotui.automix.AutomixPerformanceMode) {
+        automixPerformanceModeVolatile = mode
+        automixPerformanceMode = mode
+        bcPrefs(context).edit().putString(KEY_AUTOMIX_PERF_MODE, mode.id).apply()
+        runCatching {
+            com.music.spotui.automix.AutoMix.changePerformancePriority(
+                mode == com.music.spotui.automix.AutomixPerformanceMode.EFFICIENT,
+            )
+        }
+    }
+
+    fun setBitchordMixStyleOverride(context: Context, styleId: String) {
+        bitchordMixStyleOverrideVolatile = styleId
+        bitchordMixStyleOverride = styleId
+        bcPrefs(context).edit().putString(KEY_BITCHORD_MIX_STYLE, styleId).apply()
+        runCatching { com.music.spotui.di.LocalPlayer.autoMixSettingsChanged() }
     }
 
     fun setKaraokeButtonEnabled(context: Context, on: Boolean) {
@@ -448,6 +510,15 @@ object BitChordAudioPrefs {
         karaokeDrums = karaokeDrumsVolatile
         karaokeBass = karaokeBassVolatile
         karaokeOther = karaokeOtherVolatile
+        karaokeNeuralEngineVolatile = p.getBoolean(KEY_KARAOKE_NEURAL, true)
+        karaokeNeuralEngine = karaokeNeuralEngineVolatile
+        karaokeBetaConfirmed = p.getBoolean(KEY_KARAOKE_BETA_CONFIRMED, false)
+        automixPerformanceModeVolatile = com.music.spotui.automix.AutomixPerformanceMode.fromId(
+            p.getString(KEY_AUTOMIX_PERF_MODE, null),
+        )
+        automixPerformanceMode = automixPerformanceModeVolatile
+        bitchordMixStyleOverrideVolatile = p.getString(KEY_BITCHORD_MIX_STYLE, "auto") ?: "auto"
+        bitchordMixStyleOverride = bitchordMixStyleOverrideVolatile
     }
 }
 

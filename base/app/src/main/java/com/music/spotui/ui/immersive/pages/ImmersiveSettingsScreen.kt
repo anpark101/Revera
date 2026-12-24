@@ -620,6 +620,50 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                     onChecked = { com.music.spotui.data.preferences.KaraokePrefs.setFeatureEnabled(ctx, it) },
                 )
             }
+            if (com.music.spotui.data.preferences.KaraokePrefs.featureEnabled) {
+                row {
+                    ImmersiveSwitchRow(
+                        title = "Neural AI 4-Stem Engine (SCNet)",
+                        detail = "Use BitChord's SCNet int8 ONNX neural separator on local & downloaded tracks (falls back to Live DSP on streams).",
+                        checked = BitChordAudioPrefs.karaokeNeuralEngine,
+                        onChecked = { BitChordAudioPrefs.setKaraokeNeuralEngine(ctx, it) },
+                    )
+                }
+                if (BitChordAudioPrefs.karaokeNeuralEngine) {
+                    row {
+                        val modelState by com.music.spotui.karaoke.KaraokeModelStore.state.collectAsStateWithLifecycle()
+                        val subtitle = when (val st = modelState) {
+                            com.music.spotui.karaoke.KaraokeModelStore.State.NotDownloaded ->
+                                "26.8 MB SHA-256 verified ONNX model · Not downloaded yet"
+                            is com.music.spotui.karaoke.KaraokeModelStore.State.Downloading ->
+                                "Downloading SCNet 4-stem model (${st.percent}%)…"
+                            com.music.spotui.karaoke.KaraokeModelStore.State.Ready ->
+                                "26.8 MB installed and verified · Ready for studio stem isolation"
+                            is com.music.spotui.karaoke.KaraokeModelStore.State.Failed ->
+                                "Download error: ${st.reason}"
+                        }
+                        ImmersiveGroupRow(
+                            title = "SCNet Neural Model",
+                            detail = subtitle,
+                            trailing = {
+                                when (modelState) {
+                                    com.music.spotui.karaoke.KaraokeModelStore.State.Ready -> {
+                                        TextButton(onClick = { com.music.spotui.karaoke.KaraokeModelStore.deleteModel(ctx) }) {
+                                            Text("Delete", color = Immersive.Accent)
+                                        }
+                                    }
+                                    is com.music.spotui.karaoke.KaraokeModelStore.State.Downloading -> {}
+                                    else -> {
+                                        TextButton(onClick = { com.music.spotui.karaoke.KaraokeModelStore.startDownload(ctx) }) {
+                                            Text("Download", color = Immersive.Accent)
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
         }
         // What keeps the music going and what the headset buttons do.
         immersiveGroup("controls", headerRes = R.string.settings_section_controls) {
@@ -837,6 +881,13 @@ private fun CrossfadePage(back: () -> Unit) {
     val mode = transition.mode
     val scope = rememberCoroutineScope()
     var intro by remember { mutableStateOf(false) }
+    var showMixView by remember { mutableStateOf(false) }
+    if (showMixView) {
+        com.music.spotui.ui.components.MixViewDialog(
+            view = com.music.spotui.di.LocalPlayer.currentMixTransitionView(),
+            onDismiss = { showMixView = false },
+        )
+    }
     // Why the song playing will not mix into the next one, while that is so.
     val reason = if (mode == TransitionMode.AUTOMIX) com.music.spotui.ui.components.autoMixReasonText(automix.whyNot()) else null
     var cacheRefresh by remember { mutableStateOf(0) }
@@ -923,10 +974,38 @@ private fun CrossfadePage(back: () -> Unit) {
                 ImmersiveSwitchRow(stringResource(R.string.settings_automix_orpheon), checked = automix.orpheon,
                     onChecked = automix::changeOrpheon, detail = stringResource(R.string.settings_automix_orpheon_detail))
             }
+            row {
+                ImmersiveSwitchRow(
+                    title = "BitChord v1.12 10-Style DJ Planner",
+                    detail = "Use BitChord's 10 named club & phrase transitions (Bass Swap, Filter Sweep, Beat Echo Out, Quick Swap, Early Handover…).",
+                    checked = automix.bitchordPlanner,
+                    onChecked = automix::changeBitchordPlanner,
+                )
+            }
             // The session DJ steers the older planner only: the data-plan transitions decide on their own.
             if (!automix.segueActive) row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_automix_session), checked = automix.sessionDj,
                     onChecked = automix::changeSessionDj, detail = stringResource(R.string.settings_automix_session_detail))
+            }
+        }
+        if (mode == TransitionMode.AUTOMIX && automix.bitchordPlanner) immersiveGroup("bitchord-dj-styles") {
+            row {
+                ImmersiveChoiceRow(
+                    title = "Automatic (Smart DJ Strategy)",
+                    detail = "Selects Groove, Vocal-Safe Clash, Phrase, or Soft Landing per song pair using BPM, Camelot key, and vocal density.",
+                    selected = BitChordAudioPrefs.bitchordMixStyleOverride == "auto",
+                    onClick = { BitChordAudioPrefs.setBitchordMixStyleOverride(ctx, "auto") },
+                )
+            }
+            com.music.spotui.automix.MixStyleId.entries.forEach { styleItem ->
+                row {
+                    ImmersiveChoiceRow(
+                        title = styleItem.title,
+                        detail = styleItem.subtitle,
+                        selected = BitChordAudioPrefs.bitchordMixStyleOverride == styleItem.id,
+                        onClick = { BitChordAudioPrefs.setBitchordMixStyleOverride(ctx, styleItem.id) },
+                    )
+                }
             }
         }
         if (mode == TransitionMode.AUTOMIX) immersiveGroup("automix-analysis", headerRes = R.string.settings_automix_analysis) {
@@ -938,8 +1017,26 @@ private fun CrossfadePage(back: () -> Unit) {
                 ImmersiveSwitchRow(stringResource(R.string.settings_automix_performance), checked = automix.performancePriority,
                     onChecked = automix::changePerformancePriority, detail = stringResource(R.string.settings_automix_performance_detail))
             }
+            com.music.spotui.automix.AutomixPerformanceMode.entries.forEach { perf ->
+                row {
+                    ImmersiveChoiceRow(
+                        title = "CPU Budget · ${perf.label}",
+                        detail = perf.description,
+                        selected = BitChordAudioPrefs.automixPerformanceMode == perf,
+                        onClick = { BitChordAudioPrefs.setAutomixPerformanceMode(ctx, perf) },
+                    )
+                }
+            }
         }
         if (mode == TransitionMode.AUTOMIX) immersiveGroup("automix-display", headerRes = R.string.settings_automix_display) {
+            row {
+                ImmersiveGroupRow(
+                    title = "Dual-Deck DJ Mix View",
+                    detail = "Inspect Deck A & Deck B 3-band colored waveforms, BPMs, Camelot keys, bass swap, and fader curves.",
+                    chevron = true,
+                    onClick = { showMixView = true },
+                )
+            }
             row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_automix_show), checked = automix.showInPlayer,
                     onChecked = automix::changeShowInPlayer, detail = stringResource(R.string.settings_automix_show_detail))

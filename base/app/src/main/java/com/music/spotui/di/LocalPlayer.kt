@@ -368,6 +368,7 @@ object LocalPlayer {
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) startsAtZero(p)
             if (skipHidden(p, reason)) return
             prefetchNext(p); continueIfLast(p)
+            refreshKaraokeTrack()
         }
 
         // A song whose audio an extension did not give or that would not play (audio-source
@@ -458,6 +459,60 @@ object LocalPlayer {
 
     private var ahead: kotlinx.coroutines.Job? = null
     private var currentSmartJob: kotlinx.coroutines.Job? = null
+
+    /** Sub-millisecond lock-free playhead estimate read by neural `StemCut` on the audio thread. */
+    val estimatedPositionMsVolatile: Long
+        get() {
+            val s = snap
+            if (!s.isPlaying || s.sampledAtNanos <= 0L) return s.positionMs
+            val deltaMs = ((System.nanoTime() - s.sampledAtNanos).coerceAtLeast(0L) / 1_000_000.0 * s.speed).toLong()
+            return (s.positionMs + deltaMs).coerceAtLeast(0L)
+        }
+
+    /** Attaches or stops background SCNet ONNX 4-stem mask separation for the currently playing local/cached file. */
+    fun refreshKaraokeTrack() {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val cur = current()
+            val resolvedUri = when {
+                cur == null -> null
+                cur.uri.scheme == "file" || cur.uri.scheme == "content" -> cur.uri
+                else -> null
+            }
+            com.music.spotui.karaoke.KaraokeNeuralCoordinator.attachTrack(
+                context = Graph.app,
+                uri = resolvedUri,
+                durationMs = cur?.durationMs ?: 0L,
+            )
+        }
+    }
+
+    /** Builds BitChord v1.12's Dual-Deck colored DJ waveform & fader snapshot for `MixViewDialog`. */
+    fun currentMixTransitionView(): com.music.spotui.automix.MixTransitionViewUi {
+        val p = exo
+        val curIdx = p?.currentMediaItemIndex ?: -1
+        val nextIdx = p?.nextMediaItemIndex ?: C.INDEX_UNSET
+        val curTrack = tracks.getOrNull(curIdx)
+        val nextTrack = if (nextIdx != C.INDEX_UNSET) tracks.getOrNull(nextIdx) else null
+        val pl = planned
+        val activeRun = mix
+        val segue = activeRun?.plan?.segue ?: pl?.plan?.segue
+        val ra = pl?.analysisA ?: curTrack?.let { com.music.spotui.automix.AutoMix.analysis(it.uri) }
+        val rb = pl?.analysisB ?: nextTrack?.let { com.music.spotui.automix.AutoMix.analysis(it.uri) }
+        val prog = activeRun?.progress()?.toFloat()?.coerceIn(0f, 1f) ?: 0f
+        return com.music.spotui.automix.BitChordMixEngine.buildTransitionView(
+            plan = segue,
+            outAnalysis = ra,
+            inAnalysis = rb,
+            outTitle = curTrack?.title.orEmpty(),
+            outArtist = curTrack?.artist.orEmpty(),
+            outArt = curTrack?.artUri?.toString(),
+            inTitle = nextTrack?.title.orEmpty(),
+            inArtist = nextTrack?.artist.orEmpty(),
+            inArt = nextTrack?.artUri?.toString(),
+            progress = prog,
+            activeNow = activeRun != null,
+        )
+    }
 
     /** Warms the currently playing extension track whole when Smart Track Buffering is enabled. */
     fun warmCurrentTrackBuffer() {

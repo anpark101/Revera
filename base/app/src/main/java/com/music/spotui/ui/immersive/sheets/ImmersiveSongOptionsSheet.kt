@@ -98,6 +98,16 @@ fun ImmersiveSongOptionsSheet(
     var showQuality by remember { mutableStateOf(false) }
     var showDevices by remember { mutableStateOf(false) }
     var showAbLoop by remember { mutableStateOf(false) }
+    var showSignalPath by remember { mutableStateOf(false) }
+    var showMixView by remember { mutableStateOf(false) }
+    if (showSignalPath) { com.music.spotui.ui.components.AudioPipelineDialog(onDismiss = { showSignalPath = false; onDismiss() }); return }
+    if (showMixView) {
+        com.music.spotui.ui.components.MixViewDialog(
+            view = com.music.spotui.di.LocalPlayer.currentMixTransitionView(),
+            onDismiss = { showMixView = false; onDismiss() },
+        )
+        return
+    }
     if (showAbLoop) { com.music.spotui.ui.components.AbLoopSheet(onDismiss = { showAbLoop = false; onDismiss() }); return }
     if (showQuality) { com.music.spotui.ui.components.QualitySheet(onDismiss = { showQuality = false; onDismiss() }); return }
     if (showDevices) { com.music.spotui.ui.components.DevicesSheet(onDismiss = { showDevices = false; onDismiss() }); return }
@@ -350,6 +360,10 @@ fun ImmersiveSongOptionsSheet(
                 ImmersiveSheetRow(Icons.Rounded.Devices, stringResource(R.string.listen_on)) { showDevices = true }
             }
             ImmersiveSheetRow(Icons.Rounded.Analytics, stringResource(R.string.nerd_title)) { showNerd = true }
+            ImmersiveSheetRow(Icons.Rounded.GraphicEq, "Audio Signal Path") { showSignalPath = true }
+            if (com.music.spotui.automix.AutoMix.on && com.music.spotui.di.LocalPlayer.active.value) {
+                ImmersiveSheetRow(Icons.Rounded.GraphicEq, "Dual-Deck DJ Mix View") { showMixView = true }
+            }
         }
         // Entries from extensions (menu.items), after the app's own; each names its extension.
         if (hasId) com.music.spotui.extensions.ExtensionMenuEntries(
