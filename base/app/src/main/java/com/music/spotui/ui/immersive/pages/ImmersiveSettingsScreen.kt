@@ -194,6 +194,13 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
     BackHandler(enabled = query != null) { query = null }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var showListenTogether by remember { mutableStateOf(false) }
+    var showProxySheet by remember { mutableStateOf(false) }
+    var showWebDavSheet by remember { mutableStateOf(false) }
+    val jamSnap = com.music.spotui.listentogether.ListenTogether.snapshot.collectAsStateWithLifecycle().value
+    if (showListenTogether) com.music.spotui.ui.components.ListenTogetherSheet(onDismiss = { showListenTogether = false })
+    if (showProxySheet) com.music.spotui.ui.components.NetworkProxySheet(onDismiss = { showProxySheet = false })
+    if (showWebDavSheet) com.music.spotui.ui.components.WebDavCloudSheet(onDismiss = { showWebDavSheet = false })
     ImmersivePage(
         title = stringResource(R.string.settings_title), onBack = back,
         actions = {
@@ -278,13 +285,6 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_downloads), icon = Icons.Rounded.Download, chevron = true, onClick = { open(SettingsPage.Downloads) }) }
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_lyrics), icon = Icons.Rounded.Lyrics, chevron = true, onClick = { open(SettingsPage.Lyrics) }) }
         }
-        var showListenTogether by remember { mutableStateOf(false) }
-        var showProxySheet by remember { mutableStateOf(false) }
-        var showWebDavSheet by remember { mutableStateOf(false) }
-        val jamSnap = com.music.spotui.listentogether.ListenTogether.snapshot.collectAsStateWithLifecycle().value
-        if (showListenTogether) com.music.spotui.ui.components.ListenTogetherSheet(onDismiss = { showListenTogether = false })
-        if (showProxySheet) com.music.spotui.ui.components.NetworkProxySheet(onDismiss = { showProxySheet = false })
-        if (showWebDavSheet) com.music.spotui.ui.components.WebDavCloudSheet(onDismiss = { showWebDavSheet = false })
         immersiveGroup("more") {
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_display), icon = Icons.Rounded.Palette, chevron = true, onClick = { open(SettingsPage.Display) }) }
             if (!com.music.spotui.ui.tv.Tv.isTv(ctx)) row {

@@ -118,6 +118,12 @@ fun AudioPipelineSheet(
 }
 
 @Composable
+fun AudioPipelineDialog(
+    onDismiss: () -> Unit,
+    onOpenRawTelemetry: (() -> Unit)? = null,
+) = AudioPipelineSheet(onDismiss = onDismiss, onOpenRawTelemetry = onOpenRawTelemetry)
+
+@Composable
 fun AudioPipelineContent(
     modifier: Modifier = Modifier,
     onOpenRawTelemetry: (() -> Unit)? = null,
