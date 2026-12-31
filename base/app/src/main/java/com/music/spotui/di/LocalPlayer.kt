@@ -154,7 +154,7 @@ object LocalPlayer {
                     com.music.spotui.data.preferences.BitChordAudioPrefs.outputPcmMode == com.music.spotui.data.preferences.OutputPcmMode.FLOAT_32
                 ) &&
                 (Equalizer.current?.flat ?: true) &&
-                Spatial.current == 0f &&
+                Spatial.current == null &&
                 !com.music.spotui.data.preferences.BitChordAudioPrefs.spatialCrossfeedVolatile &&
                 Reverb.current?.active != true &&
                 !com.music.spotui.automix.AutoMix.on &&
@@ -163,7 +163,7 @@ object LocalPlayer {
                 StereoBalance.current == 0f
             val builder = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                 // Media3's float-output path leaves out custom DSP stages, so enable it only when explicit float output is requested with all DSP flat.
-                .setEnableFloatOutput(enableFloatOutput || customFloatOnly)
+                .setEnableFloatOutput(customFloatOnly)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioTrackBufferSizeProvider(PCM_BUFFER)
             val stage = com.music.spotui.automix.SegueProcessor()

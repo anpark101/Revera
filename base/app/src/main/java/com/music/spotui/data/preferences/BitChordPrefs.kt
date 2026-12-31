@@ -139,7 +139,7 @@ object BitChordAudioPrefs {
 
     /** BitChord's Sound Check: levels tracks toward a consistent perceived loudness with peak limiting. */
     var loudnessNormalization by mutableStateOf(
-        safeAppPrefs()?.getBoolean(KEY_LOUDNESS, true) ?: true,
+        safeAppPrefs()?.getBoolean(KEY_LOUDNESS, false) ?: false,
     )
         private set
 
@@ -480,7 +480,7 @@ object BitChordAudioPrefs {
 
     fun reload(context: Context) {
         val p = bcPrefs(context)
-        loudnessNormalization = p.getBoolean(KEY_LOUDNESS, true)
+        loudnessNormalization = p.getBoolean(KEY_LOUDNESS, false)
         loudnessOffOnSpeaker = p.getBoolean(KEY_LOUDNESS_SPEAKER_OFF, true)
         outputFloat32 = p.getBoolean(KEY_FLOAT_32, false)
         outputPcmMode = p.getString(KEY_OUTPUT_PCM_MODE, null)?.let(OutputPcmMode::fromId)
