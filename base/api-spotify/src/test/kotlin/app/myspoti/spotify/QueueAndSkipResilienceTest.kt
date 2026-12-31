@@ -66,9 +66,8 @@ class QueueAndSkipResilienceTest {
         uid = uid,
         name = name,
         artists = emptyList(),
-        albumName = "Album",
-        albumUri = "spotify:album:1",
-        artwork = emptyList(),
+        album = null,
+        imageUrl = null,
         durationMs = 200_000L,
         provider = provider,
     )
@@ -79,7 +78,7 @@ class QueueAndSkipResilienceTest {
         val bridge = Bridge(host, scope, time::now)
         val player = SpotifyPlayer(bridge, scope)
         host.messages.emit("""{"type":"ready"}""")
-        time.waitFor("ready") { bridge.ready.value }
+        time.waitFor("ready", 5_000) { bridge.ready.value }
 
         val startedFirst = CompletableDeferred<Unit>()
         player.audio = object : AccountAudio {
@@ -129,7 +128,7 @@ class QueueAndSkipResilienceTest {
         val bridge = Bridge(host, scope, time::now)
         val player = SpotifyPlayer(bridge, scope)
         host.messages.emit("""{"type":"ready"}""")
-        time.waitFor("ready") { bridge.ready.value }
+        time.waitFor("ready", 5_000) { bridge.ready.value }
 
         player.addToQueue(listOf("spotify:track:queued1"))
         assertEquals(2, addAttempts)
@@ -146,11 +145,11 @@ class QueueAndSkipResilienceTest {
         val bridge = Bridge(host, scope, time::now)
         val player = SpotifyPlayer(bridge, scope)
         host.messages.emit("""{"type":"ready"}""")
-        time.waitFor("ready") { bridge.ready.value }
+        time.waitFor("ready", 5_000) { bridge.ready.value }
         host.messages.emit(
             """{"type":"queue","queue":{"queued":[],"nextUp":[${trackJson("NextTrack")}]}}""",
         )
-        time.waitFor("queue") { player.queue.value?.nextUp?.isNotEmpty() == true }
+        time.waitFor("queue", 5_000) { player.queue.value?.nextUp?.isNotEmpty() == true }
 
         player.playNext(listOf("spotify:track:playNext1"))
         val methods = host.calls.map { it.first }
@@ -172,7 +171,7 @@ class QueueAndSkipResilienceTest {
         host.messages.emit(
             """{"type":"state","state":{"track":${trackJson("A")},"contextUri":"spotify:playlist:C","isPaused":true,"isBuffering":false,"repeat":0,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}}""",
         )
-        time.waitFor("state") { player.state.value?.item?.uri == "spotify:track:A" }
+        time.waitFor("state", 5_000) { player.state.value?.item?.uri == "spotify:track:A" }
 
         player.skipTo(item("TargetSong", uid = "stale-uid", provider = "queue"))
         val plays = host.calls.filter { it.first == "player.play" }

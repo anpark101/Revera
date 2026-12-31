@@ -63,8 +63,10 @@ jobs:
         id: unit_tests
         run: |
           set -o pipefail
-          ./gradlew :api:test :automix:test :catalog:test :engine:jvmTest :extensions:test :extensions-cli:test :api-spotify:test :api-web:test :api-ytmusic:test :host-cdp:test :pass:test :host-android:testDebugUnitTest :engine-android:testDebugUnitTest :wear:testDebugUnitTest 2>&1 | tee /tmp/gradle-test.log
-          ./gradlew :app:testDebugUnitTest 2>&1 | tee -a /tmp/gradle-test.log
+          STATUS=0
+          ./gradlew --continue :api:test :automix:test :catalog:test :engine:jvmTest :extensions:test :extensions-cli:test :api-spotify:test :api-web:test :api-ytmusic:test :host-cdp:test :pass:test :host-android:testDebugUnitTest :engine-android:testDebugUnitTest :wear:testDebugUnitTest 2>&1 | tee /tmp/gradle-test.log || STATUS=1
+          ./gradlew --continue :app:testDebugUnitTest 2>&1 | tee -a /tmp/gradle-test.log || STATUS=1
+          exit "$STATUS"
 
       - name: Surface failure diagnostics
         if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}
