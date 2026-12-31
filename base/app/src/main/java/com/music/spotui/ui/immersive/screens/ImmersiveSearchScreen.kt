@@ -76,7 +76,7 @@ import com.music.spotui.data.preferences.removeRecentItem
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.immersive.sheets.ImmersiveSongOptionsSheet
-import com.music.spotui.ui.components.rememberVoiceSearch
+import com.music.spotui.ui.components.launchVoiceSearch
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.ImmersiveButton
 import com.music.spotui.ui.immersive.components.ImmersiveCover
@@ -122,7 +122,6 @@ fun ImmersiveSearchScreen(navController: NavController) {
     val loading = results is Response.Loading
     val failed = results is Response.Error
     val context = LocalContext.current
-    val voiceSearch = rememberVoiceSearch(vm::search)
     val text = vm.query
     val filter = vm.filter
 
@@ -178,7 +177,7 @@ fun ImmersiveSearchScreen(navController: NavController) {
         SongPlayer.playSong(song.url, context, songs = listOf(song), alone = true)
     }
 
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(Immersive.Page)) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(Immersive.PageFill)) {
         // Wide windows: more browse tiles per row (two on phones), counted in the list's capped width.
         val browseCols = com.music.spotui.ui.components.WindowSize.columnsIn(
             minOf(maxWidth, com.music.spotui.ui.components.WindowSize.MaxPageWidth), 2, 220.dp)
@@ -208,7 +207,7 @@ fun ImmersiveSearchScreen(navController: NavController) {
                         )
                         Spacer(Modifier.width(8.dp))
                         // Voice search: the Google app's own "Search with your voice" for music.
-                        ImmersiveVoiceSearchButton(onClick = { voiceSearch() })
+                        ImmersiveVoiceSearchButton(onClick = { launchVoiceSearch(context) })
                     }
                     if (text.isNotBlank()) {
                         ImmersiveChipRow {

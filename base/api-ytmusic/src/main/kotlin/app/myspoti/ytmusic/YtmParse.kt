@@ -42,7 +42,58 @@ object YtmParse {
         fun walk(x: JsonElement?) {
             when (x) {
                 is JsonObject -> for ((k, v) in x) { if (k == key && v is JsonObject) out += v; walk(v) }
-                is JsonArray -> x.forEach(::walk)
+                is JsonArray -> for (item in x) walk(item)
+                else -> {}
+            }
+        }
+        walk(e)
+        return out
+    }
+
+    /** First object under [key] matching [predicate], stopping traversal immediately when found. */
+    internal fun deepFirst(e: JsonElement?, key: String, predicate: (JsonObject) -> Boolean = { true }): JsonObject? {
+        when (e) {
+            is JsonObject -> for ((k, v) in e) {
+                if (k == key && v is JsonObject && predicate(v)) return v
+                val found = deepFirst(v, key, predicate)
+                if (found != null) return found
+            }
+            is JsonArray -> for (item in e) {
+                val found = deepFirst(item, key, predicate)
+                if (found != null) return found
+            }
+            else -> {}
+        }
+        return null
+    }
+
+    internal fun deepAny(e: JsonElement?, key: String, predicate: (JsonObject) -> Boolean = { true }): Boolean =
+        deepFirst(e, key, predicate) != null
+
+    internal fun deepAnyKey(e: JsonElement?, keys: Set<String>): Boolean {
+        when (e) {
+            is JsonObject -> for ((k, v) in e) {
+                if (v is JsonObject && k in keys) return true
+                if (deepAnyKey(v, keys)) return true
+            }
+            is JsonArray -> for (item in e) {
+                if (deepAnyKey(item, keys)) return true
+            }
+            else -> {}
+        }
+        return false
+    }
+
+    /** Collects objects for all [keys] in a single tree traversal, preserving document order per key. */
+    internal fun deepMulti(e: JsonElement?, keys: Set<String>): Map<String, MutableList<JsonObject>> {
+        val out = HashMap<String, MutableList<JsonObject>>(keys.size * 2)
+        fun walk(x: JsonElement?) {
+            when (x) {
+                is JsonObject -> for ((k, v) in x) {
+                    if (v is JsonObject && k in keys) out.getOrPut(k) { ArrayList() }.add(v)
+                    walk(v)
+                }
+                is JsonArray -> for (item in x) walk(item)
                 else -> {}
             }
         }
@@ -53,7 +104,16 @@ object YtmParse {
     private fun runs(o: JsonObject?): List<JsonObject> = o?.a("runs")?.mapNotNull { it.o() }.orEmpty()
 
     /** The text of a `{runs: [...]}` or `{simpleText}` field. */
-    fun text(o: JsonObject?): String? = o?.s("simpleText") ?: runs(o).joinToString("") { it.s("text").orEmpty() }.takeIf { it.isNotEmpty() }
+    fun text(o: JsonObject?): String? {
+        if (o == null) return null
+        o.s("simpleText")?.let { return it }
+        val arr = o.a("runs") ?: return null
+        if (arr.isEmpty()) return null
+        if (arr.size == 1) return arr[0].o()?.s("text")?.takeIf { it.isNotEmpty() }
+        val sb = StringBuilder()
+        for (el in arr) el.o()?.s("text")?.let { sb.append(it) }
+        return if (sb.isEmpty()) null else sb.toString()
+    }
 
     private fun browseOf(o: JsonObject?): Pair<String, String?>? {
         val b = o?.o("navigationEndpoint")?.o("browseEndpoint") ?: return null
@@ -68,19 +128,50 @@ object YtmParse {
         watch?.o("watchEndpointMusicSupportedConfigs")?.o("watchEndpointMusicConfig")?.s("musicVideoType")
 
     fun images(o: JsonObject?): List<Image> {
-        val list = o?.let { deep(it, "thumbnail").firstNotNullOfOrNull { t -> t.a("thumbnails") } ?: it.a("thumbnails") }
-        return list?.mapNotNull { it.o() }?.mapNotNull { t ->
-            t.s("url")?.let { Image(it, (t["width"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull(), (t["height"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()) }
-        }.orEmpty()
+        if (o == null) return emptyList()
+        val list = deepFirst(o, "thumbnail") { t -> t.a("thumbnails") != null }?.a("thumbnails") ?: o.a("thumbnails") ?: return emptyList()
+        if (list.isEmpty()) return emptyList()
+        val out = ArrayList<Image>(list.size)
+        for (el in list) {
+            val t = el.o() ?: continue
+            val url = t.s("url") ?: continue
+            out.add(Image(url, (t["width"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull(), (t["height"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()))
+        }
+        return out
     }
 
     /** "3:45" or "1:02:03" in ms; null when it is not a length. */
     fun lengthMs(s: String?): Long? {
-        val parts = s?.trim()?.takeIf { LENGTH.matches(it) }?.split(':')?.map { it.toLong() } ?: return null
-        return parts.fold(0L) { acc, p -> acc * 60 + p } * 1000
+        if (s == null) return null
+        var start = 0
+        var end = s.length
+        while (start < end && s[start].isWhitespace()) start++
+        while (end > start && s[end - 1].isWhitespace()) end--
+        val len = end - start
+        if (len != 4 && len != 5 && len != 7 && len != 8) return null
+        var i = start
+        var first = 0L
+        var digits = 0
+        while (i < end && s[i] in '0'..'9') {
+            first = first * 10 + (s[i] - '0')
+            digits++
+            i++
+        }
+        if (digits !in 1..2 || i >= end || s[i] != ':') return null
+        var acc = first
+        var groups = 0
+        while (i < end) {
+            if (s[i] != ':' || i + 2 >= end) return null
+            val d1 = s[i + 1]
+            val d2 = s[i + 2]
+            if (d1 !in '0'..'9' || d2 !in '0'..'9') return null
+            acc = acc * 60 + (d1 - '0') * 10 + (d2 - '0')
+            groups++
+            i += 3
+        }
+        return if (groups in 1..2) acc * 1000L else null
     }
 
-    private val LENGTH = Regex("""\d{1,2}(:\d{2}){1,2}""")
     private val YEAR = Regex("""(19|20)\d{2}""")
     private val PLAYS = Regex("""\d+(\.\d+)?[KMB]?\s*(views|plays|listeners|subscribers|monthly audience)""", RegexOption.IGNORE_CASE)
     private val TYPE_WORDS = setOf("song", "video", "single", "album", "ep", "playlist", "podcast", "episode")
@@ -113,27 +204,38 @@ object YtmParse {
         if (type == ALBUM) AlbumRef(uri("album", id), r.s("text").orEmpty(), images) else null
     }
 
-    private fun explicit(o: JsonObject): Boolean = deep(o, "musicInlineBadgeRenderer").any { b ->
+    private fun explicit(o: JsonObject): Boolean = deepAny(o, "musicInlineBadgeRenderer") { b ->
         b.o("icon")?.s("iconType") == "MUSIC_EXPLICIT_BADGE"
     }
 
-    // ── Rows ──
-
     /** One `musicResponsiveListItemRenderer`: a song, or an album, artist or playlist row (search, library). */
-    fun row(r: JsonObject): Item? {
+    fun row(r: JsonObject): Item? = rowWithImages(r, null)
+
+    internal fun rowWithImages(r: JsonObject, precomputedImages: List<Image>?): Item? {
         val flex = r.a("flexColumns")?.mapNotNull { it.o()?.o("musicResponsiveListItemFlexColumnRenderer")?.o("text") }.orEmpty()
         val fixed = r.a("fixedColumns")?.mapNotNull { it.o()?.o("musicResponsiveListItemFixedColumnRenderer")?.o("text") }.orEmpty()
         val titleRuns = runs(flex.getOrNull(0))
         val title = titleRuns.firstOrNull()?.s("text") ?: return null
-        val rest = flex.drop(1).flatMap(::runs)
-        val imgs = images(r.o("thumbnail"))
+        val rest = if (flex.size <= 1) emptyList() else flex.drop(1).flatMap(::runs)
+        val imgs = precomputedImages ?: images(r.o("thumbnail"))
         val watch = watchOf(titleRuns.firstOrNull())
-            ?: r.o("overlay")?.let { deep(it, "playNavigationEndpoint").firstOrNull()?.o("watchEndpoint") }
+            ?: r.o("overlay")?.let { deepFirst(it, "playNavigationEndpoint")?.o("watchEndpoint") }
         val videoId = r.o("playlistItemData")?.s("videoId") ?: watch?.s("videoId")
         val browse = browseOf(r)
         if (videoId != null && (browse == null || browse.second == null)) {
             if (videoType(watch) == EPISODE) return null
-            val length = (fixed.mapNotNull(::text) + rest.mapNotNull { it.s("text") }).firstNotNullOfOrNull(::lengthMs) ?: 0L
+            var length = 0L
+            var foundLen = false
+            for (f in fixed) {
+                val ms = lengthMs(text(f))
+                if (ms != null) { length = ms; foundLen = true; break }
+            }
+            if (!foundLen) {
+                for (run in rest) {
+                    val ms = lengthMs(run.s("text"))
+                    if (ms != null) { length = ms; break }
+                }
+            }
             var artists = artistsIn(rest)
             // A row of an album page or a playlist made by the account may name its artist without a link;
             // skip leading type tokens like "Song" / "Video", separators, years, lengths and play counts.
@@ -150,13 +252,13 @@ object YtmParse {
         return card(title, id, type, rest, imgs)
     }
 
-    // ── Cards ──
-
     /** One `musicTwoRowItemRenderer`: an album, artist, playlist or song card (carousels, grids). */
-    fun twoRow(c: JsonObject): Item? {
+    fun twoRow(c: JsonObject): Item? = twoRowWithImages(c, null)
+
+    internal fun twoRowWithImages(c: JsonObject, precomputedImages: List<Image>?): Item? {
         val title = text(c.o("title")) ?: return null
         val sub = runs(c.o("subtitle"))
-        val imgs = images(c.o("thumbnailRenderer"))
+        val imgs = precomputedImages ?: images(c.o("thumbnailRenderer"))
         val (id, type) = browseOf(c) ?: run {
             val watch = watchOf(c) ?: return null
             val videoId = watch.s("videoId") ?: return null
@@ -186,45 +288,137 @@ object YtmParse {
 
     private val ALBUM_KINDS = setOf("album", "single", "ep")
     private val COUNT = Regex("""([\d,.\s]+)\s+(songs?|tracks?|titres?|chansons?)""", RegexOption.IGNORE_CASE)
-    private fun countOf(s: String): Int? = COUNT.find(s)?.groupValues?.get(1)?.filter(Char::isDigit)?.toIntOrNull()
-
-    // ── Whole answers ──
+    private fun countOf(s: String): Int? {
+        val value = COUNT.find(s)?.groups?.get(1)?.value ?: return null
+        var result = 0
+        var hasDigit = false
+        for (i in value.indices) {
+            val c = value[i]
+            if (c in '0'..'9') {
+                val d = c - '0'
+                if (result > (Int.MAX_VALUE - d) / 10) return null
+                result = result * 10 + d
+                hasDigit = true
+            }
+        }
+        return if (hasDigit) result else null
+    }
 
     private val ROW_CONTAINERS = listOf(
         "musicPlaylistShelfRenderer", "musicShelfRenderer", "musicPlaylistShelfContinuation", "musicShelfContinuation",
         "appendContinuationItemsAction",
     )
+    private val ROW_CONTAINER_SET = ROW_CONTAINERS.toSet()
+    private val PLAYLIST_SLICE_KEYS = setOf("musicPlaylistShelfRenderer", "musicPlaylistShelfContinuation", "appendContinuationItemsAction")
+    private val SEARCH_KEYS = setOf("musicCardShelfRenderer", "musicShelfRenderer", "musicTwoRowItemRenderer")
+    private val ARTIST_KEYS = setOf("musicShelfRenderer", "musicTwoRowItemRenderer")
 
     /** The rows of an answer's lists (not those of its carousels of suggestions), in order, once each. */
     fun rows(answer: JsonElement): List<Item> {
-        val containers = ROW_CONTAINERS.flatMap { deep(answer, it) }
-        val found = LinkedHashMap<JsonObject, Unit>()
+        val byContainer = deepMulti(answer, ROW_CONTAINER_SET)
+        val found = ArrayList<JsonObject>()
         // Nested containers hold the same rows: identity keeps each row once.
         val seen = java.util.IdentityHashMap<JsonObject, Boolean>()
-        for (c in containers) for (r in deep(c, "musicResponsiveListItemRenderer")) if (seen.put(r, true) == null) found[r] = Unit
-        return found.keys.mapNotNull(::row)
+        for (key in ROW_CONTAINERS) {
+            val containers = byContainer[key] ?: continue
+            for (c in containers) for (r in deep(c, "musicResponsiveListItemRenderer")) {
+                if (seen.put(r, true) == null) found.add(r)
+            }
+        }
+        return found.mapNotNull(::row)
+    }
+
+    /** A playlist's own rows and token. Section-list continuations can load suggestions instead. */
+    data class PlaylistSlice(val tracks: List<Track>, val continuation: String?)
+
+    fun playlistSlice(answer: JsonElement): PlaylistSlice {
+        val found = deepMulti(answer, PLAYLIST_SLICE_KEYS)
+        val shelves = ArrayList<JsonObject>().apply {
+            found["musicPlaylistShelfRenderer"]?.let(::addAll)
+            found["musicPlaylistShelfContinuation"]?.let(::addAll)
+        }
+        val lists = if (shelves.isNotEmpty()) shelves.mapNotNull { it.a("contents") } else
+            found["appendContinuationItemsAction"].orEmpty().filterNot {
+                val target = it.s("targetId").orEmpty().lowercase()
+                "suggest" in target || "recommend" in target
+            }.mapNotNull { it.a("continuationItems") }
+        // Read direct playlist items only: nested menus and alternative renderers are not entries.
+        val tracks = ArrayList<Track>()
+        val seenKeys = HashSet<String>()
+        for (entries in lists) {
+            for (entry in entries) {
+                val song = entry.o()?.o("musicResponsiveListItemRenderer")?.let(::row) as? Item.Song ?: continue
+                val track = song.track
+                if (seenKeys.add(track.uid?.takeIf(String::isNotBlank) ?: track.uri)) tracks.add(track)
+            }
+        }
+        val next = shelves.firstNotNullOfOrNull { shelf ->
+            shelf.a("continuations")?.let { deepFirst(it, "nextContinuationData") { c -> c.s("continuation") != null }?.s("continuation") }
+        } ?: lists.firstNotNullOfOrNull { entries ->
+            entries.firstNotNullOfOrNull { entry ->
+                entry.o()?.o("continuationItemRenderer")?.let { renderer ->
+                    deepFirst(renderer, "continuationCommand") { it.s("token") != null }?.s("token")
+                        ?: deepFirst(renderer, "nextContinuationData") { it.s("continuation") != null }?.s("continuation")
+                }
+            }
+        }
+        return PlaylistSlice(tracks, next)
     }
 
     /** Every card of an answer (grids and carousels), in order. */
-    data class RecommendationShelf(val title: String, val items: List<Item>)
+    data class RecommendationShelf(
+        val title: String,
+        val items: List<Item>,
+        val speedDial: Boolean = false,
+        val pinnedUris: Set<String> = emptySet(),
+        val artwork: Map<String, List<Image>> = emptyMap(),
+        val browseId: String? = null,
+        val browseParams: String? = null,
+        val subtitle: String = "",
+        val profileImages: List<Image> = emptyList(),
+    )
 
-    fun home(answer: JsonElement): List<RecommendationShelf> {
-        val seen = mutableSetOf<String>()
-        return deep(answer, "musicCarouselShelfRenderer").mapNotNull { shelf ->
-            val title = text(shelf.o("header")?.o("musicCarouselShelfBasicHeaderRenderer")?.o("title")) ?: return@mapNotNull null
-            val items = shelf.a("contents").orEmpty().mapNotNull { entry ->
-                entry.o()?.let { it.o("musicResponsiveListItemRenderer")?.let(::row) ?: it.o("musicTwoRowItemRenderer")?.let(::twoRow) }
-            }.filter { seen.add(key(it)) }
-            if (items.isEmpty()) null else RecommendationShelf(title, items)
+    fun home(answer: JsonElement): List<RecommendationShelf> =
+        homeFromCarousels(deep(answer, "musicCarouselShelfRenderer"))
+
+    internal fun homeFromCarousels(carousels: List<JsonObject>): List<RecommendationShelf> =
+        carousels.mapNotNull { shelf ->
+            val header = shelf.o("header")?.o("musicCarouselShelfBasicHeaderRenderer")
+            val title = text(header?.o("title")) ?: return@mapNotNull null
+            // This shelf is the web counterpart of the mobile app's Speed dial. Match its
+            // endpoint, not a translated title or a particular pinned playlist.
+            val speedDial = deepAny(header, "browseEndpoint") { it.s("browseId") == "FEmusic_listen_again" }
+            val more = header?.o("moreContentButton")?.o("buttonRenderer")?.o("navigationEndpoint")?.o("browseEndpoint")
+                ?: runs(header?.o("title")).firstOrNull()?.o("navigationEndpoint")?.o("browseEndpoint")
+            val pinned = mutableSetOf<String>()
+            val artwork = mutableMapOf<String, List<Image>>()
+            val parsed = shelf.a("contents").orEmpty().mapNotNull { entry ->
+                val entryObj = entry.o() ?: return@mapNotNull null
+                val rowRenderer = entryObj.o("musicResponsiveListItemRenderer")
+                val renderer = rowRenderer ?: entryObj.o("musicTwoRowItemRenderer") ?: return@mapNotNull null
+                val imgs = images(renderer.o("thumbnailRenderer") ?: renderer.o("thumbnail"))
+                val item = (if (rowRenderer != null) rowWithImages(rowRenderer, imgs) else twoRowWithImages(renderer, imgs))
+                    ?: return@mapNotNull null
+                val itemKey = key(item)
+                // The default action describes the current state: KEEP_OFF removes an
+                // existing pin; toggledIcon is the opposite action, not the current pin.
+                if (deepAny(renderer, "toggleMenuServiceItemRenderer") { it.o("defaultIcon")?.s("iconType") == "KEEP_OFF" })
+                    pinned += itemKey
+                if (imgs.isNotEmpty()) artwork[itemKey] = imgs
+                item
+            }
+            val items = if (speedDial) parsed else parsed.distinctBy(::key)
+            // Repeated items in different shelves are intentional, including pinned cards.
+            if (items.isEmpty()) null else RecommendationShelf(title, items, speedDial, pinned, artwork,
+                more?.s("browseId"), more?.s("params"), text(header?.o("strapline")).orEmpty(), images(header?.o("thumbnail")))
         }
-    }
 
     fun cards(answer: JsonElement): List<Item> = deep(answer, "musicTwoRowItemRenderer").mapNotNull(::twoRow)
 
     /** The token of the answer's next page, when there is one. */
     fun continuation(answer: JsonElement): String? =
-        deep(answer, "nextContinuationData").firstNotNullOfOrNull { it.s("continuation") }
-            ?: deep(answer, "continuationCommand").firstNotNullOfOrNull { it.s("token") }
+        deepFirst(answer, "nextContinuationData") { it.s("continuation") != null }?.s("continuation")
+            ?: deepFirst(answer, "continuationCommand") { it.s("token") != null }?.s("token")
 
     private fun endpointBrowse(ep: JsonObject?): Pair<String, String?>? {
         val b = ep?.o("browseEndpoint") ?: return null
@@ -271,7 +465,7 @@ object YtmParse {
     }
 
     /** The top result card of a search (`musicCardShelfRenderer`), plus any nested rows inside its `contents`. */
-    private fun cardShelfItems(answer: JsonElement): List<Item> = deep(answer, "musicCardShelfRenderer").flatMap { c ->
+    private fun cardShelfItems(renderers: List<JsonObject>): List<Item> = renderers.flatMap { c ->
         val top = cardShelfTopItem(c)
         val inheritedArtist = (top as? Item.ArtistItem)?.artist?.let { ArtistRef(it.uri, it.name) }
         val nested = c.a("contents").orEmpty().flatMap { entry ->
@@ -288,10 +482,23 @@ object YtmParse {
 
     /** A search answer: its top result card (and nested card rows), then its shelves' rows and cards, each item once. */
     fun search(answer: JsonElement): List<Item> {
-        val all = cardShelfItems(answer) +
-            deep(answer, "musicShelfRenderer").flatMap { s -> deep(s, "musicResponsiveListItemRenderer").mapNotNull(::row) } +
-            cards(answer)
-        return all.distinctBy { key(it) }
+        val found = deepMulti(answer, SEARCH_KEYS)
+        val out = ArrayList<Item>()
+        val seen = HashSet<String>()
+        for (item in cardShelfItems(found["musicCardShelfRenderer"].orEmpty())) {
+            if (seen.add(key(item))) out.add(item)
+        }
+        for (s in found["musicShelfRenderer"].orEmpty()) {
+            for (r in deep(s, "musicResponsiveListItemRenderer")) {
+                val item = row(r) ?: continue
+                if (seen.add(key(item))) out.add(item)
+            }
+        }
+        for (c in found["musicTwoRowItemRenderer"].orEmpty()) {
+            val item = twoRow(c) ?: continue
+            if (seen.add(key(item))) out.add(item)
+        }
+        return out
     }
 
     private fun key(i: Item) = when (i) {
@@ -305,21 +512,50 @@ object YtmParse {
     class Header(val title: String?, val subtitle: List<String>, val artists: List<ArtistRef>, val images: List<Image>, val description: String?)
 
     fun header(answer: JsonElement): Header? {
-        val h = HEADERS.firstNotNullOfOrNull { deep(answer, it).firstOrNull() } ?: return null
-        val sub = runs(h.o("subtitle")) + runs(h.o("secondSubtitle"))
-        val strap = runs(h.o("straplineTextOne"))
-        val desc = h.o("description")?.let { d -> text(d) ?: deep(d, "description").firstNotNullOfOrNull(::text) }
+        var bestPriority = Int.MAX_VALUE
+        var h: JsonObject? = null
+        fun walk(x: JsonElement?) {
+            if (bestPriority == 0) return
+            when (x) {
+                is JsonObject -> for ((k, v) in x) {
+                    if (v is JsonObject) {
+                        val p = HEADER_PRIORITY[k]
+                        if (p != null && p < bestPriority) {
+                            bestPriority = p
+                            h = v
+                            if (p == 0) return
+                        }
+                    }
+                    walk(v)
+                    if (bestPriority == 0) return
+                }
+                is JsonArray -> for (item in x) {
+                    walk(item)
+                    if (bestPriority == 0) return
+                }
+                else -> {}
+            }
+        }
+        walk(answer)
+        val found = h ?: return null
+        val sub = runs(found.o("subtitle")) + runs(found.o("secondSubtitle"))
+        val strap = runs(found.o("straplineTextOne"))
+        val desc = found.o("description")?.let { d -> text(d) ?: deepFirst(d, "description") { text(it) != null }?.let(::text) }
         return Header(
-            text(h.o("title")),
+            text(found.o("title")),
             sub.mapNotNull { it.s("text")?.trim() }.filter { it.isNotEmpty() && it != "•" },
             artistsIn(strap).ifEmpty { artistsIn(sub) },
-            images(h.o("thumbnail") ?: h.o("foregroundThumbnail")),
+            images(found.o("thumbnail") ?: found.o("foregroundThumbnail")),
             desc,
         )
     }
 
-    private val HEADERS = listOf(
-        "musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer", "musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer", "musicEditablePlaylistDetailHeaderRenderer",
+    private val HEADER_PRIORITY = mapOf(
+        "musicResponsiveHeaderRenderer" to 0,
+        "musicDetailHeaderRenderer" to 1,
+        "musicImmersiveHeaderRenderer" to 2,
+        "musicVisualHeaderRenderer" to 3,
+        "musicEditablePlaylistDetailHeaderRenderer" to 4,
     )
 
     /** An album page: the album and its songs (their album and cover are the page's). */
@@ -348,20 +584,30 @@ object YtmParse {
     fun artist(channelId: String, answer: JsonElement): ArtistPage {
         val h = header(answer)
         val artist = Artist(uri("artist", channelId), h?.title.orEmpty(), h?.images.orEmpty())
-        val songs = deep(answer, "musicShelfRenderer").firstOrNull()?.let { s -> deep(s, "musicResponsiveListItemRenderer").mapNotNull(::row) }
+        val found = deepMulti(answer, ARTIST_KEYS)
+        val songs = found["musicShelfRenderer"]?.firstOrNull()?.let { s -> deep(s, "musicResponsiveListItemRenderer").mapNotNull(::row) }
             .orEmpty().filterIsInstance<Item.Song>().map { it.track }
-        val cards = cards(answer)
-        return ArtistPage(
-            artist, songs,
-            cards.filterIsInstance<Item.AlbumItem>().map { a -> a.album.copy(artists = a.album.artists.ifEmpty { listOf(ArtistRef(artist.uri, artist.name)) }) },
-            cards.filterIsInstance<Item.ArtistItem>().map { it.artist }.filter { it.uri != artist.uri },
-            h?.description,
-        )
+        val cards = found["musicTwoRowItemRenderer"].orEmpty().mapNotNull(::twoRow)
+        val albums = ArrayList<Album>()
+        val related = ArrayList<Artist>()
+        val artistRef by lazy(LazyThreadSafetyMode.NONE) { listOf(ArtistRef(artist.uri, artist.name)) }
+        for (c in cards) {
+            when (c) {
+                is Item.AlbumItem -> albums.add(c.album.copy(artists = c.album.artists.ifEmpty { artistRef }))
+                is Item.ArtistItem -> if (c.artist.uri != artist.uri) related.add(c.artist)
+                else -> {}
+            }
+        }
+        return ArtistPage(artist, songs, albums, related, h?.description)
     }
 
     /** A song's own row in its watch-next list (`playlistPanelVideoRenderer`), or null. */
     fun watchNextTrack(videoId: String, answer: JsonElement): Track? {
-        val r = deep(answer, "playlistPanelVideoRenderer").firstOrNull { it.s("videoId") == videoId } ?: return null
+        val r = deepFirst(answer, "playlistPanelVideoRenderer") { it.s("videoId") == videoId } ?: return null
+        return watchNextTrackFromRenderer(videoId, r)
+    }
+
+    internal fun watchNextTrackFromRenderer(videoId: String, r: JsonObject): Track {
         val byline = runs(r.o("longBylineText"))
         val imgs = images(r.o("thumbnail"))
         return Track(

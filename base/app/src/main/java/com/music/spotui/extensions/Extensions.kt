@@ -92,7 +92,7 @@ object Extensions {
      * No download source had the song and one could not answer now, or was not asked: the song is
      * worth trying again. [sources]: the names of those sources, for the song's row.
      */
-    class NotAnswering(message: String, val sources: List<String> = emptyList()) : java.io.IOException(message)
+    class NotAnswering(message: String, val sources: List<String> = emptyList(), val sourceIds: List<String> = emptyList()) : java.io.IOException(message)
 
     // Every hook's time is in [HookBudgets], shared with the desktop runner (`myspoti-ext`).
     /** A lyrics hook call. */
@@ -149,11 +149,12 @@ object Extensions {
         val audio: List<String> = emptyList(), val download: List<String> = emptyList(),
         val lyrics: List<String> = emptyList(), val ready: Boolean = false,
         val romanize: List<String> = emptyList(),
+        val artwork: List<String> = emptyList(),
     )
     private val _provided = MutableStateFlow(Provided())
     /** The same, read by [hasAudioSource], [hasDownloadSource] and [hasLyrics]: a screen calling them is drawn again when it changes. */
     private val providedState = androidx.compose.runtime.mutableStateOf(Provided())
-    private val providedLock = Any()
+    private val providedBatcher = ProvidedRefreshBatcher(::recomputeProvided)
 
     private val runtimes = ConcurrentHashMap<String, ExtensionRuntime>()
     internal val packages = ConcurrentHashMap<String, ExtensionPackage>()
@@ -166,7 +167,9 @@ object Extensions {
 
     fun init(application: Application) {
         if (isReady) return
+        com.music.spotui.data.preferences.ExtensionNetworkPref.init(application)
         ctx = application
+        BuiltinExtensions.initialize(application)
         dir = File(application.filesDir, "extensions")
         _registry.value = Registry.read(File(dir, "registry.json")).let { r ->
             // Always-allow grants without an operation on a multiplexed endpoint (GraphQL) covered every
@@ -179,24 +182,17 @@ object Extensions {
         scope.launch {
             // Nothing is ever installed without the prompt: a folder the old debug inbox left is dropped.
             File(dir, "inbox").takeIf { it.exists() }?.deleteRecursively()
+            BuiltinExtensions.installBundled()
+            ProviderExtensions.refreshAllSessions(ctx)
             ExtensionUpdates.readCachedBlocks()
-            // One after the other, their sources asked only once all are loaded: a cold start is busy enough.
-            // The audio sources first, then downloads and lyrics, then the rest: a song asked at launch
-            // waits for the audio sources only, not for a slow extension of another kind before them.
-            val on = _registry.value.extensions.filter { it.enabled }.sortedBy {
-                when {
-                    Action.AUDIO_SOURCE.key in it.granted -> 0
-                    Action.DOWNLOAD_SOURCE.key in it.granted -> 1
-                    Action.LYRICS_PROVIDE.key in it.granted -> 2
-                    else -> 3
-                }
-            }
-            val (audio, rest) = on.partition { Action.AUDIO_SOURCE.key in it.granted }
-            audio.forEach { start(it, probe = false) }
-            audioStarted.complete(Unit)
-            rest.forEach { start(it, probe = false) }
-            started.complete(Unit)
-            refreshProvided()
+            ExtensionStartup.startAll(
+                extensions = _registry.value.extensions,
+                batcher = providedBatcher,
+                startOne = { start(it, probe = false) },
+                onAudioReady = { audioStarted.complete(Unit) },
+                onBuiltinsReady = { builtinsStarted.complete(Unit) },
+                onAllReady = { started.complete(Unit) },
+            )
             probeAll()
             ExtensionUpdates.daily()
         }
@@ -210,22 +206,26 @@ object Extensions {
     }
 
     /**
-     * Reads again which extensions give audio, downloads and lyrics; when that changed, the songs
-     * none had lately are asked again, and [providersChanged] runs.
+     * Reads again which extensions give audio, downloads and lyrics; batched during cold start
+     * and single-flight coalesced under concurrency so callers never contend on a monitor lock.
      */
     private fun refreshProvided() {
         if (!isReady) return
-        synchronized(providedLock) {
-            val now = Provided(
-                providing(Hook.AUDIO_SOURCE).map { it.first }, providing(Hook.DOWNLOAD_SOURCE).map { it.first },
-                providing(Hook.LYRICS).map { it.first }, started.isCompleted,
-                romanize = providing(Hook.LYRICS_ROMANIZE).map { it.first },
-            )
-            if (now == _provided.value) return
-            if (now.audio != _provided.value.audio || now.download != _provided.value.download) misses.clear()
-            _provided.value = now
-            providedState.value = now
-        }
+        providedBatcher.request()
+    }
+
+    private fun recomputeProvided() {
+        if (!isReady) return
+        val now = Provided(
+            providing(Hook.AUDIO_SOURCE).map { it.first }, providing(Hook.DOWNLOAD_SOURCE).map { it.first },
+            providing(Hook.LYRICS).map { it.first }, started.isCompleted,
+            romanize = providing(Hook.LYRICS_ROMANIZE).map { it.first },
+            artwork = providing(Hook.ARTWORK).map { it.first },
+        )
+        if (now == _provided.value) return
+        if (now.audio != _provided.value.audio || now.download != _provided.value.download) misses.clear()
+        _provided.value = now
+        providedState.value = now
     }
 
     private fun watchProvided() = scope.launch {
@@ -350,16 +350,22 @@ object Extensions {
      * The version it replaces is kept as `previous.zip`.
      */
     suspend fun install(
-        zip: ByteArray, p: ExtensionPackage, granted: Set<String>, source: String,
+        zip: ByteArray, supplied: ExtensionPackage, granted: Set<String>, source: String,
         clashes: List<Clash> = emptyList(), keepNew: (Clash) -> Boolean = { true }, noticeAccepted: Boolean = true,
         origin: app.myspoti.extensions.Origin? = null, accepted: Boolean = true,
     ) = withContext(Dispatchers.IO) {
+        // Re-read the exact bytes that will be stored; callers cannot substitute a parsed manifest.
+        val p = ExtensionPackage.read(zip)
+        if (p.sha256 != supplied.sha256 || p.manifest.id != supplied.manifest.id) throw ExtensionException("package changed before installation")
+        BuiltinExtensions.verify(p)
         val id = p.manifest.id
         ExtensionUpdates.blocked(id, p.sha256)?.let { throw ExtensionException("blocked by Revera: ${it.reason.ifBlank { "no reason given" }}") }
         // Under the extension's start lock: a start racing this update never sees the new package
         // beside the old entry (it read as "changed on the phone" and turned the extension off).
         val (e, before) = synchronized(startLocks.getOrPut(id) { Any() }) {
             val before = _registry.value.find(id)
+            if (BuiltinExtensions.contains(id) && before != null && p.sha256 != before.sha256 && p.manifest.versionCode <= before.versionCode)
+                throw ExtensionException("built-in updates need a higher version code")
             val beforeManifest = before?.let { manifest(id) }
             stop(id)
             val folder = File(dir, id).apply { mkdirs() }
@@ -377,7 +383,7 @@ object Extensions {
             clashes.filter { keepNew(it) && it.kind != Clash.Kind.EXCLUSIVE }.forEach { stop(it.otherId); log(it.otherId, "turned off: replaced by $id") }
             val e = InstalledExtension(
                 id = id, name = p.manifest.name, version = p.manifest.version, versionCode = p.manifest.versionCode,
-                author = p.manifest.author, sha256 = p.sha256, granted = granted, enabled = !startOff,
+                author = p.manifest.author, sha256 = p.sha256, granted = granted, enabled = !startOff && (before?.enabled ?: true),
                 disabledReason = if (startOff) "kept the extension it conflicts with" else null,
                 installedAt = before?.installedAt ?: System.currentTimeMillis(), source = source,
                 origin = origin ?: before?.origin,
@@ -402,6 +408,7 @@ object Extensions {
     }
 
     suspend fun uninstall(id: String) = withContext(Dispatchers.IO) {
+        if (BuiltinExtensions.contains(id)) { setEnabled(id, false).join(); return@withContext }
         stop(id)
         update { it.remove(id) }
         packages.remove(id); stores.remove(id); settings.keys.removeAll { it.endsWith("\u0000$id") }; logs.remove(id)
@@ -433,6 +440,9 @@ object Extensions {
             update { it.put(e.copy(enabled = false)) }
             log(id, "turned off")
         }
+        if (id == BuiltinExtensions.id("genius") && com.music.spotui.data.preferences.GeniusPref.on != on)
+            com.music.spotui.data.preferences.GeniusPref.set(ctx, on)
+        if (manifest(id)?.provider != null) ProviderExtensions.onToggle(ctx, id, on)
     }
 
     /**
@@ -479,7 +489,7 @@ object Extensions {
      * gives way to them ([SectionSettings]); null: the section is as it always was.
      */
     fun sectionPlacement(section: app.myspoti.extensions.SettingSection): SectionPlacement? = _registry.value.let { r ->
-        SectionSettings.place(section, line(r, section.action), { r.find(it)?.enabled == true }, ::manifest)
+        SectionSettings.place(section, line(r, section.action), { sourceEnabled(r, it) }, ::manifest)
     }
 
     /** What [id]'s own quality setting for [section] is now ("Quality: FLAC"), or null without one. */
@@ -552,21 +562,41 @@ object Extensions {
 
     private fun savedLine(r: Registry, action: Action): List<String> {
         val ids = r.extensions.filter { action in manifest(it.id)?.actionSet().orEmpty() }.map { it.id }
-        // The account's player is a source only with Spotify as the music account (SongPlayer.accountPlays):
-        // with YouTube Music or none, its row is not offered and every extension is asked.
-        val withAccount = action == Action.AUDIO_SOURCE && com.music.spotui.di.SongPlayer.accountPlays
-        return r.bySourceOrder(action.key, Area.AUDIO.key, if (withAccount) ids + ACCOUNT_SOURCE else ids) { it }
+        // Spotify playback has its own switch; the library account does not control this row.
+        val withAccount = action == Action.AUDIO_SOURCE && com.music.spotui.data.preferences.SpotifyAudioSourcePref.on
+        return r.bySourceOrder(action.key, Area.AUDIO.key, if (withAccount) builtinAudioIds(action, ids) + ACCOUNT_SOURCE else builtinAudioIds(action, ids)) { it }
     }
+
+    private fun builtinAudioIds(action: Action, ids: List<String>): List<String> =
+        if (action == Action.AUDIO_SOURCE && com.music.spotui.data.preferences.YtmAudioSourcePref.on)
+            ids + BuiltinAudioSources.YTM else ids
+
+    private fun sourceEnabled(r: Registry, id: String): Boolean =
+        if (id == ACCOUNT_SOURCE) com.music.spotui.data.preferences.SpotifyAudioSourcePref.on
+        else if (id == BuiltinAudioSources.YTM) com.music.spotui.data.preferences.YtmAudioSourcePref.on && com.music.spotui.di.YtmRuntime.signedIn
+        else r.find(id)?.enabled == true
 
     /** The order the source [action] asks in now: the user's, with the audio source picked for this session first ([SessionSource]). */
     private fun line(r: Registry, action: Action): List<String> {
         val saved = savedLine(r, action)
         if (action != Action.AUDIO_SOURCE) return saved
-        return SessionSource.effective(saved, SessionSource.valid(_sessionSource.value, saved) { r.find(it)?.enabled == true })
+        return SessionSource.effective(saved, SessionSource.valid(_sessionSource.value, saved) { sourceEnabled(r, it) })
     }
 
     /** Moves [id] (an extension, or [ACCOUNT_SOURCE]) up (negative [delta]) or down in the order the source [action] asks in. */
-    fun moveSource(action: Action, id: String, delta: Int) = update { r -> r.move(action.key, savedLine(r, action), id, delta) }
+    fun moveSource(action: Action, id: String, delta: Int) {
+        update { r -> r.move(action.key, savedLine(r, action), id, delta) }
+        if (action == Action.LYRICS_PROVIDE) {
+            scope.launch { com.music.spotui.data.api.LyricsApi.sourcesChanged(keepFound = false) }
+        }
+    }
+
+    /** User-configured lyrics provider order, mapped to LyricsApi source IDs (built-in short names and ext:<id>). */
+    fun lyricsOrder(): List<String> = _registry.value.let { r ->
+        savedLine(r, Action.LYRICS_PROVIDE).map { id ->
+            if (BuiltinExtensions.isLyrics(id)) id.removePrefix("app.revera.builtin.lyrics.") else "ext:$id"
+        }
+    }
 
     private val _sessionSource = MutableStateFlow<String?>(null)
 
@@ -578,7 +608,21 @@ object Extensions {
 
     /** The audio sources the player's quality sheet offers (Spotify and the extensions on), in the order they are asked now. */
     fun audioChoices(): List<String> = _registry.value.let { r ->
-        SessionSource.choices(savedLine(r, Action.AUDIO_SOURCE), _sessionSource.value) { r.find(it)?.enabled == true }
+        SessionSource.choices(savedLine(r, Action.AUDIO_SOURCE), _sessionSource.value) { sourceEnabled(r, it) }
+    }
+
+    /** Effective audio source order for [trackKey], applying a per-track override above the session lead. */
+    fun audioOrderFor(trackKey: String? = null): List<String> = _registry.value.let { r ->
+        TrackSourceOrder.effectiveAudioOrder(
+            saved = savedLine(r, Action.AUDIO_SOURCE),
+            sessionLead = _sessionSource.value,
+            trackOverride = trackKey?.let(TrackSourceOverrides::audioSourceOf),
+        ) { sourceEnabled(r, it) }
+    }
+
+    /** Enabled download-source extensions in the user's download source order. */
+    fun downloadChoices(): List<InstalledExtension> = _registry.value.let { r ->
+        line(r, Action.DOWNLOAD_SOURCE).mapNotNull(r::find).filter { it.enabled && Action.DOWNLOAD_SOURCE.key in it.granted }
     }
 
     /**
@@ -589,7 +633,7 @@ object Extensions {
      */
     fun setSessionSource(id: String?) {
         val r = _registry.value
-        val lead = id?.let { SessionSource.pick(it, savedLine(r, Action.AUDIO_SOURCE)) { x -> r.find(x)?.enabled == true } }
+        val lead = id?.let { SessionSource.pick(it, savedLine(r, Action.AUDIO_SOURCE)) { x -> sourceEnabled(r, x) } }
         misses.clear()
         if (id != null && id != ACCOUNT_SOURCE) cooldown.forget(id)
         if (lead == _sessionSource.value) return
@@ -601,7 +645,7 @@ object Extensions {
     /** The session's source still leads after [r] changed; turned off, removed or no longer a source, it leaves it. */
     private fun keepSessionSource(r: Registry) {
         val lead = _sessionSource.value ?: return
-        if (SessionSource.valid(lead, savedLine(r, Action.AUDIO_SOURCE)) { r.find(it)?.enabled == true } != null) return
+        if (SessionSource.valid(lead, savedLine(r, Action.AUDIO_SOURCE)) { sourceEnabled(r, it) } != null) return
         _sessionSource.value = null
         AppLog.d("audio: $lead no longer a source, back to the order of Settings")
     }
@@ -762,7 +806,7 @@ object Extensions {
     /** The extensions that have a page (webview.page granted). */
     fun hasPage(id: String): Boolean = runtimes[id]?.provides(Hook.PAGE) == true
 
-    fun hasLyrics(): Boolean { providedState.value; return isReady && providing(Hook.LYRICS).isNotEmpty() }
+    fun hasLyrics(): Boolean { providedState.value; return isReady && providing(Hook.LYRICS).any { !BuiltinExtensions.isLyrics(it.first) } }
 
     fun hasRomanizer(): Boolean { providedState.value; return isReady && providing(Hook.LYRICS_ROMANIZE).isNotEmpty() }
 
@@ -770,16 +814,43 @@ object Extensions {
      * An audio-source extension is asked for songs: one runs and is not inactive, or one that is on
      * is still being started at launch (the song then waits for it, see [audio]).
      */
-    fun hasAudioSource(): Boolean {
+    fun hasAudioSource(trackKey: String? = null): Boolean {
         providedState.value
         // A Jam member's songs play on the host's device, sent there by Spotify: none through an extension here.
         if (app.myspoti.host.android.MyspotiRuntime.isStarted && app.myspoti.host.android.MyspotiRuntime.spotify.jam.member) return false
-        return isReady && (providing(Hook.AUDIO_SOURCE).isNotEmpty() || startingAudioSource())
+        if (trackKey != null) {
+            val before = BuiltinAudioSources.beforeAccount(audioOrderFor(trackKey))
+            if (before.isEmpty()) return false
+            val ytmReady = BuiltinAudioSources.YTM in before && com.music.spotui.data.preferences.YtmAudioSourcePref.on && com.music.spotui.di.YtmRuntime.signedIn
+            val extReady = isReady && (before.any { id -> id != BuiltinAudioSources.YTM && _registry.value.find(id)?.enabled == true && runtimes[id]?.provides(Hook.AUDIO_SOURCE) == true && !health.inactive(id) } ||
+                (!audioStarted.isCompleted && before.any { id -> id != BuiltinAudioSources.YTM && _registry.value.find(id)?.let { it.enabled && Action.AUDIO_SOURCE.key in it.granted } == true }))
+            return ytmReady || extReady
+        }
+        val anyOverrideEligible = TrackSourceOverrides.hasAnyAudioOverride() && (
+            (com.music.spotui.data.preferences.YtmAudioSourcePref.on && com.music.spotui.di.YtmRuntime.signedIn) ||
+                (isReady && _registry.value.extensions.any { it.enabled && Action.AUDIO_SOURCE.key in it.granted && (runtimes[it.id]?.provides(Hook.AUDIO_SOURCE) == true && !health.inactive(it.id) || !audioStarted.isCompleted) })
+            )
+        return builtinAudioEligible() || anyOverrideEligible || isReady && (providing(Hook.AUDIO_SOURCE).isNotEmpty() || startingAudioSource())
     }
 
+    /** Installed providers only: a YTM recording must not resolve back into its own web source. */
+    fun hasExtensionAudioSource(): Boolean = isReady &&
+        (providing(Hook.AUDIO_SOURCE).isNotEmpty() || startingAudioSource())
+
+    private fun builtinAudioEligible(): Boolean = com.music.spotui.data.preferences.YtmAudioSourcePref.on && com.music.spotui.di.YtmRuntime.signedIn &&
+        BuiltinAudioSources.YTM in BuiltinAudioSources.beforeAccount(sourceLine(Action.AUDIO_SOURCE))
+
     /** An answer already obtained must still belong to an eligible source above Spotify. */
-    internal fun canUseAudioAnswer(id: String?): Boolean =
-        id != null && providing(Hook.AUDIO_SOURCE).any { (provider, _) -> provider == id }
+    internal fun canUseAudioAnswer(id: String?, trackKey: String? = null): Boolean {
+        if (id == null) return false
+        val before = BuiltinAudioSources.beforeAccount(audioOrderFor(trackKey))
+        if (id !in before) return false
+        return (id == BuiltinAudioSources.YTM && com.music.spotui.data.preferences.YtmAudioSourcePref.on && com.music.spotui.di.YtmRuntime.signedIn) ||
+            (runtimes[id]?.provides(Hook.AUDIO_SOURCE) == true && _registry.value.find(id)?.enabled == true && !health.inactive(id))
+    }
+
+    /** At least one eligible audio source for [trackKey] is active and not on cooldown. */
+    fun hasAvailableAudioSource(trackKey: String? = null): Boolean = BuiltinAudioSources.beforeAccount(audioOrderFor(trackKey)).any { id -> canUseAudioAnswer(id, trackKey) && (id == BuiltinAudioSources.YTM || cooldown.reason(id) == null) }
 
     /** The audio-source extensions on at launch are still being started. */
     fun starting(): Boolean = !audioStarted.isCompleted
@@ -788,7 +859,7 @@ object Extensions {
     suspend fun awaitStarted(ms: Long): Boolean = audioStarted.isCompleted || withTimeoutOrNull(ms) { audioStarted.await() } != null
 
     /** An audio-source extension is turned on (running or not yet): a session of theirs goes back to them. */
-    fun audioSourceOn(): Boolean = isReady && _registry.value.extensions.any { it.enabled && Action.AUDIO_SOURCE.key in it.granted }
+    fun audioSourceOn(): Boolean = builtinAudioEligible() || isReady && _registry.value.extensions.any { it.enabled && Action.AUDIO_SOURCE.key in it.granted }
 
     /** The app is still starting the extensions on at launch, an audio source among them. */
     private fun startingAudioSource(): Boolean =
@@ -836,6 +907,7 @@ object Extensions {
         fit: (List<DownloadFile>) -> Int,
         bestFit: Int,
         graceMs: (bestSoFar: Int) -> Long,
+        preferredSourceId: String? = null,
         use: suspend (List<DownloadOffer>) -> T?,
     ): T? {
         if (!isReady) throw NotAnswering("extensions not started yet")
@@ -850,17 +922,33 @@ object Extensions {
         probeStale(Hook.DOWNLOAD_SOURCE)
         val answers = ConcurrentHashMap<String, Outcome>()
         var offered = false
-        val taken = HookDispatch.inRounds(
-            available(Hook.DOWNLOAD_SOURCE),
-            ask = { (id, rt) ->
-                val a = ask(id, rt, Hook.DOWNLOAD_SOURCE, input, DOWNLOAD_MS) { DownloadFile.parseList(it).takeIf { l -> l.isNotEmpty() } }
-                answers[id] = a.outcome
-                a.value?.also { files -> log(id, "download files for ${track.title} ($quality, ${a.ms} ms): ${files.joinToString { "${it.format}/${it.bitDepth ?: "-"}" }}") }
-            },
-            fit = fit, bestFit = bestFit, graceMs = graceMs,
-        ) { round ->
-            offered = true
-            use(round.map { (c, files) -> DownloadOffer(c.first, c.second.manifest.name, files) })
+        val askOne: suspend (Pair<String, ExtensionRuntime>) -> List<DownloadFile>? = { (id, rt) ->
+            val a = ask(id, rt, Hook.DOWNLOAD_SOURCE, input, DOWNLOAD_MS) { DownloadFile.parseList(it).takeIf { l -> l.isNotEmpty() } }
+            answers[id] = a.outcome
+            a.value?.also { files -> log(id, "download files for ${track.title} ($quality, ${a.ms} ms): ${files.joinToString { "${it.format}/${it.bitDepth ?: "-"}" }}") }
+        }
+        val all = available(Hook.DOWNLOAD_SOURCE)
+        val preferred = preferredSourceId?.takeIf { it.isNotBlank() }
+        val taken = if (preferred != null) {
+            val first = all.filter { it.first == preferred }
+            if (first.isNotEmpty()) {
+                // Strictly use only the pinned/chosen download source so a broken source
+                // cannot silently re-download the wrong recording as a fallback.
+                HookDispatch.inRounds(first, ask = askOne, fit = fit, bestFit = bestFit, graceMs = graceMs) { round ->
+                    offered = true
+                    use(round.map { (c, files) -> DownloadOffer(c.first, c.second.manifest.name, files) })
+                }
+            } else if (all.isNotEmpty()) {
+                HookDispatch.inRounds(all, ask = askOne, fit = fit, bestFit = bestFit, graceMs = graceMs) { round ->
+                    offered = true
+                    use(round.map { (c, files) -> DownloadOffer(c.first, c.second.manifest.name, files) })
+                }
+            } else null
+        } else {
+            HookDispatch.inRounds(all, ask = askOne, fit = fit, bestFit = bestFit, graceMs = graceMs) { round ->
+                offered = true
+                use(round.map { (c, files) -> DownloadOffer(c.first, c.second.manifest.name, files) })
+            }
         }
         if (taken == null && !offered) {
             // A source that could not answer (busy, a timeout, a rate limit, set aside) has not said the song is not
@@ -872,7 +960,7 @@ object Extensions {
             if (silent.isNotEmpty()) {
                 val why = silent.joinToString("; ") { it.second }
                 AppLog.d("download: ${track.title} not found, not marked unavailable: $why")
-                throw NotAnswering(why, silent.map { (id, _) -> manifest(id)?.name ?: id }.distinct())
+                throw NotAnswering(why, silent.map { (id, _) -> manifest(id)?.name ?: id }.distinct(), silent.map { it.first }.distinct())
             }
         }
         return taken
@@ -898,11 +986,23 @@ object Extensions {
         }
     }
 
+    val artworkProviders: StateFlow<Provided> get() = _provided
+
+    /** First artwork answer in the Other area's priority order; a miss keeps the built-in resource. */
+    suspend fun artwork(input: String): String? {
+        if (!isReady || app.myspoti.extensions.SurfaceGuard.app.suspended) return null
+        started.await()
+        for ((id, rt) in providing(Hook.ARTWORK)) {
+            callHook(id, rt, Hook.ARTWORK, input, BLOCKS_MS, app.myspoti.extensions.Artwork::parse)?.let { return it }
+        }
+        return null
+    }
+
     /** Lyrics from the extensions (the best, ties to the higher priority), or null. */
     suspend fun lyrics(track: TrackInfo): Lyrics? {
         if (!isReady) return null
         val input = track.toJson()
-        return HookDispatch.bestInOrder(available(Hook.LYRICS), LyricsMerge::rank) { (id, rt) ->
+        return HookDispatch.bestInOrder(available(Hook.LYRICS).filterNot { BuiltinExtensions.isLyrics(it.first) }, LyricsMerge::rank) { (id, rt) ->
             ask(id, rt, Hook.LYRICS, input, LYRICS_MS) { LyricsResult.parse(it, rt.manifest.name) }.value?.let(LyricsMerge::toLyrics)
         }?.let { (c, l) -> log(c.first, "lyrics for ${track.title}: ${l.lines.size} lines"); did(Area.LYRICS, c.first, "Lyrics of ${track.title} from ${c.second.manifest.name}"); l }
     }
@@ -936,11 +1036,57 @@ object Extensions {
      * asked before the song plays (the next one of the queue), which the extension is told. Each
      * call is one [PlayAttempt] ([attempts]): the sources asked or skipped, and the one chosen.
      */
-    suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false): AudioStream? {
+    suspend fun audio(
+        track: TrackInfo,
+        timeoutMs: Long = AUDIO_MS,
+        ahead: Boolean = false,
+        allowWebSource: Boolean = true,
+        trackKey: String? = null,
+    ): AudioStream? {
+        val key = trackKey?.takeIf { it.isNotBlank() }
+            ?: com.music.spotui.data.offline.OfflineSongKey.ytmKey(track.uri).ifBlank { track.id }
+        val order = audioOrderFor(key)
+        val before = BuiltinAudioSources.beforeAccount(order)
+        if (before.isEmpty()) return null
+        val bypassMiss = TrackSourceOverrides.audioSourceOf(key) != null
+        if (!allowWebSource && BuiltinAudioSources.YTM !in before)
+            return extensionAudio(track, timeoutMs, ahead, orderedIds = before, bypassMissCache = bypassMiss)
+        for (group in BuiltinAudioSources.groups(order)) {
+            val answer = if (group == listOf(BuiltinAudioSources.YTM)) {
+                if (!allowWebSource) continue
+                builtinAudio(track, ahead)
+            } else {
+                extensionAudio(track, timeoutMs, ahead, orderedIds = group, bypassMissCache = bypassMiss)
+            }
+            if (answer != null) return answer
+        }
+        return null
+    }
+
+    private suspend fun builtinAudio(track: TrackInfo, ahead: Boolean = false): AudioStream? {
+        val attempt = attempts.start(track.id, track.title, ahead)
+        val at = System.currentTimeMillis()
+        val answer = try {
+            withTimeoutOrNull(AUDIO_MS) { YtmAudioSource.audio(track) }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { AppLog.d("ytmusic source: ${e.javaClass.simpleName}: ${e.message}"); null }
+        attempts.update(attempt) { it.copy(
+            asked = listOf(PlayAttempt.Ask(BuiltinAudioSources.YTM, if (answer != null) "found" else if (!com.music.spotui.di.YtmRuntime.signedIn) "sign-in" else "not-found", System.currentTimeMillis() - at)),
+            chosen = answer?.providerId, announced = answer?.qualityLabel()) }
+        return answer
+    }
+
+    private suspend fun extensionAudio(
+        track: TrackInfo,
+        timeoutMs: Long,
+        ahead: Boolean,
+        orderedIds: List<String>? = null,
+        bypassMissCache: Boolean = false,
+    ): AudioStream? {
         if (!isReady) return null
         val attempt = attempts.start(track.id, track.title, ahead)
         // None had it a moment ago: not asked again (a queue reaching it, a replay, a resume).
-        if (misses.skips(track.id, ahead)) {
+        if (!bypassMissCache && orderedIds == null && misses.skips(track.id, ahead)) {
             AppLog.d("audio: ${track.title}${if (ahead) " (ahead)" else ""} not asked again: no extension had it under a minute ago")
             attempts.update(attempt) { it.copy(fallback = "Spotify: no extension had it under a minute ago, not asked again") }
             return null
@@ -954,7 +1100,8 @@ object Extensions {
         // The same song as a download asks with: its ISRC, which an extension matches recordings by.
         val withIsrc = withIsrc(track)
         val missingIsrc = withIsrc.isrc.isNullOrBlank()
-        val noIsrcCold = missingIsrc && !app.myspoti.host.android.MyspotiRuntime.api.ready.value
+        val noIsrcCold = com.music.spotui.data.preferences.SpotifyAudioSourcePref.on &&
+            missingIsrc && !app.myspoti.host.android.MyspotiRuntime.api.ready.value
         if (noIsrcCold && withIsrc.title.isBlank()) {
             attempts.update(attempt) { it.copy(fallback = "Spotify: no ISRC yet (Spotify not ready)") }
             return null
@@ -968,7 +1115,18 @@ object Extensions {
                 AppLog.d("audio: ${it.id} skipped ($why)")
                 skipped += PlayAttempt.Ask(it.id, Outcome.Skipped().key, 0, why)
             }
-        val asked = available(Hook.AUDIO_SOURCE, skipped)
+        val asked = if (orderedIds != null) {
+            orderedIds.mapNotNull { id ->
+                val e = _registry.value.find(id)?.takeIf { it.enabled } ?: return@mapNotNull null
+                val rt = runtimes[e.id]?.takeIf { it.provides(Hook.AUDIO_SOURCE) && !health.inactive(e.id) } ?: return@mapNotNull null
+                val why = cooldown.reason(e.id)
+                if (why != null) {
+                    AppLog.d("audio: ${e.id} skipped (set aside: $why)")
+                    skipped += PlayAttempt.Ask(e.id, Outcome.Skipped().key, 0, "set aside: $why")
+                    null
+                } else e.id to rt
+            }
+        } else available(Hook.AUDIO_SOURCE, skipped)
         if (asked.isEmpty()) {
             attempts.update(attempt) { it.copy(asked = skipped.toList(), fallback = "Spotify: no source to ask") }
             return null
@@ -981,6 +1139,10 @@ object Extensions {
         val found = HookDispatch.audioSource(asked) { (id, rt) ->
             val a = ask(id, rt, Hook.AUDIO_SOURCE, input, timeoutMs, recordNetworkCooldown = !ahead, parse = AudioStream::parse)
             val candidate = a.value
+            if (candidate != null && !com.music.spotui.data.preferences.LosslessWifiPref.allows(candidate)) {
+                answers[id] = PlayAttempt.Ask(id, Outcome.Skipped().key, a.ms, "lossless or unknown format outside Wi-Fi")
+                return@audioSource null
+            }
             val slackSec = com.music.spotui.data.preferences.BitChordAudioPrefs.upgradeLengthSlackSeconds
             val lengthMismatch = candidate != null &&
                 missingIsrc &&
@@ -1013,7 +1175,7 @@ object Extensions {
         // A source cut short because one above it answered was not needed.
         val all = skipped + asked.map { (id, _) -> answers[id] ?: PlayAttempt.Ask(id, Outcome.Skipped().key, ms, "not needed: another source answered first") }
         if (found == null) {
-            AppLog.d("audio: no extension had $label ($ms ms)"); if (!missingIsrc) misses.record(track.id, ahead)
+            AppLog.d("audio: no extension had $label ($ms ms)"); if (orderedIds == null && !noIsrcCold && !missingIsrc) misses.record(track.id, ahead)
             attempts.update(attempt) { it.copy(asked = all, fallback = "Spotify: no extension had it") }
             return null
         }
@@ -1041,13 +1203,14 @@ object Extensions {
      * one [PlayAttempt] of its own. Null: it does not have it, cannot answer now, or is not running.
      */
     suspend fun audioFrom(id: String, track: TrackInfo): AudioStream? {
+        if (id == BuiltinAudioSources.YTM) return builtinAudio(track)
         if (!isReady) return null
         val rt = runtimes[id]?.takeIf { _registry.value.find(id)?.enabled == true && it.provides(Hook.AUDIO_SOURCE) && !health.inactive(id) } ?: return null
         val attempt = attempts.start(track.id, track.title)
         val picked = "picked in the player for this session"
         val a = ask(id, rt, Hook.AUDIO_SOURCE, AudioQuery.toJson(withIsrc(track), false), AUDIO_MS, parse = AudioStream::parse)
         val asked = listOf(PlayAttempt.Ask(id, a.outcome.key, a.ms, detail = listOfNotNull(picked, a.outcome.detail).joinToString("; ")))
-        val found = a.value ?: run {
+        val found = a.value?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) } ?: run {
             AppLog.d("audio: $id had no ${track.title} (${a.ms} ms), it goes on where it played")
             attempts.update(attempt) { it.copy(asked = asked, fallback = "the song goes on where it played") }
             return null
@@ -1073,6 +1236,13 @@ object Extensions {
 
     /** No extension had [trackId] under a minute ago, when it was to start: it is not asked again. */
     fun missedLately(trackId: String): Boolean = misses.skips(trackId, ahead = false)
+
+    fun forgetAudioMiss(trackId: String) = misses.forget(trackId)
+
+    fun streamingPolicyChanged() {
+        misses.clear()
+        refreshProvided()
+    }
 
     private val isrcs = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -1103,7 +1273,8 @@ object Extensions {
         if (!track.isrc.isNullOrBlank() || track.id.isBlank()) return track
         cachedIsrc(track.id)?.let { return track.copy(isrc = it) }
         val saver = runCatching { com.music.spotui.data.DataSaver.active }.getOrDefault(false)
-        val fromSpotify = if (!saver && app.myspoti.host.android.MyspotiRuntime.isStarted) {
+        val isSpotifyTrack = track.uri.startsWith("spotify:track:")
+        val fromSpotify = if (!saver && isSpotifyTrack && app.myspoti.host.android.MyspotiRuntime.isStarted) {
             val spotify = app.myspoti.host.android.MyspotiRuntime.spotify
             val canCallDirect = spotify.ready.value || runCatching { spotify.http.hasToken() }.getOrDefault(false)
             runCatching {
@@ -1111,7 +1282,7 @@ object Extensions {
                     kotlinx.coroutines.withTimeoutOrNull(ISRC_SPOTIFY_DIRECT_MS) {
                         spotify.catalog.isrc("spotify:track:${track.id}")
                     }
-                } else if (!app.myspoti.host.android.MyspotiRuntime.loginRequired.value) {
+                } else if (com.music.spotui.data.preferences.SpotifyAudioSourcePref.on && !app.myspoti.host.android.MyspotiRuntime.loginRequired.value) {
                     kotlinx.coroutines.withTimeoutOrNull(ISRC_COLD_WAIT_MS) {
                         spotify.ready.first { it }
                         spotify.catalog.isrc("spotify:track:${track.id}")
@@ -1162,6 +1333,7 @@ object Extensions {
     /** [providing] without the sources set aside ([cooldown]); each one skipped is logged and added to [skipped]. */
     private fun available(hook: Hook, skipped: MutableList<PlayAttempt.Ask>? = null): List<Pair<String, ExtensionRuntime>> =
         providing(hook).filter { (id, _) ->
+            if (hook == Hook.AUDIO_SOURCE && id == BuiltinExtensions.YTMUSIC_ID) return@filter false
             val why = cooldown.reason(id) ?: return@filter true
             AppLog.d("${hook.key}: $id skipped (set aside: $why)")
             skipped?.add(PlayAttempt.Ask(id, Outcome.Skipped().key, 0, "set aside: $why"))
@@ -1307,7 +1479,13 @@ object Extensions {
         _statuses.value = health.inactiveNow()
     }
 
-    private fun probeAll() = runtimes.forEach { (id, rt) -> scope.launch { probe(id, rt) } }
+    private fun probeAll() {
+        val entries = runtimes.entries.toList()
+        if (entries.isEmpty()) return
+        scope.launch {
+            providedBatcher.suspendBatch { ExtensionStartup.runBounded(entries) { (id, rt) -> probe(id, rt) } }
+        }
+    }
 
     /**
      * Before [hook] is asked: its extensions probed [STATUS_EVERY_MS] ago or more are probed again.
@@ -1618,6 +1796,7 @@ object Extensions {
     private val started = kotlinx.coroutines.CompletableDeferred<Unit>()
     /** The audio-source extensions on at launch have been started (they start first). */
     private val audioStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private val builtinsStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
 
     /**
      * Starts [e] unless that very package already runs. One start of an extension at a time: an
@@ -1632,6 +1811,7 @@ object Extensions {
         if (!e.enabled) return
         if (runtimes.containsKey(e.id)) { if (runningSha[e.id] == e.sha256) return else stop(e.id) }
         val p = pkg(e.id) ?: return disable(e.id, "its package is missing")
+        try { BuiltinExtensions.verify(p) } catch (ex: ExtensionException) { return disable(e.id, ex.message ?: "publisher verification failed") }
         if (p.sha256 != e.sha256) return disable(e.id, "its package changed on the phone")
         ExtensionUpdates.blocked(e.id, e.sha256)?.let { return disable(e.id, "blocked by Revera: ${it.reason.ifBlank { "no reason given" }}") }
         // Unticked back when the prompt allowed it: it waits for the user's OK on its page.
@@ -1778,8 +1958,22 @@ object Extensions {
 
         override fun http(extensionId: String, request: HttpRequest): HttpResponse {
             if (com.music.spotui.data.DataSaver.active) throw IllegalStateException("the data saver is on")
+            if (BuiltinExtensions.isLyrics(extensionId)) {
+                val timeout = if (app.myspoti.extensions.SafeNet.localAccessAllowed()) maxOf(request.timeout, 15_000) else request.timeout
+                val response = BasicHttp.send(request.copy(timeout = timeout), "Revera (https://revera.caruno.wtf/carunodev/Revera)", com.music.spotui.data.api.LyricsApi.http)
+                if (response.body.toByteArray().size > 2 * 1024 * 1024) throw java.io.IOException("lyrics response exceeds 2 MiB")
+                return response
+            }
             return BasicHttp.send(request, userAgent(extensionId))
         }
+
+        override val supportsProviderBridge: Boolean = true
+        override suspend fun providerHttp(extensionId: String, request: HttpRequest): HttpResponse = ProviderExtensions.http(ctx, extensionId, request)
+        override fun providerSession(extensionId: String): String = ProviderExtensions.sessionJson(ctx, extensionId)
+        override fun providerAction(extensionId: String, op: String, arg: String?): String = ProviderExtensions.action(ctx, extensionId, op, arg)
+
+        override val supportsLyricsCodecs: Boolean = true
+        override fun lyricsCodec(operation: String, input: String): String = com.music.spotui.data.api.LyricsCodec.call(operation, input)
 
         override fun log(extensionId: String, message: String) = Extensions.log(extensionId, message)
 
@@ -1906,9 +2100,21 @@ object Extensions {
     ): Map<Int, String> =
         if (!hasRomanizer()) emptyMap() else romanize(trackInfo(trackId, title, artist, album, durationMs, cover), language, lines)
 
-    /** The running extensions giving lyrics, in their order: (id, name). For the "Try another source" list. */
-    fun lyricsSources(): List<Pair<String, String>> =
-        if (!isReady) emptyList() else providing(Hook.LYRICS).map { (id, rt) -> id to rt.manifest.name }
+    fun builtinLyrics(source: String, track: com.music.spotui.data.api.LyricsApi.Track, mode: String): Lyrics? = if (!isReady) null else runBuiltinLyrics(BuiltinExtensions.id(source), source, org.json.JSONObject(trackInfo(track.trackId, track.title, track.artist, track.album, track.durationMs, track.coverUrl).toJson()).put("mode", mode).toString(), if (app.myspoti.extensions.SafeNet.localAccessAllowed()) 60_000L else 30_000L)
+    internal fun runBuiltinLyrics(id: String, source: String, input: String, budget: Long): Lyrics? {
+        kotlinx.coroutines.runBlocking { builtinsStarted.await() }
+        val rt = runtimes[id]?.takeIf { _registry.value.find(id)?.let { e -> e.enabled && Action.LYRICS_PROVIDE.key in e.granted } == true && it.provides(Hook.LYRICS) } ?: return null
+        val at = System.currentTimeMillis()
+        val (result, outcome) = callNow(id, rt, Hook.LYRICS, input, budget) { LyricsResult.parse(it, rt.manifest.name) }
+        noted(id, Hook.LYRICS, outcome, System.currentTimeMillis() - at); com.music.spotui.data.api.LyricsApi.builtinOutcome(source, outcome)
+        return result?.let { LyricsMerge.toLyrics(it, trustedColors = source == "spotify") }
+    }
+    fun lyricsSources(): List<Pair<String, String>> = if (!isReady) emptyList() else providing(Hook.LYRICS).filterNot { BuiltinExtensions.isLyrics(it.first) }.map { (id, rt) -> id to rt.manifest.name }
+    internal suspend fun <T : Any> callBuiltinHook(id: String, action: Action, hook: Hook, input: String, timeoutMs: Long, parse: (String) -> T?): T? {
+        if (!isReady || withTimeoutOrNull(START_WAIT_MS) { builtinsStarted.await() } == null) return null
+        val rt = runtimes[id]?.takeIf { _registry.value.find(id)?.let { e -> e.enabled && action.key in e.granted } == true && it.provides(hook) } ?: return null
+        return ask(id, rt, hook, input, timeoutMs, parse).value
+    }
 
     /** The lyrics of extension [id] alone (asked even when set aside: the user chose it), or null. */
     suspend fun lyricsFromExtension(id: String, trackId: String, title: String, artist: String, album: String, durationMs: Long, cover: String?): Lyrics? {

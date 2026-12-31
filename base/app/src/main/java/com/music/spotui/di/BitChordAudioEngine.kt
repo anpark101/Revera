@@ -323,6 +323,7 @@ fun createSpotifyDspProcessors(): Array<AudioProcessor> = arrayOf(
     EqualizerProcessor(),
     KaraokeVocalProcessor(),
     SpatialProcessor(crossfeedSource = { BitChordAudioPrefs.spatialCrossfeedVolatile }),
+    ReverbProcessor(),
     LoudnessAndBalanceProcessor(),
 )
 

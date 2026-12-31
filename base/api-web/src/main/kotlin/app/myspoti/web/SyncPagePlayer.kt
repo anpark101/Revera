@@ -47,6 +47,8 @@ data class PageState(
     val timestampMs: Long,
     val durationMs: Long,
     val ad: Boolean = false,
+    val ended: Boolean = false,
+    val error: String? = null,
 ) {
     /** Where it is at [nowMs], within its song. */
     fun positionAt(nowMs: Long): Long {

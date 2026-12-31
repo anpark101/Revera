@@ -85,8 +85,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -114,6 +115,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.myspoti.engine.R
 import com.music.spotui.di.Haptics
@@ -287,7 +291,7 @@ internal fun CurrentLyricStrip(
     CurrentLyricLine(
         lyricsState = lyricsState,
         playing = state.playing && !state.buffering,
-        position = { if (hold && state.blend != null) state.blend.positionMs() else state.positionMs() },
+        position = { if (hold) state.blend.positionMs() else state.positionMs() },
         onOpenLyrics = onOpenLyrics,
         modifier = modifier,
     )
@@ -807,14 +811,13 @@ private fun PlaybackQualityBadge(
         )
         return
     }
-    // A download's metadata should not be mistaken for a live lossless/high-quality stream badge.
-    if (localTrack?.uri?.scheme == "file" && sourceLabel.isNotBlank()) {
-        QualityBadgeRow(sourceLabel, iconPainter = null, animated = false, modifier = clickableModifier)
-        return
+    val localQuality = remember(localTrack, answers, sourceLabel) {
+        localTrack?.let { com.music.spotui.extensions.LocalAudioQuality.of(it) }
     }
-    val codec = stream?.codec.orEmpty()
+    val codec = stream?.codec.orEmpty().ifBlank { localQuality?.codec.orEmpty() }
     val mime = stream?.mimeType.orEmpty()
-    val isLossless = stream?.manifest != null ||
+    val isLossless = localQuality?.isLossless == true ||
+        stream?.manifest != null ||
         codec.contains("flac", true) ||
         codec.contains("alac", true) ||
         codec.contains("wav", true) ||
@@ -824,7 +827,8 @@ private fun PlaybackQualityBadge(
         sourceLabel.contains("alac", true) ||
         sourceLabel.contains("lossless", true)
     if (isLossless) {
-        val isHiRes = (stream?.bitDepth ?: 0) > 16 ||
+        val isHiRes = localQuality?.isHiRes == true ||
+            (stream?.bitDepth ?: 0) > 16 ||
             (stream?.sampleRate ?: 0) > 48_000 ||
             sourceLabel.contains("24-bit", true) ||
             sourceLabel.contains("96 kHz", true) ||
@@ -839,7 +843,9 @@ private fun PlaybackQualityBadge(
         return
     }
     if (sourceLabel.isBlank()) return
-    val isHighQuality = sourceLabel.contains("320", true) || sourceLabel.contains("256", true)
+    val isHighQuality = (localQuality?.bitrate ?: 0) >= 250_000 ||
+        sourceLabel.contains("320", true) ||
+        sourceLabel.contains("256", true)
     if (isHighQuality) {
         QualityBadgeRow(
             text = stringResource(R.string.player_badge_high_quality),
@@ -923,6 +929,13 @@ private fun ShimmerText(
     modifier: Modifier = Modifier,
     baseAlpha: Float = 0.55f,
 ) {
+    val tint = LocalPlayerTint.current
+    val baseColor = tint.copy(alpha = baseAlpha)
+    val reduceMotion = rememberReduceMotion()
+    if (reduceMotion) {
+        Text(text, style = style, color = baseColor, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
+        return
+    }
     val transition = rememberInfiniteTransition(label = "losslessShimmer")
     val progress = transition.animateFloat(
         initialValue = 0f,
@@ -933,8 +946,6 @@ private fun ShimmerText(
         ),
         label = "losslessShimmerProgress",
     )
-    val tint = LocalPlayerTint.current
-    val baseColor = tint.copy(alpha = baseAlpha)
     Text(
         text = text,
         style = style,
@@ -943,19 +954,20 @@ private fun ShimmerText(
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
+            .drawWithCache {
                 val width = size.width
                 val band = width * 0.6f
-                val center = -band + progress.value * (width + 2f * band)
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(0f to baseColor, 0.5f to tint, 1f to baseColor),
-                        start = Offset(center - band, 0f),
-                        end = Offset(center + band, 0f),
-                    ),
-                    blendMode = BlendMode.SrcIn,
+                val bandWidth = band * 2f
+                val sheenBrush = Brush.linearGradient(
+                    colorStops = arrayOf(0f to baseColor, 0.5f to tint, 1f to baseColor),
+                    start = Offset.Zero,
+                    end = Offset(bandWidth, 0f),
                 )
+                onDrawWithContent {
+                    drawContent()
+                    val center = -band + progress.value * (width + bandWidth)
+                    drawSweepBand(sheenBrush, baseColor, startX = center - band, bandWidth = bandWidth, blendMode = BlendMode.SrcIn)
+                }
             },
     )
 }
@@ -1272,6 +1284,8 @@ private fun BottomGlyph(
     contentDescription: String,
     onClick: () -> Unit,
     highlighted: Boolean = false,
+    /** False: greyed out and not clickable (lyrics and queue while a Live Radio station plays). */
+    enabled: Boolean = true,
 ) {
     val blendOn = rememberChromeBlendEnabled()
     Box(
@@ -1280,7 +1294,9 @@ private fun BottomGlyph(
             .clip(CircleShape)
             .background(if (highlighted) Color.White.copy(alpha = 0.86f) else Color.Transparent)
             .then(if (highlighted) Modifier.chromeRim(CircleShape, width = 0.65.dp) else Modifier.vibrantChrome(blendOn))
+            .then(if (enabled) Modifier else Modifier.alpha(0.3f))
             .clickable(
+                enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
@@ -1317,6 +1333,8 @@ internal fun PlayerActionRow(
     onCycleRepeat: () -> Unit,
     onOpenDevices: () -> Unit,
 ) {
+    // A Live Radio station has no lyrics and no queue: both are greyed out (one that is open can still be closed).
+    val radio = com.music.spotui.radio.RadioPlayer.isActive()
     val alwaysModes = com.music.spotui.data.preferences.PlayerModesPref.on
     val capsule = com.music.spotui.data.preferences.PlayerCapsulePref.shown
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -1342,6 +1360,7 @@ internal fun PlayerActionRow(
                     contentDescription = stringResource(if (lyricsOpen) R.string.immersive_player_lyrics_close else R.string.immersive_player_lyrics),
                     onClick = onToggleLyrics,
                     highlighted = lyricsOpen,
+                    enabled = !radio || lyricsOpen,
                 )
             }
             if (capsule) {
@@ -1416,6 +1435,7 @@ internal fun PlayerActionRow(
                     contentDescription = stringResource(if (queueOpen) R.string.immersive_player_queue_close else R.string.immersive_player_queue),
                     onClick = onToggleQueue,
                     highlighted = queueOpen,
+                    enabled = !radio || queueOpen,
                 )
             }
         }

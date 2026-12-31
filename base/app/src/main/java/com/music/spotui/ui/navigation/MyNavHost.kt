@@ -22,13 +22,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.navigation.NamedNavArgument
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraphBuilder
 import com.music.spotui.ui.theme.AppBackground
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -50,10 +50,9 @@ import com.music.spotui.ui.immersive.motion.ImmersiveMotion.PageFade as IFade
 fun MyNavHost(
     navHostController: NavHostController,
     modifier: Modifier = Modifier,
+    startDestination: String = Routes.Home.route,
 ) {
 
-    val context = LocalContext.current
-    val startDestination = Routes.Home.route
     // The look (Settings > Display) is read through State objects: the graph builder and the
     // transitions keep the same lambdas, so a switch never rebuilds the graph (or the back stack).
     val immersiveState = androidx.compose.runtime.rememberUpdatedState(isImmersive())
@@ -76,6 +75,15 @@ fun MyNavHost(
         page(Routes.Home.route){
             if (isImmersive()) com.music.spotui.ui.immersive.screens.ImmersiveHomeScreen(navHostController) else HomeScreen(navHostController)
         }
+        page("ytmbrowse/{id}?params={params}&title={title}", arguments = listOf(
+            androidx.navigation.navArgument("id") { type = androidx.navigation.NavType.StringType },
+            androidx.navigation.navArgument("params") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+            androidx.navigation.navArgument("title") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+        )) { entry ->
+            com.music.spotui.ui.immersive.screens.YtmBrowseScreen(navHostController,
+                entry.arguments?.getString("id").orEmpty(), entry.arguments?.getString("params"),
+                entry.arguments?.getString("title").orEmpty())
+        }
         page(Routes.Search.route){
             if (isImmersive()) com.music.spotui.ui.immersive.screens.ImmersiveSearchScreen(navHostController) else SearchScreen(navHostController)
         }
@@ -96,6 +104,12 @@ fun MyNavHost(
 
         page(Routes.LocalFiles.route){
             if (isImmersive()) com.music.spotui.ui.immersive.pages.ImmersiveLocalFilesScreen(navHostController) else com.music.spotui.ui.screens.LocalFilesScreen(navHostController)
+        }
+
+        page("${Routes.LocalAlbum.route}/{key}") { entry ->
+            com.music.spotui.ui.screens.LocalAlbumScreen(
+                navHostController, entry.arguments?.getString("key").orEmpty(), isImmersive(),
+            )
         }
 
         // Live Radio (see com.music.spotui.radio): plays through LocalPlayer, as a Local Files song does.
@@ -321,29 +335,38 @@ private fun pageOut(toLeft: Boolean): ExitTransition =
     slideOutHorizontally(tween(PAGE_MS, easing = Standard)) { (it * SHIFT).toInt() * if (toLeft) -1 else 1 } +
         fadeOut(tween(FADE_OUT_MS, easing = Accelerate))
 
+private val TabFadeIn: EnterTransition = fadeIn(tween(TAB_MS, easing = Decelerate))
+private val SheetEnter: EnterTransition = slideInVertically(tween(SHEET_IN_MS, easing = Decelerate)) { it }
+private val SheetExit: ExitTransition = fadeOut(tween(durationMillis = 1, delayMillis = SHEET_IN_MS))
+private val SheetPopExit: ExitTransition = slideOutVertically(tween(SHEET_OUT_MS, easing = Accelerate)) { it }
+private val PageEnterFromRight: EnterTransition = pageIn(fromRight = true)
+private val PageEnterFromLeft: EnterTransition = pageIn(fromRight = false)
+private val PageExitToLeft: ExitTransition = pageOut(toLeft = true)
+private val PageExitToRight: ExitTransition = pageOut(toLeft = false)
+
 private fun navEnter(from: NavBackStackEntry, to: NavBackStackEntry): EnterTransition = when {
-    isTabSwitch(from, to) -> fadeIn(tween(TAB_MS, easing = Decelerate))
-    to.isSheet() -> slideInVertically(tween(SHEET_IN_MS, easing = Decelerate)) { it }
-    else -> pageIn(fromRight = true)
+    isTabSwitch(from, to) -> TabFadeIn
+    to.isSheet() -> SheetEnter
+    else -> PageEnterFromRight
 }
 
 private fun navExit(from: NavBackStackEntry, to: NavBackStackEntry): ExitTransition = when {
     isTabSwitch(from, to) -> ExitTransition.None
     // The page stays still under the rising sheet until it covers it.
-    to.isSheet() -> fadeOut(tween(durationMillis = 1, delayMillis = SHEET_IN_MS))
-    else -> pageOut(toLeft = true)
+    to.isSheet() -> SheetExit
+    else -> PageExitToLeft
 }
 
 private fun navPopEnter(from: NavBackStackEntry, to: NavBackStackEntry): EnterTransition = when {
-    isTabSwitch(from, to) -> fadeIn(tween(TAB_MS, easing = Decelerate))
+    isTabSwitch(from, to) -> TabFadeIn
     from.isSheet() -> EnterTransition.None
-    else -> pageIn(fromRight = false)
+    else -> PageEnterFromLeft
 }
 
 private fun navPopExit(from: NavBackStackEntry, to: NavBackStackEntry): ExitTransition = when {
     isTabSwitch(from, to) -> ExitTransition.None
-    from.isSheet() -> slideOutVertically(tween(SHEET_OUT_MS, easing = Accelerate)) { it }
-    else -> pageOut(toLeft = false)
+    from.isSheet() -> SheetPopExit
+    else -> PageExitToRight
 }
 
 /** A destination on an opaque background, so sliding pages never show through each other. */
@@ -376,12 +399,33 @@ private fun NavGraphBuilder.page(
         // Large windows: detail pages (album, playlist, artist, settings…) keep a readable width,
         // centred, instead of rows 2000 px wide; the tab pages and grids use the whole width
         // (more columns). The inner box is always there, so a resize never rebuilds the page.
-        val capped = com.music.spotui.ui.components.windowSize().large &&
-            entry.destination.route?.substringBefore('/')?.substringBefore('?') !in FullWidthRoutes
-        // Immersive look: every page (Classic fallbacks too) sits on its black page colour.
+        val routeBase = androidx.compose.runtime.remember(entry.destination.route) {
+            entry.destination.route?.substringBefore('/')?.substringBefore('?')
+        }
+        val capped = com.music.spotui.ui.components.windowSize().large && routeBase !in FullWidthRoutes
+        // Every page sits on its page colour (Immersive: its black, Classic fallbacks too). With a
+        // wallpaper the colour is only there while the page moves (sliding pages never show through
+        // each other) and fades away once it has settled, so the wallpaper is behind it.
+        val pageCover = if (immersive) com.music.spotui.ui.immersive.Immersive.Page else AppBackground
+        val wallpaperActive = com.music.spotui.data.preferences.WallpaperPref.active
+        val coverAlphaState = if (wallpaperActive) {
+            androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (settled.value) 0f else 1f,
+                animationSpec = WallpaperCoverSpec,
+                label = "wallpaperCover",
+            )
+        } else null
+        val bgModifier = if (coverAlphaState != null) {
+            Modifier.drawBehind {
+                val a = coverAlphaState.value
+                if (a > 0f) drawRect(pageCover.copy(alpha = a))
+            }
+        } else {
+            Modifier.background(pageCover)
+        }
         Box(Modifier.fillMaxSize()
             .then(if (fade == null) Modifier else Modifier.graphicsLayer { this.alpha = fade.value })
-            .background(if (immersive) com.music.spotui.ui.immersive.Immersive.Page else AppBackground)) {
+            .then(bgModifier)) {
             Box(
                 Modifier.fillMaxHeight().then(
                     if (capped) Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally)
@@ -392,6 +436,8 @@ private fun NavGraphBuilder.page(
         }
     }
 }
+
+private val WallpaperCoverSpec = tween<Float>(180)
 
 /** Pages that use a large window's whole width (grids, the tabs' own pages, the player). */
 private val FullWidthRoutes = setOf(

@@ -53,6 +53,10 @@ import com.music.spotui.data.api.EditablePlaylists
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
 
+// the most a picker waits for its full list before showing the last one.
+private const val PICKER_LOAD_MS = 15_000L
+private val PickCoverShape = RoundedCornerShape(4.dp)
+
 /**
  * "Add to another playlist": one tap copies the track into a playlist the user picks.
  *
@@ -69,13 +73,19 @@ fun AddToPlaylistSheet(
     onDismiss: () -> Unit,
     excludePlaylistId: String? = null,
 ) {
+    if (song.url.removePrefix("catalog:").startsWith("ytmusic:track:")) {
+        YtmPlaylistPicker(song, onDismiss)
+        return
+    }
+
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // The last list at once, read again behind it.
     var playlists by remember { mutableStateOf(EditablePlaylists.cachedWithCovers()) }
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         // Folders flattened: adding to a playlist does not need the folder tree.
-        playlists = EditablePlaylists.loadWithCovers()
+        // Bounded, as in the "Saved in" sheet: the last list shows rather than "Loading playlists" for long.
+        playlists = kotlinx.coroutines.withTimeoutOrNull(PICKER_LOAD_MS) { EditablePlaylists.loadWithCovers() } ?: playlists ?: emptyList()
     }
     // Filtered in one pass; accent-insensitive like the other "find" fields of the app.
     val shown = remember(playlists, query) {
@@ -129,7 +139,7 @@ fun AddToPlaylistSheet(
                     modifier = Modifier.padding(20.dp, 12.dp),
                 )
                 else -> LazyColumn(modifier = Modifier.heightIn(max = 420.dp).padding(top = 4.dp)) {
-                    items(shown.size) { i ->
+                    items(shown.size, key = { i -> shown[i].id }) { i ->
                         val pl = shown[i]
                         PickRow(pl) { addTo(pl) }
                     }
@@ -148,7 +158,7 @@ internal fun PickRow(playlist: EditablePlaylist, onClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
     ) {
         GlideImage(
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+            modifier = Modifier.size(48.dp).clip(PickCoverShape),
             model = playlist.imageUrl,
             contentScale = ContentScale.Crop,
             failure = placeholder(R.drawable.placeholder),

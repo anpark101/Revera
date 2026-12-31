@@ -145,6 +145,8 @@ object SupportReminder {
     }
 
     private fun applyIconAliases(context: Context, value: Accent) {
+        // The car's build has no launcher icon, so none of these aliases.
+        if (app.myspoti.host.android.Car.isCar(context)) return
         com.music.spotui.data.preferences.AppIconManager.apply(
             context,
             com.music.spotui.data.preferences.ReveraAppIcon.fromId(value.key),

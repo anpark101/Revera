@@ -16,6 +16,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebViewClient
+import app.myspoti.spotify.LicenceRefusals
 import app.myspoti.spotify.bridge.AdBlock
 import app.myspoti.spotify.bridge.BridgeHost
 import kotlinx.coroutines.CompletableDeferred
@@ -72,9 +73,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     fun licenseLimited(): Boolean = android.os.SystemClock.elapsedRealtime() < _licenseLimitedUntil.value
 
     /**
-     * When Spotify last refused this page an audio licence (403 and the like, not a 429 limit). The
-     * page then skips the song by itself, and on to the next one, a second or so each: those moves are
-     * not the user's (see the listen sync, app.myspoti.spotify.sync.SpotifyListenSync).
+     * When Spotify last failed to issue this page an audio licence (4xx or 5xx, excluding a 429
+     * rate limit). The page then skips songs by itself or pauses: those moves are not the user's
+     * (see the listen sync, app.myspoti.spotify.sync.SpotifyListenSync).
      */
     @Volatile private var licenceRefusedAt = 0L
     fun licenceRefusedWithin(ms: Long): Boolean =
@@ -94,6 +95,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         heldLicenses = 0
         _licenseLimitedUntil.value = now + hold
     }
+
+    /** Refused commands have no second way out here: Android 13 or older without Google Play services (see CronetStack). */
+    val playServicesMissing: Boolean get() = CronetStack.playServicesMissing
 
     private val _loginRequired = MutableStateFlow(false)
     val loginRequired: StateFlow<Boolean> = _loginRequired
@@ -321,7 +325,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 if (AdBlock.isBlocked(url)) {
                     AppLog.d("blocked request ${url.substringBefore("#").substringBefore("?").take(120)}")
                     // Refused like a blocked request.
-                    return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                    return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(EMPTY_BYTES))
                 }
                 // Spotify is limiting audio licences (429) and the app holds playback: the page still
                 // skips on by itself through every song it gets no licence for (measured in the 25/10
@@ -340,7 +344,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                         "Access-Control-Expose-Headers" to "Retry-After",
                         "Retry-After" to "$left",
                     )
-                    return WebResourceResponse("application/octet-stream", "utf-8", 429, "Too Many Requests", headers, ByteArrayInputStream(ByteArray(0)))
+                    return WebResourceResponse("application/octet-stream", "utf-8", 429, "Too Many Requests", headers, ByteArrayInputStream(EMPTY_BYTES))
                 }
                 // The sign-in flow lives on accounts.spotify.com: logging its steps is what turns
                 // "the login is stuck" into the exact request that failed (with the status from
@@ -437,8 +441,12 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 if (request.isForMainFrame && _loginLoad.value != LoginLoad.NONE && LoginLoad.isSpotifyAccounts(request.url.toString()) && response.statusCode >= 500)
                     loginFailed("http ${response.statusCode}")
                 if (request.url.path?.contains("widevine-license") == true) {
-                    if (response.statusCode == 429) onLicenseLimited()
-                    else if (response.statusCode in 400..499) licenceRefusedAt = android.os.SystemClock.elapsedRealtime()
+                    when (classifyLicenceHttpError(request.url.path, response.statusCode)) {
+                        LicenceRefusals.HttpOutcome.RATE_LIMITED -> onLicenseLimited()
+                        LicenceRefusals.HttpOutcome.CLIENT_REFUSED,
+                        LicenceRefusals.HttpOutcome.SERVER_ERROR -> licenceRefusedAt = android.os.SystemClock.elapsedRealtime()
+                        LicenceRefusals.HttpOutcome.NONE -> {}
+                    }
                     response.responseHeaders.entries.firstOrNull { it.key.equals("retry-after", true) }
                         ?.let { app.myspoti.spotify.report.Refusal402.licenceRetryAfter(it.value) }
                     // A refused licence (403 seen on a new sign-in, 429 on others) says why in its
@@ -464,7 +472,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                     main.removeCallbacks(loginProbe)
                     main.postDelayed(loginProbe, LoginLoad.FIRST_PROBE_MS)
                 }
-                if (url.startsWith(PLAYER_URL)) {
+                if (url.startsWith(PLAYER_URL) && !mainFrameFailed) {
                     // Again, same secret: the page start's call may have run before the new document existed.
                     armChannels(view, renew = false)
                     onPageLoaded?.invoke()
@@ -476,8 +484,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 val host = request.url.host.orEmpty()
                 // Stay on Spotify's own pages (player, login, consent); open nothing else.
                 // Exact or subdomain match: "evilspotify.com" must not count as Spotify.
-                val allowed = listOf("spotify.com", "spotify.net", "scdn.co", "google.com", "facebook.com", "apple.com")
-                    .any { host == it || host.endsWith(".$it") }
+                val allowed = ALLOWED_NAV_HOSTS.any { host == it || host.endsWith(".$it") }
                 // And only over https: a plain http link to those hosts, or any other scheme, stays out.
                 // The page's own loads (loadUrl, about:blank) do not come through here.
                 val secure = request.url.scheme == "https"
@@ -601,11 +608,26 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     /** The player's own URL, not the page's current one: the bridge parks the page on an empty route. */
     fun reload() = main.post {
+        wake(COMMAND_AWAKE_MS)
         // A page whose player never started is not helped by loading it again in the same renderer.
         if (pageStarts > 0 && !drmAsked && _url.value.startsWith(PLAYER_URL) && newViewAllowed()) {
             AppLog.d("reload: the player never started on this page (no DRM request): new WebView instead")
             rebuild()
         } else view.loadUrl(playerRoot())
+    }
+
+    /** A page that misses both media reads and bridge pings needs a fresh view, even after DRM started. */
+    fun recoverFrozenPage() = main.post {
+        if (_loginRequired.value || _loginLoad.value != LoginLoad.NONE || isLoginPage(_url.value)) return@post
+        if (!newViewAllowed()) {
+            AppLog.d("page not answering: new WebViews used up for now")
+            return@post
+        }
+        AppLog.d("page not answering: replacing WebView")
+        wake(COMMAND_AWAKE_MS)
+        // End pending calls immediately; waiting for onPageStarted kept them alive on the frozen view.
+        onPageStarting?.invoke()
+        rebuild()
     }
 
     /**
@@ -616,7 +638,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      */
     @Volatile private var drmAsked = false
 
-    /** Times the page was put on a new WebView because its player never started (at most 2 in 10 min). */
+    /** Replacements for missing DRM or an unresponsive page share the limit (at most 2 in 10 min). */
     private val drmRebuilds = ArrayDeque<Long>()
 
     private fun newViewAllowed(): Boolean {
@@ -628,7 +650,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     private val drmWatch: Runnable = Runnable {
-        if (drmAsked || !loadAsked || !_url.value.startsWith(PLAYER_URL) || isLoginPage(_url.value)) return@Runnable
+        if (drmAsked || mainFrameFailed || !loadAsked || !_url.value.startsWith(PLAYER_URL) || isLoginPage(_url.value)) return@Runnable
         if (!newViewAllowed()) { AppLog.d("player never started on this page (no DRM request); new WebViews used up for now"); return@Runnable }
         AppLog.d("player never started on this page (no DRM request ${DRM_WATCH_MS / 1000} s after load): new WebView")
         rebuild()
@@ -693,7 +715,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         mobileLoginBrowser = true
         view.settings.userAgentString = WebSettings.getDefaultUserAgent(context).replace("; wv", "").replace(" Version/4.0", "")
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) {
-            val match = Regex("Chrome/([0-9.]+)").find(view.settings.userAgentString)?.groupValues?.get(1) ?: "124.0.0.0"
+            val match = CHROME_VERSION_RE.find(view.settings.userAgentString)?.groupValues?.get(1) ?: "124.0.0.0"
             val brands = listOf("Chromium", "Google Chrome").map {
                 androidx.webkit.UserAgentMetadata.BrandVersion.Builder().setBrand(it).setMajorVersion(match.substringBefore('.')).setFullVersion(match).build()
             }
@@ -920,6 +942,11 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     override suspend fun evaluate(script: String) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { view.evaluateJavascript(script, null) }
+                .onFailure { AppLog.d("script not run in the page: ${it.message}") }
+            return
+        }
         val done = CompletableDeferred<Unit>()
         main.post {
             runCatching { view.evaluateJavascript(script, null) }
@@ -932,10 +959,11 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     /** The page's own answer: a call that never reached the bridge fails now, not after its timeout. */
     override suspend fun evaluateValue(script: String): String? {
         val done = CompletableDeferred<String?>()
-        main.post {
+        val invoke: () -> Unit = {
             runCatching { view.evaluateJavascript(script) { value -> done.complete(value) } }
                 .onFailure { done.completeExceptionally(app.myspoti.spotify.bridge.BridgeException("page not reachable: ${it.message}")) }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) invoke() else main.post(invoke)
         return done.await()
     }
 
@@ -1074,14 +1102,20 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         const val LOG = "Myspoti"
         const val PLAYER_URL = "https://open.spotify.com/"
         private val PLAYER_ROOT = Regex("""https://open\.spotify\.com/intl-[a-z]{2,3}(?:-[a-zA-Z]{2,4})?/""")
+        private val ALLOWED_NAV_HOSTS = listOf("spotify.com", "spotify.net", "scdn.co", "google.com", "facebook.com", "apple.com")
+        private val CHROME_VERSION_RE = Regex("Chrome/([0-9.]+)")
+        private val EMPTY_BYTES = ByteArray(0)
         private const val ROOT_KEY = "player_root"
         private const val SIGNED_IN_KEY = "signed_in_since"
         private const val PLAYER_HOST = "open.spotify.com"
-        private const val PAGE_LOAD_TIMEOUT_MS = 25_000L
-        private const val DRM_WATCH_MS = 10_000L
+        private const val PAGE_LOAD_TIMEOUT_MS = 35_000L
+        private const val DRM_WATCH_MS = 25_000L
         private const val DRM_REBUILDS_MAX = 2
         private const val DRM_REBUILD_WINDOW_MS = 600_000L
         private const val LICENSE_PATH = "/widevine-license/v1/audio/license"
+        internal fun classifyLicenceHttpError(path: String?, statusCode: Int): LicenceRefusals.HttpOutcome =
+            if (path?.contains("widevine-license") == true) LicenceRefusals.classifyHttpStatus(statusCode)
+            else LicenceRefusals.HttpOutcome.NONE
         private const val LICENSE_ANSWERS_LOGGED = 6
         private val CONSOLE_NOISE = listOf(Regex("^The resource .* was preloaded"), Regex("^requestStorageAccess: Permission denied"))
         private val LICENSE_HEADERS = setOf("retry-after", "content-type", "server", "via", "x-ratelimit-remaining", "x-ratelimit-reset", "cf-ray", "x-envoy-upstream-service-time")
@@ -1125,73 +1159,5 @@ return JSON.stringify({path:location.host+location.pathname,title:document.title
 messages:msgs,fields:f.slice(0,8),captcha:!!document.querySelector('iframe[src*=captcha],iframe[src*=challenge],[class*=aptcha]'),
 ready:document.readyState});
 }catch(e){return 'failed: '+e}})()"""
-    }
-}
-
-/**
- * The engine's WebView, not hidden as far as Chromium knows while it is awake ([setAwake]: the
- * page plays, or a command is on its way). A page Chromium sees hidden has
- * its timers held to one wake-up a second, then to one a minute once it has been hidden five
- * minutes without sound (measured on the test phone, app in the background: eight 38 ms steps
- * took 7.8 s). Everything the page does on a timer waited on that: the fades (a song resumed
- * after a pause stayed nearly silent for seconds), Spotify's own hand-over at the end of a song,
- * and the work behind a command sent after a long pause.
- *
- * Only Chromium is told: the framework still sees the view's real visibility, so a hidden page
- * is never drawn (see [WebPlayerHost.attach]). Chromium reads the view's visibility through
- * [getVisibility], and the window's through [getWindowVisibility] when the view is set up and
- * [onWindowVisibilityChanged] afterwards (the callback alone left the page hidden).
- */
-private class AwakeWebView(context: Context) : WebView(context) {
-    /** Told visible to Chromium; off, Chromium sees the view's and the window's real visibility. */
-    private var awake = true
-    /** The window's visibility as the framework last said it. */
-    private var realWindowVisibility = View.VISIBLE
-
-    override fun getVisibility(): Int = if (awake) View.VISIBLE else super.getVisibility()
-    override fun getWindowVisibility(): Int = if (awake) View.VISIBLE else super.getWindowVisibility()
-    override fun onWindowVisibilityChanged(visibility: Int) {
-        realWindowVisibility = visibility
-        super.onWindowVisibilityChanged(if (awake) View.VISIBLE else visibility)
-    }
-
-    /**
-     * Idle (nothing played, no command for a while): Chromium is told the truth, so a page nobody
-     * uses is throttled as a hidden tab is (timers once a second, then once a minute). Its view and
-     * window visibility are both said again, as Chromium reads them only on these calls.
-     */
-    fun setAwake(on: Boolean) {
-        if (on == awake) return
-        awake = on
-        val window = if (on) View.VISIBLE else if (isAttachedToWindow) realWindowVisibility else View.GONE
-        super.onWindowVisibilityChanged(window)
-        onVisibilityChanged(this, getVisibility())
-    }
-
-    /**
-     * Closing the app (swiped from recents, back) destroys the activity and its window, and the
-     * view leaves the window with it. Chromium then marks the page's view and window hidden and
-     * tears down its compositor: the music stopped for a moment until the player's repair
-     * restarted it (reported on build 2022), while the foreground service was still there. The
-     * departure is kept from Chromium, as the visibility above is: the page keeps playing as in
-     * a window that is on screen, and Chromium is told for real when the view is attached
-     * again (the new window needs a fresh attach) or destroyed.
-     */
-    private var detachHeld = false
-
-    override fun onDetachedFromWindow() {
-        detachHeld = true
-    }
-
-    override fun onAttachedToWindow() {
-        releaseFromWindow()
-        super.onAttachedToWindow()
-    }
-
-    /** Tells Chromium about a detach that was held back; no-op when none is pending. */
-    fun releaseFromWindow() {
-        if (!detachHeld) return
-        detachHeld = false
-        super.onDetachedFromWindow()
     }
 }

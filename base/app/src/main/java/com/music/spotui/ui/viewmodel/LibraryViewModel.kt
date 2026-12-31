@@ -15,9 +15,12 @@ import com.music.spotui.ui.repository.AppRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class LibraryViewModel constructor(
     private val repository: AppRepository = Graph.repository,
@@ -47,22 +50,65 @@ class LibraryViewModel constructor(
 
     private fun show() {
         val list = server ?: return
-        _entries.value = Response.Success(LibraryEdits.applyTo(null, list))
+        _entries.value = Response.Success(if (com.music.spotui.di.YtmRuntime.chosen) list else LibraryEdits.applyTo(null, list))
     }
 
-    init {
-        // Seed UI with the last-seen library immediately so it's visible offline.
-        val cached = getCachedLibraryEntries(context)
-        if (cached.isNotEmpty()) { server = cached; show() }
-        // A delete, rename or new playlist is shown at once, and taken back if Spotify refuses.
-        viewModelScope.launch { LibraryEdits.version.drop(1).collect { show() } }
-        viewModelScope.launch { LibraryEdits.reloads.collect { load() } }
-        val cachedArtists = getCachedFollowedArtists(context)
-        if (cachedArtists.isNotEmpty()) _followedArtists.value = cachedArtists
+    private var libraryJob: kotlinx.coroutines.Job? = null
+    private var followedArtistsJob: kotlinx.coroutines.Job? = null
+    private var followedShowsJob: kotlinx.coroutines.Job? = null
+    private var accountJob: kotlinx.coroutines.Job? = null
+    private var ytmChanges: kotlinx.coroutines.Job? = null
 
-        load()
-        loadAccount()
-        loadFollowedArtists()
+    init {
+        viewModelScope.launch {
+            com.music.spotui.data.NetworkStatus.available.drop(1).collect { online -> if (online == true) load() }
+        }
+        // A delete, rename or new playlist is shown at once, and taken back if Spotify refuses.
+        viewModelScope.launch {
+            LibraryEdits.version.drop(1).conflate().collect {
+                withContext(Dispatchers.Default) { show() }
+            }
+        }
+        viewModelScope.launch { LibraryEdits.reloads.conflate().collect { load() } }
+
+        viewModelScope.launch {
+            var first = true
+            androidx.compose.runtime.snapshotFlow {
+                Triple(com.music.spotui.data.preferences.AccountProviderPref.id, com.music.spotui.di.YtmRuntime.signedIn, com.music.spotui.extensions.ProviderExtensions.signedInState.value)
+            }.collectLatest {
+                if (!first) {
+                    server = null
+                    if (_entries.value !is Response.Loading) _entries.value = Response.Loading()
+                    if (_account.value !is Response.Loading) _account.value = Response.Loading()
+                    _followedArtists.value = emptyList()
+                    if (_followedShows.value !is Response.Loading) _followedShows.value = Response.Loading()
+                }
+                first = false
+                // Seed UI with the last-seen library off the main thread so it's visible offline without startup jank.
+                val (cachedEntries, cachedArtists) = withContext(Dispatchers.IO) {
+                    getCachedLibraryEntries(context) to getCachedFollowedArtists(context)
+                }
+                if (cachedEntries.isNotEmpty()) {
+                    server = cachedEntries
+                    withContext(Dispatchers.Default) { show() }
+                }
+                if (cachedArtists.isNotEmpty()) _followedArtists.value = cachedArtists
+                load()
+                if (!com.music.spotui.di.YtmRuntime.chosen) {
+                    loadAccount()
+                } else {
+                    accountJob?.cancel()
+                    accountJob = null
+                }
+                loadFollowedArtists()
+                ytmChanges?.cancel()
+                ytmChanges = if (com.music.spotui.extensions.ProviderExtensions.active() != null) viewModelScope.launch {
+                    com.music.spotui.extensions.ProviderExtensions.contentVersion.drop(1).conflate().collect { load() }
+                } else if (com.music.spotui.di.YtmRuntime.chosen) viewModelScope.launch {
+                    com.music.spotui.di.YtmRuntime.account.home.version.drop(1).conflate().collect { load() }
+                } else null
+            }
+        }
     }
 
     private val _refreshing = MutableStateFlow(false)
@@ -79,44 +125,70 @@ class LibraryViewModel constructor(
         }
     }
 
-    fun load() = viewModelScope.launch(Dispatchers.IO) {
-        repository.provideLibrary().collect { response ->
-            // Offline: keep the saved library instead of replacing it with a
-            // spinner/error, so downloads stay reachable after a restart (#51).
-            if (response !is Response.Success && _entries.value is Response.Success) return@collect
-            // Nothing saved yet and no network: offer just the downloads (not cached).
-            if (response is Response.Error) {
-                _entries.value = Response.Success(emptyList())
-                return@collect
+    fun load(): kotlinx.coroutines.Job {
+        libraryJob?.cancel()
+        val provider = com.music.spotui.data.preferences.AccountProviderPref.id
+        return viewModelScope.launch(Dispatchers.IO) {
+            repository.provideLibrary().collect { response ->
+                if (provider != com.music.spotui.data.preferences.AccountProviderPref.id) return@collect
+                // Offline: keep the saved library instead of replacing it with a
+                // spinner/error, so downloads stay reachable after a restart (#51).
+                if (response !is Response.Success && _entries.value is Response.Success) return@collect
+                // Nothing saved yet and no network: offer just the downloads (not cached).
+                if (response is Response.Error && !com.music.spotui.di.YtmRuntime.chosen) {
+                    _entries.value = Response.Success(emptyList())
+                    return@collect
+                }
+                if (response is Response.Success) {
+                    server = response.data
+                    show()
+                    cacheLibraryEntries(context, response.data)
+                } else if (response !is Response.Loading || _entries.value !is Response.Loading) {
+                    _entries.value = response
+                }
             }
-            if (response is Response.Success) {
-                server = response.data
-                show()
-                cacheLibraryEntries(context, response.data)
-            } else _entries.value = response
-        }
+        }.also { libraryJob = it }
     }
 
-    private fun loadFollowedArtists() = viewModelScope.launch(Dispatchers.IO) {
-        val artists = repository.provideFollowedArtists()
-        _followedArtists.value = artists
-        if (artists.isNotEmpty()) cacheFollowedArtists(context, artists)
+    private fun loadFollowedArtists(): kotlinx.coroutines.Job {
+        followedArtistsJob?.cancel()
+        return viewModelScope.launch(Dispatchers.IO) {
+            val provider = com.music.spotui.data.preferences.AccountProviderPref.id
+            val artists = repository.provideFollowedArtists()
+            if (provider != com.music.spotui.data.preferences.AccountProviderPref.id) return@launch
+            _followedArtists.value = artists
+            if (artists.isNotEmpty()) cacheFollowedArtists(context, artists)
+        }.also { followedArtistsJob = it }
     }
 
     /** The Podcasts chip was chosen once: a pull-to-refresh reads the shows again too. */
     @Volatile private var showsAsked = false
 
     /** Reads the followed shows again; a list already read stays when Spotify does not answer. */
-    fun loadFollowedShows() = viewModelScope.launch(Dispatchers.IO) {
-        showsAsked = true
-        if (_followedShows.value !is Response.Success) _followedShows.value = Response.Loading()
-        api.followedShows().fold(
-            onSuccess = { _followedShows.value = Response.Success(it) },
-            onFailure = { if (_followedShows.value !is Response.Success) _followedShows.value = Response.Error(it.message ?: "error") },
-        )
+    fun loadFollowedShows(): kotlinx.coroutines.Job {
+        followedShowsJob?.cancel()
+        return viewModelScope.launch(Dispatchers.IO) {
+            showsAsked = true
+            if (_followedShows.value !is Response.Success && _followedShows.value !is Response.Loading) {
+                _followedShows.value = Response.Loading()
+            }
+            api.followedShows().fold(
+                onSuccess = { _followedShows.value = Response.Success(it) },
+                onFailure = { if (_followedShows.value !is Response.Success) _followedShows.value = Response.Error(it.message ?: "error") },
+            )
+        }.also { followedShowsJob = it }
     }
 
-    private fun loadAccount() = viewModelScope.launch(Dispatchers.IO) {
-        repository.provideAccount().collect { _account.value = it }
+    private fun loadAccount(): kotlinx.coroutines.Job {
+        accountJob?.cancel()
+        return viewModelScope.launch(Dispatchers.IO) {
+            repository.provideAccount().collect { response ->
+                if (!com.music.spotui.di.YtmRuntime.chosen) {
+                    if (response !is Response.Loading || _account.value !is Response.Loading) {
+                        _account.value = response
+                    }
+                }
+            }
+        }.also { accountJob = it }
     }
 }

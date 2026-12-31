@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wait_extensions_title">Дождаться расширений</string>
+    <string name="wait_extensions_detail">Включено: сначала проверить расширения, а если аудио нет — запустить Spotify. Выключено: Spotify может играть во время проверки, затем переключиться на найденный источник. При автопереходе возможна пауза на время проверки. Порядок источников сохраняется.</string>
+</resources>

@@ -161,10 +161,15 @@ object ProxyRouter {
 
     val currentConfig: ProxyConfig get() = global
 
+    private val systemSelector: ProxySelector? = runCatching { ProxySelector.getDefault() }.getOrNull()
+
     fun updateGlobal(config: ProxyConfig) {
         global = config.normalized()
         installSocksAuthenticatorIfNeeded()
         applyJvmSystemProperties(global)
+        runCatching {
+            ProxySelector.setDefault(if (global.enabled && global.isConfigured) selector else systemSelector)
+        }
     }
 
     val selector: ProxySelector = object : ProxySelector() {

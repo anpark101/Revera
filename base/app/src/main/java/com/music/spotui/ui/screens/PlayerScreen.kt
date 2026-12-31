@@ -70,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -102,11 +103,16 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import app.myspoti.engine.R
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.di.Graph
+import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
+import com.music.spotui.ui.navigation.localAlbumRoute
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import com.music.spotui.ui.viewmodel.confirmedTrackIdForDisplay
@@ -136,6 +142,8 @@ fun PlayerScreen(navController: NavController) {
     var showSavedIn by remember { mutableStateOf(false) }
     var showDevices by remember { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
+    // A Live Radio station has no lyrics and no queue: their entry points are off while it plays.
+    val radioActive = com.music.spotui.radio.RadioPlayer.isActive()
     // Immersive view (official app: a tap on the artwork): artwork full-bleed, no top bar,
     // no title / controls block, only one compact strip. A second tap leaves it.
     var immersive by remember { mutableStateOf(false) }
@@ -213,7 +221,7 @@ fun PlayerScreen(navController: NavController) {
     val repeat = playerViewModel.repeatState.value
     val queueSongs = playerViewModel.queue.value
     val np by SongPlayer.nowPlaying
-    val currentTrack = queueSongs.firstOrNull { it.id == songId }
+    val currentTrack = remember(queueSongs, songId) { queueSongs.firstOrNull { it.id == songId } }
     val actualTrackId = confirmedTrackIdFromUri(np.uri)
     val displayedTrackId = confirmedTrackIdForDisplay(np.uri, songId)
     // The artists are looked up ahead: a tap on the artist line opens the page (or the choice) at once.
@@ -374,6 +382,7 @@ fun PlayerScreen(navController: NavController) {
     // Pulled down from the top, the player closes, like the back button (issue #4).
     val pullToClose = com.music.spotui.ui.components.rememberPullToDismiss(com.music.spotui.ui.navigation.PlayerSheet.open.value) { com.music.spotui.ui.navigation.PlayerSheet.close() }
     pullToClose.enabled = !showLyrics && !mv.fullscreen.value
+    val backdropBrushCache = remember { BackdropBrushCache() }
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier
             .graphicsLayer { translationY = pullToClose.offset }
@@ -387,12 +396,7 @@ fun PlayerScreen(navController: NavController) {
                 // Official look: the cover's colour at the top, fading to near-black by the
                 // bottom (still faintly tinted halfway), so white text stays readable.
                 val top = blend?.let { androidx.compose.ui.graphics.lerp(outgoingBackdrop, backdropColor, it.progress()) } ?: backdropColor
-                drawRect(Brush.verticalGradient(
-                    0f to top,
-                    0.55f to androidx.compose.ui.graphics.lerp(top, PLAYER_BASE, 0.40f),
-                    0.80f to androidx.compose.ui.graphics.lerp(top, PLAYER_BASE, 0.78f),
-                    1f to PLAYER_BASE,
-                ))
+                drawRect(backdropBrushCache.get(top))
             }
     ) {
         // The window's height (the inner constraints below shadow `maxHeight`) and the status
@@ -431,16 +435,7 @@ fun PlayerScreen(navController: NavController) {
                     // Lighter dim in the immersive view: the clip is the page there, only the
                     // compact strip needs something to sit on.
                     .graphicsLayer { alpha = canvasProgress.value * if (immersive) 0.35f else 1f }
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.60f),
-                                Color.Black.copy(alpha = 0.25f),
-                                Color.Black.copy(alpha = 0.50f),
-                                Color.Black.copy(alpha = 0.85f),
-                            )
-                        )
-                    )
+                    .background(CANVAS_SCRIM_BRUSH)
             )
         }
         // The content comes in after the sheet's background (see PlayerOverlay).
@@ -457,7 +452,7 @@ fun PlayerScreen(navController: NavController) {
                 .statusBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-        item {
+        item(key = "player_main", contentType = "player_main") {
         // Sized from the real space (foldables, tablets), not the screen: wide windows centre
         // the content in a capped column and the cover fits both the width and the height.
         androidx.compose.foundation.layout.BoxWithConstraints(
@@ -539,7 +534,7 @@ fun PlayerScreen(navController: NavController) {
                         dx += d.x; dy += d.y
                         if (!change.pressed) {
                             val quick = change.uptimeMillis - down.uptimeMillis <= maxMs
-                            if (quick && -dy > threshold && -dy > kotlin.math.abs(dx) * 2f) showLyrics = true
+                            if (quick && com.music.spotui.radio.RadioPlayer.current() == null && -dy > threshold && -dy > kotlin.math.abs(dx) * 2f) showLyrics = true
                             break
                         }
                     }
@@ -623,18 +618,12 @@ fun PlayerScreen(navController: NavController) {
             // the same height on every track, and a skip between the two kinds no longer moves
             // them. Only the Canvas layout draws the pill here, fading in inside the slot.
             if (!immersive) {
-                val pillIn by androidx.compose.animation.core.animateFloatAsState(
-                    if (videoReady || videoOn) 1f else 0f, tween(250), label = "pillIn",
+                VideoSwitchPillSlot(
+                    show = videoReady || videoOn,
+                    pillAboveTitle = pillAboveTitle,
+                    videoOn = videoOn,
+                    shortWindow = shortWindow,
                 )
-                // A short window keeps the pill (32 dp) but not the gap under it.
-                Box(modifier = Modifier.fillMaxWidth().height(if (shortWindow) 36.dp else 52.dp), contentAlignment = Alignment.TopCenter) {
-                    if (pillAboveTitle && pillIn > 0f) com.music.spotui.ui.components.VideoSwitchPill(
-                        on = videoOn,
-                        modifier = Modifier
-                            .padding(bottom = if (shortWindow) 4.dp else 20.dp)
-                            .graphicsLayer { alpha = pillIn; val k = 0.85f + 0.15f * pillIn; scaleX = k; scaleY = k },
-                    )
-                }
             }
 
             // Immersive mode keeps none of this: the compact strip at the bottom of
@@ -645,7 +634,7 @@ fun PlayerScreen(navController: NavController) {
                         lyricsState = lyricsState,
                         playing = songPlayingState && !audioBuffering,
                         position = { blend?.takeIf { outgoing != null }?.positionMs() ?: mv.position() },
-                        onOpenLyrics = { showLyrics = true },
+                        onOpenLyrics = { if (!radioActive) showLyrics = true },
                         modifier = Modifier.padding(horizontal = 24.dp),
                         visible = !showLyrics,
                     )
@@ -655,11 +644,13 @@ fun PlayerScreen(navController: NavController) {
                     songSinger = outgoing?.artist ?: songSinger,
                     wordsAlpha = { blend?.wordsAlpha() ?: 1f },
                     explicit = outgoing == null && (np.explicit || currentTrack?.explicit == true),
-                    liked = isLiked.value,
-                    onLikeClick = { playerViewModel.updateLikeState(!isLiked.value) },
+                    liked = com.music.spotui.radio.RadioPlayer.likedOr(isLiked.value),
+                    onLikeClick = { playerViewModel.updateLikeState(!com.music.spotui.radio.RadioPlayer.likedOr(isLiked.value)) },
                     likeSong = { nowPlayingSong(playerViewModel) },
                     adPlaying = adPlaying,
-                    onTitleClick = { openNowPlayingAlbum(playerViewModel, songSinger, titleScope) { navController.navigate(it) } },
+                    onTitleClick = {
+                        openNowPlayingAlbum(playerViewModel, songSinger, titleScope, outgoing?.track) { navController.navigate(it) }
+                    },
                     onArtistClick = {
                         playerViewModel.goToArtist(SongPlayer.currentTrackId, songSinger) { route ->
                             navController.navigate(route)
@@ -673,7 +664,7 @@ fun PlayerScreen(navController: NavController) {
 
                 // Seek bar: follows the finger while dragging, seeks once on release.
                 var isDragging by remember { mutableStateOf(false) }
-                var dragValue by remember { mutableStateOf(0f) }
+                var dragValue by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
                 // The outgoing song's times until half way through a crossfade, as its words.
                 val duration = outgoing?.durationMs ?: mv.duration()
                 val outgoingAt = blend?.takeIf { outgoing != null }
@@ -730,6 +721,7 @@ fun PlayerScreen(navController: NavController) {
                     coverUri = songCoverUri,
                     onDevices = { showDevices = true },
                     onQueue = { showQueue = true },
+                    queueEnabled = !radioActive,
                 )
                 // Buttons from extensions (player.buttons), under the player's own controls.
                 val extTrack = androidx.compose.runtime.remember(songTitle, songSinger) { com.music.spotui.extensions.Extensions.currentTrack() }
@@ -776,13 +768,13 @@ fun PlayerScreen(navController: NavController) {
         // at all without lyrics: an empty one at the very foot of a page as tall as the window was
         // laid out again at each frame of a held swipe, and the player shook (#192).
         if (!immersive && lyricsState is com.music.spotui.ui.viewmodel.LyricsViewModel.State.Loaded &&
-            !audioBuffering && !adPlaying && com.music.spotui.data.preferences.PlayerLyricsCardPref.shown) item {
+            !audioBuffering && !adPlaying && com.music.spotui.data.preferences.PlayerLyricsCardPref.shown) item(key = "inline_lyrics", contentType = "inline_lyrics") {
             InlineLyrics(
                 title = songTitle,
                 artist = songSinger,
                 album = playerViewModel.currentSongAlbum.value,
                 accentColor = dominentColor,
-                onExpand = { showLyrics = true },
+                onExpand = { if (!radioActive) showLyrics = true },
             )
         }
         }
@@ -794,8 +786,8 @@ fun PlayerScreen(navController: NavController) {
                 coverUri = songCoverUri,
                 title = songTitle,
                 artists = songSinger,
-                liked = isLiked.value,
-                onLike = { playerViewModel.updateLikeState(!isLiked.value) },
+                liked = com.music.spotui.radio.RadioPlayer.likedOr(isLiked.value),
+                onLike = { playerViewModel.updateLikeState(!com.music.spotui.radio.RadioPlayer.likedOr(isLiked.value)) },
                 fraction = {
                     frame.value // redraw each frame
                     val d = mv.duration()
@@ -842,7 +834,7 @@ private fun ImmersiveStrip(
             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
             .background(
                 // Scrim only under the strip: the artwork above stays untouched.
-                Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)))
+                IMMERSIVE_SCRIM_BRUSH
             )
             // After the background, so the scrim runs down behind the navigation bar too.
             .navigationBarsPadding()
@@ -989,7 +981,7 @@ fun PlayerTopBar(
     fallbackName: String = "",
 ) {
     val (line1, line2) = playingFromLabels(np, fallbackName)
-    val route = contextRoute(np)
+    val route = remember(np) { contextRoute(np) }
     // Close and More answer in 48 dp squares around their glyphs (26 and 24 dp were hard to hit);
     // the paddings give back the difference, so the glyphs sit where they did (20 dp from the edges).
     Row(verticalAlignment = Alignment.CenterVertically,
@@ -1113,12 +1105,12 @@ fun LikeButton(liked: Boolean, size: androidx.compose.ui.unit.Dp = 28.dp, touch:
         .wrapContentSize()
         .size(size)
     // The disc fills and the glyphs cross-fade, instead of one swapping for the other.
-    val disc by androidx.compose.animation.animateColorAsState(
+    val disc = androidx.compose.animation.animateColorAsState(
         if (liked) com.music.spotui.ui.theme.AppAccent else Color.Transparent,
         if (reduce) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(180),
         label = "likeDisc",
     )
-    Box(contentAlignment = Alignment.Center, modifier = mod.background(disc, CircleShape)) {
+    Box(contentAlignment = Alignment.Center, modifier = mod.drawBehind { drawCircle(disc.value) }) {
         androidx.compose.animation.Crossfade(
             liked,
             animationSpec = if (reduce) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(180),
@@ -1229,7 +1221,7 @@ fun PlayerInfo(
 private fun ElapsedLabel(playing: Boolean, override: Long?, position: () -> Long, format: (Long) -> String) {
     val mv = com.music.spotui.video.MusicVideoController
     val at by androidx.compose.runtime.rememberUpdatedState(position)
-    var now by remember { mutableStateOf(position()) }
+    var now by remember { androidx.compose.runtime.mutableLongStateOf(position()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(playing, mv.on.value, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -1253,7 +1245,7 @@ fun SpotifySeekBar(
     onRelease: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var widthPx by remember { mutableStateOf(1f) }
+    val widthPx = remember { floatArrayOf(1f) }
     val seekDescription = stringResource(R.string.playback_seek_description)
     // Read only in semantics: playback ticks do not recompose the player.
     // Whole percent updates also avoid publishing a new semantic value every frame.
@@ -1280,18 +1272,18 @@ fun SpotifySeekBar(
                     true
                 }
             }
-            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .onSizeChanged { widthPx[0] = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(Unit) {
-                detectTapGestures { o -> onDrag((o.x / widthPx).coerceIn(0f, 1f)); onRelease() }
+                detectTapGestures { o -> onDrag((o.x / widthPx[0]).coerceIn(0f, 1f)); onRelease() }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
-                    onDragStart = { o -> onDrag((o.x / widthPx).coerceIn(0f, 1f)) },
+                    onDragStart = { o -> onDrag((o.x / widthPx[0]).coerceIn(0f, 1f)) },
                     onDragEnd = { onRelease() },
                     onDragCancel = { onRelease() },
                 ) { change, _ ->
                     change.consume()
-                    onDrag((change.position.x / widthPx).coerceIn(0f, 1f))
+                    onDrag((change.position.x / widthPx[0]).coerceIn(0f, 1f))
                 }
             }
     ) {
@@ -1487,6 +1479,8 @@ fun PlayerConnectRow(
     coverUri: String,
     onDevices: () -> Unit,
     onQueue: () -> Unit,
+    /** False: the queue button is greyed out and does nothing (a Live Radio station has no queue). */
+    queueEnabled: Boolean = true,
 ) {
     // 48 dp tall, Share and Queue in 48 dp squares (their glyphs were the whole 24 dp target);
     // the end padding and the gap between them give back the difference, so the glyphs stay put.
@@ -1594,7 +1588,9 @@ fun PlayerConnectRow(
                 tint = Color.White,
                 modifier = Modifier
                     .size(com.music.spotui.ui.components.MinTouch)
+                    .then(if (queueEnabled) Modifier else Modifier.alpha(0.3f))
                     .clickable(
+                        enabled = queueEnabled,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) { onQueue() }
@@ -1627,12 +1623,23 @@ fun PlayerOptionsSheet(
 
 
 /**
- * Opens the album of the track that plays, for both looks. An extension's or a download's song
- * has no album in Spotify's state: the song's own, as the options' "Go to album". A radio's
- * tracks may come without one: asked from the track, else by the album's name (the album page
- * resolves it).
+ * Opens the album of the track shown in either player. A device file uses its MediaStore album.
+ * For catalogue music, look up the album by track ID or name if the player has no album ID.
  */
-fun openNowPlayingAlbum(playerViewModel: PlayerViewModel, singer: String, scope: kotlinx.coroutines.CoroutineScope, navigate: (String) -> Unit) {
+fun openNowPlayingAlbum(
+    playerViewModel: PlayerViewModel,
+    singer: String,
+    scope: kotlinx.coroutines.CoroutineScope,
+    outgoingTrack: LocalTrack? = null,
+    navigate: (String) -> Unit,
+) {
+    val track = outgoingTrack ?: if (LocalPlayer.active.value) LocalPlayer.current()?.takeIf {
+        SongPlayer.nowPlaying.value.uri == "local:${it.id}"
+    } else null
+    if (track != null && track.uri.scheme == "content" && track.uri.authority == android.provider.MediaStore.AUTHORITY) {
+        scope.launch { navigate(indexedLocalAlbumRoute(Graph.app, track)) }
+        return
+    }
     val song = nowPlayingSong(playerViewModel)
     val albumId = song.albumId
     val albumName = playerViewModel.currentSongAlbum.value.ifBlank { song.album }
@@ -1648,21 +1655,30 @@ fun openNowPlayingAlbum(playerViewModel: PlayerViewModel, singer: String, scope:
     }
 }
 
+/** Older local playlist entries keep the file URI but may lack its indexed album fields. */
+private suspend fun indexedLocalAlbumRoute(context: android.content.Context, track: LocalTrack): String {
+    val indexed = if (track.albumId > 0) track
+    else LocalMusic.tracks(context).firstOrNull { it.uri == track.uri } ?: track
+    return localAlbumRoute(indexed)
+}
+
 /** The track that plays, as Spotify reports it (the local queue may not have it). */
 fun nowPlayingSong(playerViewModel: PlayerViewModel): SongsModel {
     val np = SongPlayer.nowPlaying.value
     val songId = playerViewModel.currentSongId.value
     val known = playerViewModel.queue.value.firstOrNull { it.id == songId }
+        ?: SongPlayer.engineQueue.value.current?.takeIf { it.url.removePrefix("catalog:") == np.uri }
     return SongsModel(
         id = songId,
         title = playerViewModel.currentSongTitle.value,
         album = known?.album?.ifBlank { null } ?: playerViewModel.currentSongAlbum.value,
         singer = playerViewModel.currentSongSinger.value,
         coverUri = playerViewModel.currentSongCoverUri.value,
-        url = known?.url.orEmpty(),
+        url = known?.url?.ifBlank { null } ?: np.uri.let { if (it.startsWith("ytmusic:")) "catalog:$it" else it.removePrefix("spotify:") },
         spotifyTrackId = SongPlayer.currentTrackId,
         explicit = np.explicit,
-        albumId = np.albumUri.substringAfterLast(":", "").ifBlank { known?.albumId.orEmpty() },
+        albumId = if (np.albumUri.startsWith("ytmusic:")) np.albumUri else np.albumUri.substringAfterLast(":", "").ifBlank { known?.albumId.orEmpty() },
+        artistIds = known?.artistIds.orEmpty(),
     )
 }
 
@@ -1672,6 +1688,11 @@ fun nowPlayingSong(playerViewModel: PlayerViewModel): SongsModel {
  */
 @Composable
 fun AddButton(song: () -> SongsModel, liked: Boolean, size: androidx.compose.ui.unit.Dp = 28.dp, touch: androidx.compose.ui.unit.Dp = size, onLike: () -> Unit) {
+    // A Live Radio station: the same button saves it as a radio favorite (no Spotify "Saved in" sheet).
+    if (com.music.spotui.radio.RadioPlayer.isActive()) {
+        LikeButton(liked = com.music.spotui.radio.RadioPlayer.likedOr(liked), size = size, touch = touch) { onLike() }
+        return
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     var savedIn by remember { mutableStateOf<SongsModel?>(null) }
     savedIn?.let { s ->
@@ -1778,6 +1799,39 @@ private const val SHORT_PLAYER_PEEK_DP = 40
 private const val SHORT_PLAYER_DP = 640
 /** The gradient's bottom: near-black with a hint of blue, like the official page. */
 private val PLAYER_BASE = Color(0xFF0F1114)
+
+private val CANVAS_SCRIM_BRUSH = Brush.verticalGradient(
+    colors = listOf(
+        Color.Black.copy(alpha = 0.60f),
+        Color.Black.copy(alpha = 0.25f),
+        Color.Black.copy(alpha = 0.50f),
+        Color.Black.copy(alpha = 0.85f),
+    )
+)
+
+private val IMMERSIVE_SCRIM_BRUSH = Brush.verticalGradient(
+    listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+)
+
+/** Caches the player backdrop gradient across draw frames when the top colour has not changed. */
+private class BackdropBrushCache {
+    private var lastTop: Color = Color.Unspecified
+    private var lastBrush: Brush? = null
+
+    fun get(top: Color): Brush {
+        val cached = lastBrush
+        if (cached != null && top == lastTop) return cached
+        val created = Brush.verticalGradient(
+            0f to top,
+            0.55f to androidx.compose.ui.graphics.lerp(top, PLAYER_BASE, 0.40f),
+            0.80f to androidx.compose.ui.graphics.lerp(top, PLAYER_BASE, 0.78f),
+            1f to PLAYER_BASE,
+        )
+        lastTop = top
+        lastBrush = created
+        return created
+    }
+}
 
 /**
  * Glyphs drawn to look like the official player's (outlined, round-capped strokes). Material's

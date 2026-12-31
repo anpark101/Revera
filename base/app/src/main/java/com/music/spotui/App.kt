@@ -114,19 +114,21 @@ fun App() {
     // The look (Settings > Display) switches the shell live. The nav host keeps one place in the
     // tree in both looks, so a switch keeps the back stack, the pages' state and the playback.
     val immersive = com.music.spotui.ui.navigation.isImmersive()
-    val haze = com.music.spotui.ui.immersive.shell.rememberImmersiveHazeState()
+    val liteGlass = immersive && com.music.spotui.ui.immersive.shell.rememberLiteGlassActive()
+    val haze = if (immersive && !liteGlass) com.music.spotui.ui.immersive.shell.rememberImmersiveHazeState() else null
     // Liquid Glass (Settings > Display): the pages record themselves for the glass to refract.
-    // Not provided while it is off or unsupported, so nothing is recorded for no reader.
-    val glassPage = com.music.spotui.ui.immersive.shell.rememberImmersiveBackdrop()
-    val liquidGlass = immersive && com.music.spotui.ui.immersive.shell.rememberLiquidGlassActive()
+    // Not provided while it is off, unsupported, or bypassed by Lite Glass.
+    val liquidGlass = immersive && !liteGlass && com.music.spotui.ui.immersive.shell.rememberLiquidGlassActive(liteGlass = false)
     // Without it (Android 12+), the frost blurs the same recording, which follows page and tab
     // transitions frame by frame where Haze lagged behind.
-    val frostPage = immersive && !liquidGlass && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val frostPage = immersive && !liteGlass && !liquidGlass && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val glassPage = if (liquidGlass || frostPage) com.music.spotui.ui.immersive.shell.rememberImmersiveBackdrop() else null
     // The floating chrome's fold (iOS 26): pages scroll it through immersiveChromeScroll().
     val chrome = com.music.spotui.ui.immersive.shell.rememberImmersiveChromeState()
     androidx.compose.runtime.CompositionLocalProvider(
         com.music.spotui.ui.look.LocalReduceMotion provides com.music.spotui.ui.look.rememberReduceMotion(),
-        com.music.spotui.ui.immersive.shell.LocalImmersiveHaze provides if (immersive) haze else null,
+        com.music.spotui.ui.immersive.shell.LocalLiteGlass provides liteGlass,
+        com.music.spotui.ui.immersive.shell.LocalImmersiveHaze provides haze,
         com.music.spotui.ui.immersive.shell.LocalImmersiveBackdrop provides if (liquidGlass) glassPage else null,
         com.music.spotui.ui.immersive.shell.LocalImmersiveFrostPage provides if (frostPage) glassPage else null,
         com.music.spotui.ui.immersive.shell.LocalImmersiveChrome provides if (immersive) chrome else null,
@@ -136,12 +138,20 @@ fun App() {
     // its own bar (ImmersiveBottomChrome). Portrait phones keep the bottom bars.
     val rail = com.music.spotui.ui.components.windowSize().navigationRail
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+      // The wallpaper (Settings > Wallpaper): under the pages in both looks. In the Immersive look it
+      // records itself into the glass and the frost like a page, so the bars show it through.
+      com.music.spotui.ui.components.WallpaperLayer()
+      // Colours that follow the wallpaper: made again when what was kept is not for the wallpaper that is set.
+      val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+      androidx.compose.runtime.LaunchedEffect(Unit) { com.music.spotui.data.preferences.WallpaperPref.start(appContext) }
       androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
         // Before the Scaffold, in a group of its own: the nav host keeps its place when the
         // window grows or shrinks past the threshold (back stack and pages kept).
         if (rail && !immersive) com.music.spotui.ui.navigation.MainNavigationRail(navController)
         Scaffold(
             modifier = Modifier.weight(1f),
+            // See-through while a wallpaper shows (the pages' fills are too).
+            containerColor = com.music.spotui.ui.theme.PageFill,
             bottomBar = {
                 if (!immersive) MainBottomNavigation(navController)
             }
@@ -150,7 +160,7 @@ fun App() {
                 navHostController = navController,
                 // Immersive: each page marks its own list as what the glass bars blur (a source on
                 // the whole host would hold the pages' own top bars too).
-                modifier = if (immersive) Modifier.background(com.music.spotui.ui.immersive.Immersive.Page) else Modifier,
+                modifier = if (immersive) Modifier.background(com.music.spotui.ui.immersive.Immersive.PageFill) else Modifier,
             )
         }
       }

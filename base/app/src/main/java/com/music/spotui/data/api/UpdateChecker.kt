@@ -137,7 +137,27 @@ object UpdateChecker {
         val expected = project.pathSegments + listOf("releases", "download", tag)
         if (url.scheme != project.scheme || url.host != project.host || url.port != project.port ||
             path.dropLast(1) != expected || !Regex("[A-Za-z0-9._-]+\\.apk").matches(path.last())) return ""
-        return directBase.toHttpUrl().newBuilder().encodedPath(url.encodedPath).build().toString()
+        val base = directBase.toHttpUrlOrNull() ?: return ""
+        if (base.scheme != "https") return ""
+        return base.newBuilder().encodedPath(url.encodedPath).build().toString()
+    }
+
+    /** Re-validates a direct APK URL (from cache or caller) against [directBase] and release path structure. */
+    internal fun validateDirectApkUrl(apkUrl: String, version: String, directBase: String = BuildConfig.UPDATE_BASE_URL): String {
+        if (apkUrl.isBlank() || directBase.isBlank()) return ""
+        val url = apkUrl.toHttpUrlOrNull() ?: return ""
+        val base = directBase.toHttpUrlOrNull() ?: return ""
+        val project = BuildConfig.PROJECT_URL.toHttpUrlOrNull() ?: return ""
+        if (url.scheme != "https" || base.scheme != "https") return ""
+        if (url.host != base.host || url.port != base.port) return ""
+        val path = url.pathSegments
+        val prefix = project.pathSegments + listOf("releases", "download")
+        if (path.size != prefix.size + 2) return ""
+        if (path.take(prefix.size) != prefix) return ""
+        val tag = path[prefix.size]
+        if (tag != version && tag != "v$version") return ""
+        if (!Regex("[A-Za-z0-9._-]+\\.apk").matches(path.last())) return ""
+        return url.toString()
     }
 
     /** The newer release last seen, dismissed or not (no request): what Settings > About shows. */
@@ -146,18 +166,20 @@ object UpdateChecker {
 
     /** The latest release known, if newer than this build and (unless [manual]) not dismissed. */
     private fun pending(prefs: android.content.SharedPreferences, manual: Boolean = false): Release? {
-        if (prefs.getString("source", null) != BuildConfig.UPDATE_BASE_URL) return null
+        val repo = BuildConfig.UPDATE_BASE_URL
+        if (prefs.getString("source", null) != repo) return null
         val version = prefs.getString("version", null) ?: return null
         val url = prefs.getString("url", null) ?: return null
         if (!manual && prefs.getString("dismissed", null) == version) return null
-        return Release(version, url, prefs.getString("notes", null).orEmpty(), prefs.getString("apk", null).orEmpty()).takeIf { isNewer(version, BuildConfig.VERSION_NAME) }
+        val validatedApk = validateDirectApkUrl(prefs.getString("apk", null).orEmpty(), version, repo)
+        return Release(version, url, prefs.getString("notes", null).orEmpty(), validatedApk).takeIf { isNewer(version, BuildConfig.VERSION_NAME) }
     }
 
     /** The ABIs a release carries one APK for, and their names in it (as app/build.gradle.kts `collectApks`). */
     internal val RELEASE_ABIS = mapOf("arm64-v8a" to "ARMv8", "armeabi-v7a" to "ARMv7")
 
     /** "v2.4.0", "2.5.0-beta.1": a version of the app, not some other tag ("automix2-build205"). */
-    internal fun isVersionTag(tag: String): Boolean = Regex("v?\\d+(\\.\\d+)+(-[0-9A-Za-z.]+)?").matches(tag)
+    internal fun isVersionTag(tag: String): Boolean = Regex("v?\\d+(\\.\\d+)+(-[0-9A-Za-z.]+)?(\\+[0-9A-Za-z.-]+)?").matches(tag)
 
     /**
      * The release's APK download link for this app's channel and this phone. A release carries
@@ -208,6 +230,9 @@ object UpdateChecker {
      * betas compare by number ("2.0.0-beta.2" > "2.0.0-beta.1").
      */
     fun isNewer(candidate: String, current: String): Boolean {
+        // A debug build's commit identifies its source, without changing version ordering.
+        val candidate = candidate.substringBefore('+')
+        val current = current.substringBefore('+')
         fun parts(v: String) = v.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
         val a = parts(candidate); val b = parts(current)
         for (i in 0 until maxOf(a.size, b.size)) {

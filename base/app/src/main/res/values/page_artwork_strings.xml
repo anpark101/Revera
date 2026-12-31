@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="action_artwork_provide">Provide artist and album artwork</string>
+    <string name="header_font_artist">Artist heading font</string>
+    <string name="header_font_album">Album heading font</string>
+    <string name="header_font_default">App default</string>
+    <string name="header_font_serif">Serif</string>
+    <string name="header_font_sans">Sans serif</string>
+    <string name="header_font_mono">Monospace</string>
+    <string name="header_font_custom">Imported font</string>
+    <string name="header_font_import">Import TTF / OTF…</string>
+    <string name="header_font_importing">Importing…</string>
+    <string name="header_font_invalid">Could not import this font. Choose a valid TTF or OTF file up to 8 MB.</string>
+</resources>

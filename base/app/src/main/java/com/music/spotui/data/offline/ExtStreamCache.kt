@@ -53,16 +53,44 @@ object ExtStreamCache {
         }
 
         override fun open(dataSpec: DataSpec): Long {
+            extensionId = dataSpec.uri.takeIf { it.scheme == ExtensionAudio.SCHEME }?.lastPathSegment
+            val webSource = com.music.spotui.data.preferences.YtmAudioSourcePref.on &&
+                com.music.spotui.extensions.BuiltinAudioSources.YTM in com.music.spotui.extensions.BuiltinAudioSources.beforeAccount(
+                    com.music.spotui.extensions.Extensions.sourceLine(app.myspoti.extensions.Action.AUDIO_SOURCE))
+            if (extensionId != null && (webSource || ExtensionAudio.streamOf(extensionId.orEmpty())?.webVideoId != null ||
+                    com.music.spotui.data.preferences.LosslessWifiPref.on && !com.music.spotui.data.DataSaver.wifi)) {
+                // Validate before reading cached bytes: a new encoding must invalidate the old
+                // file identity before the cache supplies a FLAC header to an AAC decoder.
+                val permitted = ExtensionAudio.resolve(dataSpec.uri)
+                if (permitted == null || !com.music.spotui.data.preferences.LosslessWifiPref.allows(permitted))
+                    throw com.music.spotui.extensions.NoAudioException("No compressed source outside Wi-Fi")
+            }
             active = if (dataSpec.uri.scheme == ExtensionAudio.SCHEME)
                 (cache ?: cachedSource().also { c -> listeners.forEach(c::addTransferListener); cache = c })
             else plain
-            return active.open(dataSpec)
+            val length = active.open(dataSpec)
+            // A Live Radio station's answer (headers, address after redirects) is kept for its stats.
+            opened = if (active === plain) dataSpec.uri else null
+            if (active === plain) com.music.spotui.radio.RadioStreamInfo.opened(dataSpec.uri, active.uri, active.responseHeaders)
+            return length
         }
 
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int = active.read(buffer, offset, length)
+        /** What [active] was opened for, to count a station's bytes (null: not a network stream). */
+        private var opened: Uri? = null
+        private var extensionId: String? = null
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            extensionId?.let {
+                if (com.music.spotui.data.preferences.LosslessWifiPref.on && !com.music.spotui.data.DataSaver.wifi && !ExtensionAudio.allowed(it))
+                    throw com.music.spotui.extensions.NoAudioException("Lossless streaming is allowed on Wi-Fi only")
+            }
+            val n = active.read(buffer, offset, length)
+            opened?.let { com.music.spotui.radio.RadioStreamInfo.read(it, n) }
+            return n
+        }
         override fun getUri(): Uri? = active.uri
         override fun getResponseHeaders(): Map<String, List<String>> = active.responseHeaders
-        override fun close() = active.close()
+        override fun close() { opened = null; active.close() }
     }
 
     /** Encoded file identity, deliberately not the track-level analysis identity. */
@@ -98,20 +126,37 @@ object ExtStreamCache {
 
     private fun key(trackId: String) = "ext:$trackId"
 
+    /** True when the media cache already holds at least [minBytes] starting from byte 0 of [uri]. */
+    fun isCachedPrefix(context: Context, uri: Uri, minBytes: Long): Boolean {
+        if (uri.scheme != ExtensionAudio.SCHEME || minBytes <= 0L) return false
+        return runCatching {
+            SongPlayer.mediaCache(context.applicationContext).getCachedBytes(key(uri), 0L, minBytes) >= minBytes
+        }.getOrDefault(false)
+    }
+
     /**
-     * Reads the song at [uri] into the cache, up to half the media cache (a long FLAC is kept in
-     * part: its start, which is what a drop or a skip needs first). Blocking; [keepGoing] false
-     * stops it. Off a metered network only (the caller checks).
+     * Reads the song at [uri] into the cache, up to [maxBytes] (defaulting to half the media
+     * cache so a long FLAC keeps its start for instant transitions and network drops). Blocking;
+     * [keepGoing] false stops it. Returns newly written bytes.
      */
-    fun cacheAhead(context: Context, uri: Uri, keepGoing: () -> Boolean) {
-        if (uri.scheme != ExtensionAudio.SCHEME) return
-        val smart = com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
-        val cap = if (smart) C.LENGTH_UNSET.toLong() else com.music.spotui.data.AppStorage.mediaCacheLimit() / 2
+    fun cacheAhead(
+        context: Context,
+        uri: Uri,
+        maxBytes: Long = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2,
+        keepGoing: () -> Boolean,
+    ): Long {
+        if (uri.scheme != ExtensionAudio.SCHEME || maxBytes <= 0L) return 0L
+        val halfLimit = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2
+        val smart = com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile && maxBytes >= halfLimit
+        val cap = if (smart) C.LENGTH_UNSET.toLong() else minOf(maxBytes, halfLimit)
+        if (!smart && cap <= 0L) return 0L
         val spec = DataSpec.Builder().setUri(uri).setLength(cap).build()
         val trackKey = uri.lastPathSegment.orEmpty()
         var lastLen = 0L
         var lastCached = 0L
-        val writer = CacheWriter(cached(context).createDataSource(), spec, null) { requestLength, bytesCached, _ ->
+        var newlyCached = 0L
+        val writer = CacheWriter(cached(context).createDataSource(), spec, null) { requestLength, bytesCached, newBytesCached ->
+            if (newBytesCached > 0L) newlyCached += newBytesCached
             lastLen = if (requestLength > 0L) requestLength else 0L
             lastCached = bytesCached
             if (smart) {
@@ -131,5 +176,6 @@ object ExtStreamCache {
         } finally {
             watch.interrupt()
         }
+        return newlyCached
     }
 }

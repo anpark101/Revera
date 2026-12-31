@@ -507,15 +507,16 @@ private val GradientPairs = listOf(
     Color(0xFF81C784) to Color(0xFFF3A397),
 )
 
-internal fun tvSeedColors(seed: String): Pair<Color, Color> {
-    val (a, b) = GradientPairs[(seed.hashCode() and 0x7fffffff) % GradientPairs.size]
-    return lerp(a, Color.Black, 0.35f) to lerp(b, Color.Black, 0.62f)
+private val DarkGradientPairs = GradientPairs.map { (a, b) ->
+    lerp(a, Color.Black, 0.35f) to lerp(b, Color.Black, 0.62f)
 }
+private val SeedBrushes = DarkGradientPairs.map { (a, b) -> Brush.linearGradient(listOf(a, b)) }
 
-internal fun tvSeedBrush(seed: String): Brush {
-    val (a, b) = tvSeedColors(seed)
-    return Brush.linearGradient(listOf(a, b))
-}
+internal fun tvSeedColors(seed: String): Pair<Color, Color> =
+    DarkGradientPairs[(seed.hashCode() and 0x7fffffff) % DarkGradientPairs.size]
+
+internal fun tvSeedBrush(seed: String): Brush =
+    SeedBrushes[(seed.hashCode() and 0x7fffffff) % SeedBrushes.size]
 
 @Composable
 internal fun rememberTvTint(url: String, seed: String): Color =
@@ -532,8 +533,8 @@ internal fun TvBackdrop(imageUrl: String, seed: String, modifier: Modifier = Mod
                     model = imageUrl,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    requestBuilderTransform = { it.override(256, 256) },
-                    modifier = Modifier.fillMaxSize().alpha(0.24f).then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(48.dp) else Modifier),
+                    requestBuilderTransform = { it.override(128, 128) },
+                    modifier = Modifier.fillMaxSize().alpha(0.28f),
                 )
             }
             Box(

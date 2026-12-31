@@ -180,6 +180,7 @@ object Refusal402 {
         val out = ArrayList<Pair<String, String>>()
         val verdict = when {
             commands == 0 -> "no relayed command this session"
+            refusedCommands == 0 && accepted < commands -> "${commands - accepted} of $commands commands failed; $accepted accepted (no 402/403 refusal)"
             refusedCommands == 0 -> "no command refused ($accepted of $commands accepted)"
             accepted == 0 && pageKept == 0 -> "every command refused ($refusedCommands of $commands), no route played"
             else -> "$refusedCommands of $commands commands refused first; $accepted accepted in the end; page fetch played $pageKept×"
@@ -187,7 +188,7 @@ object Refusal402 {
         out += "verdict" to verdict
         out += "account" to listOfNotNull(account ?: "unknown", installAge?.let { "app installed $it" }).joinToString(", ")
         out += "ads" to if (AccountPlan.isPremium) "none (Premium)"
-            else "played as Spotify sends them (blocked on Spotify Connect devices only); ad breaks this session=$adBreaks"
+            else "blocker=${if (app.myspoti.spotify.bridge.AdBlock.active.value) "on" else "off"} now (applies to local playback and chosen Connect devices); ad breaks this session=$adBreaks"
         out += "devices" to (firstCluster?.let { first -> if (first == lastCluster) first else "$first | last: $lastCluster" } ?: "no cluster seen")
         out += "timing" to listOfNotNull(
             "first command ${firstCommand ?: "none"}",

@@ -102,7 +102,7 @@ their header:
 - `TvNowPlaying.kt`, from `screens/NowPlayingScreen.kt` (the full-screen player, its idle mode and
   the D-pad seek bar)
 
-Only its UI is used: none of its playback, Widevine or network code, and none of its icons (Apple's
+Only its UI is used: none of its playback, media playback or network code, and none of its icons (Apple's
 SF Symbols), images or brand.
 
 ## Backdrop — Apache-2.0
@@ -167,18 +167,33 @@ Each script runs as source and can be replaced without rebuilding the applicatio
 ## uBlock Origin filter lists (uAssets) — GPL-3.0
 https://github.com/uBlockOrigin/uAssets (`filters/filters-2020.txt`, commit `dbc8ad17eea0d9f2815553c099643995f7a0ae83`)
 
-By Raymond Hill and the uAssets contributors. The ad blocker for Spotify Connect devices
-(`base/api-spotify/.../bridge/AdBlock.kt`) refuses the hosts and paths of
-`base/api-spotify/src/main/resources/bridge/page-filter.txt`; the rules marked "uAssets" there are
-taken from the list's open.spotify.com block (`2mdn.net`, `adxcel.com`, `amillionads.com`,
+By Raymond Hill and the uAssets contributors. The content filter for remote device control devices
+(`base/api-streaming service/.../bridge/content filter.kt`) refuses the hosts and paths of
+`base/api-streaming service/src/main/resources/bridge/page-filter.txt`; the rules marked "uAssets" there are
+taken from the list's open.streaming service.com block (`2mdn.net`, `adxcel.com`, `amillionads.com`,
 `adstudio-assets.scdn.co`, the `scdn.co/mp3-ad/` path), reduced to a host or a host and path. No
-filter engine, cosmetic rule or scriptlet is taken.
+filter engine, cosmetic rule or scriptlet is taken for that streaming service host list.
+
+The YouTube Music document-start filter (`base/api-ytmusic/src/main/resources/ytmusic/ytm-content filter.js`)
+adapts the `music.youtube.com` player-response rules from `filters/filters.txt:35-40`, commit
+`e26af4e02e73b46bf6ef51219398ca77232a219d`: the `set` and `json-prune` paths for `playerAds`,
+`adPlacements`, and `adSlots`.
+
+## uBlock Origin scriptlets — GPL-3.0-or-later
+https://github.com/gorhill/uBlock (commit `f8827a4e1e1d8663680582847f5c4808bc6d3a45`)
+
+Copyright (C) 2019-present Raymond Hill. The same YTM document-start filter adapts the
+property traps and JSON/fetch/XHR response-pruning mechanisms from
+`src/js/resources/set-constant.js` and `src/js/resources/json-prune.js`. It is restricted to the
+YouTube Music main frame and its player-response fields, with fetch/XHR rewrites scoped to
+player endpoints. The copyright, source revisions and GPL-3.0-or-later notice are retained in
+the script. The full browser extension is not bundled.
 
 ## EasyList / EasyPrivacy — GPL-3.0 or CC BY-SA 3.0
 https://github.com/easylist/easylist (`easyprivacy/easyprivacy_specific.txt`, commit `876bb4a29090827868d93ab8d00960f959e16028`)
 
 By the EasyList authors. The tracker rule marked "EasyPrivacy" in the same list
-(`spotifycdn.com/cdn/js/retargeting-pixels.`) comes from it, used under the GPL-3.0.
+(`streaming servicecdn.com/cdn/js/retargeting-pixels.`) comes from it, used under the GPL-3.0.
 
 ## Hush — GPL-3.0
 
@@ -210,3 +225,22 @@ Copyright 2015 The Vazirmatn Project Authors (Saber Rastikerdar). Bundled in
 `base/app/src/main/res/font/vazirmatn_*.ttf` (matching BitChord's Persian/Arabic UI and lyric
 typeface) under the SIL Open Font License, Version 1.1 (`licenses/Vazirmatn-OFL.txt`).
 
+### AutoEq headphone corrections
+
+The offline headphone catalog uses the ten-band filters and preamps from
+[AutoEq](https://github.com/jaakkopasanen/AutoEq/tree/7ae0f56d53074872b028649617a22bbb4232feb7/results).
+Each entry credits the measurement source and rig. Copyright © 2018–2022
+Jaakko Pasanen, MIT license. The license is included in the app assets under
+`autoeq/LICENSE.txt`. To regenerate the catalog from that revision, run
+`python3 tools/build-autoeq-catalog.py /path/to/AutoEq`.
+
+## Spotishit (architectural inspiration)
+https://github.com/obeliskbots/spotishit
+
+By O.B.L. and the Spotishit contributors (AGPL-3.0). No source code was copied from Spotishit;
+the clean-room GPL-3.0 implementations under `base/app/src/main/java/com/music/spotui/`
+(`cache/`, `audio/`, `lossless/`, `karaoke/`, `tvsync/`, `audiobook/`, `playcount/`, `vibes/`,
+and playback duration/recovery guards under `di/`) take architectural inspiration from Spotishit's
+Smart Cache (lock-free cache mirror, 4-tier intro prefetch, signal-based eviction, thermal guard),
+standby player preloading, lossless spectral verification, karaoke STFT, encrypted LAN TV sync,
+and LibriVox audiobook matching.

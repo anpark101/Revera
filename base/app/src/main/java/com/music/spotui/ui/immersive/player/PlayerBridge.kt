@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -30,6 +31,7 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.navigation.PlayerSheet
 import com.music.spotui.ui.screens.SmartShuffle
 import com.music.spotui.ui.screens.nowPlayingSong
+import com.music.spotui.ui.screens.openNowPlayingAlbum
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -130,7 +132,7 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
     val album = vm.currentSongAlbum.value
     val playing = vm.currentSongPlayingState.value
     val songId = vm.currentSongId.value
-    val liked = vm.likeState.value
+    val liked = com.music.spotui.radio.RadioPlayer.likedOr(vm.likeState.value)
     val shuffle = vm.shuffleState.value
     val smart = SmartShuffle.on.value != null && SmartShuffle.on.value == np.contextUri
     val smartScope = rememberCoroutineScope()
@@ -158,6 +160,7 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
     // The words follow what is heard: the song going out until half way through a crossfade.
     val blend = com.music.spotui.ui.components.rememberSongBlend()
     val outgoing = blend?.takeIf { it.outgoingWords }
+    val outgoingTrack by rememberUpdatedState(outgoing?.song?.track)
     val mixCue = com.music.spotui.ui.components.rememberMixCue()
     val mixPulse = com.music.spotui.ui.components.rememberMixPulse(mixCue)
     val state = ImmersivePlayerState(
@@ -227,12 +230,13 @@ fun rememberImmersivePlayer(navController: NavController): ImmersivePlayerBridge
             },
             cycleRepeat = { SongPlayer.cycleRepeat() },
             toggleLike = {
-                val on = !vm.likeState.value
+                val on = !com.music.spotui.radio.RadioPlayer.likedOr(vm.likeState.value)
                 vm.updateLikeState(on)
-                if (on) Toast.makeText(context, context.getString(R.string.immersive_player_added_to_liked), Toast.LENGTH_SHORT).show()
+                if (on && !com.music.spotui.di.YtmRuntime.chosen && com.music.spotui.radio.RadioPlayer.current() == null)
+                    Toast.makeText(context, context.getString(R.string.immersive_player_added_to_liked), Toast.LENGTH_SHORT).show()
             },
             openAlbum = {
-                com.music.spotui.ui.screens.openNowPlayingAlbum(vm, vm.currentSongSinger.value, smartScope) { navController.navigate(it) }
+                openNowPlayingAlbum(vm, vm.currentSongSinger.value, smartScope, outgoingTrack) { navController.navigate(it) }
             },
             openArtist = {
                 vm.goToArtist(SongPlayer.currentTrackId, vm.currentSongSinger.value) { route -> navController.navigate(route) }

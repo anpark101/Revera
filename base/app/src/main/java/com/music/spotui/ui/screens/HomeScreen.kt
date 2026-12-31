@@ -95,9 +95,10 @@ fun HomeScreen(navController: NavController){
     val home by homeViewModel.home.collectAsState()
 
     Surface(
+        color = com.music.spotui.ui.theme.PageFill,
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(AppBackground.toArgb()))
+            .background(com.music.spotui.ui.theme.PageFill)
     ) {
         val feed = (home as? Response.Success)?.data
         val hasFeed = feed != null && feed.sections.isNotEmpty()
@@ -147,23 +148,24 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
     // With podcasts off, their shows and episodes leave the feed (and a section left empty goes).
     // Kept between recompositions: a new list for every one of them would restart the rows below.
     val hideDj = com.music.spotui.data.preferences.HideDjPref.hidden
+    val audiobooksShown = !com.music.spotui.data.preferences.HideAudiobooksPref.on
     val podcastsShown = com.music.spotui.data.api.Features.PODCASTS
-    androidx.compose.runtime.LaunchedEffect(podcastsShown, facet) {
+    androidx.compose.runtime.LaunchedEffect(podcastsShown, audiobooksShown, facet) {
         val parent = com.music.spotui.data.entity.HomeSubChips.parentOf(facet) ?: facet
-        if (!podcastsShown && (parent == "podcasts-chip" || parent == "audiobooks-chip")) {
+        if ((!podcastsShown && parent == "podcasts-chip") || (!audiobooksShown && parent == "audiobooks-chip")) {
             onFacet("")
         }
     }
-    val sections = remember(feed, hideDj, podcastsShown) {
+    val sections = remember(feed, hideDj, podcastsShown, audiobooksShown) {
         val all = feed.sections.withoutPodcastShows()
-        if (hideDj) all.withoutDj() else all
+        if (hideDj && feed.provider == "spotify") all.withoutDj() else all
     }
-    val gridSection = remember(sections) { sections.firstOrNull()?.takeIf { it.title.isBlank() } }
+    val gridSection = remember(sections) { sections.firstOrNull()?.takeIf { it.title.isBlank() && !it.speedDial } }
     val carousels = remember(sections, gridSection) { if (gridSection != null) sections.drop(1) else sections }
     val carouselKeys = remember(carousels) { uniqueKeys(carousels.map { it.title }) }
     // Liked Songs leads the shortcuts when Spotify's grid does not carry it.
     val likedName = stringResource(R.string.collection_liked_songs_title)
-    val shortcuts = remember(gridSection, sections, facet, likedName) { homeShortcuts(gridSection?.items, sections.isEmpty(), facet, likedName) }
+    val shortcuts = remember(gridSection, sections, facet, likedName, feed.provider) { homeShortcuts(gridSection?.items, sections.isEmpty(), facet, likedName, includeLiked = feed.provider == "spotify") }
     // The shortcuts at the top load in the background, ready before a tap.
     androidx.compose.runtime.LaunchedEffect(shortcuts) { prefetchHomeShortcuts(shortcuts) }
 
@@ -178,42 +180,53 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
         }
     }
 
+    val headerScrim = remember(AppBackground) {
+        val bg = Color(AppBackground.toArgb())
+        Brush.verticalGradient(
+            0f to bg,
+            0.55f to bg.copy(alpha = 0.85f),
+            1f to Color.Transparent,
+        )
+    }
+
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace()),
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(AppBackground.toArgb()))
+            .background(com.music.spotui.ui.theme.PageFill)
     ) {
         // Sticky filter row: content scrolls underneath it, like the official app.
-        stickyHeader {
+        stickyHeader(key = "home_header", contentType = "header") {
             // Fade (not a solid band): opaque under the status bar, transparent at the bottom.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color(AppBackground.toArgb()),
-                            0.55f to Color(AppBackground.toArgb()).copy(alpha = 0.85f),
-                            1f to Color.Transparent,
-                        )
-                    )
+                    .background(headerScrim)
                     .statusBarsPadding()
                     .padding(bottom = 10.dp)
             ) {
-                HomeHeaderRow(navController, facet, onFacet)
+                HomeHeaderRow(navController, facet, feed.facets, onFacet)
             }
         }
         shortcuts?.let { tiles ->
-            item {
+            item(key = "home_shortcuts", contentType = "shortcuts") {
                 HomeShortcutGrid(navController, tiles)
             }
         }
-        items(carousels.size, key = { carouselKeys[it] }) { i ->
-            HomeFeedSection(navController, carousels[i])
+        items(
+            count = carousels.size,
+            key = { carouselKeys[it] },
+            contentType = { if (carousels[it].speedDial) "speed_dial" else "carousel" },
+        ) { i ->
+            val section = carousels[i]
+            if (section.speedDial) com.music.spotui.ui.components.HomeSpeedDial(section, AppText) { onHomeItemClick(navController, it) }
+            else HomeFeedSection(navController, section)
         }
         // Sections from extensions (home.sections), after Spotify's own, each under its extension's name.
-        item { com.music.spotui.extensions.ExtensionBlocks(app.myspoti.extensions.Hook.HOME, app.myspoti.extensions.Surface.HOME, "{}") }
+        item(key = "home_extensions", contentType = "extensions") {
+            com.music.spotui.extensions.ExtensionBlocks(app.myspoti.extensions.Hook.HOME, app.myspoti.extensions.Surface.HOME, "{}")
+        }
     }
 }
 
@@ -221,7 +234,7 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
  *  official app's profile drawer), then the filter pills — one single row. */
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-private fun HomeHeaderRow(navController: NavController, facet: String, onFacet: (String) -> Unit) {
+private fun HomeHeaderRow(navController: NavController, facet: String, facets: List<com.music.spotui.data.entity.HomeFacet> = emptyList(), onFacet: (String) -> Unit) {
     var showProfile by remember { androidx.compose.runtime.mutableStateOf(false) }
     if (showProfile) ProfileSheet(onOpen = { route -> showProfile = false; navController.navigate(route) }) { showProfile = false }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -291,11 +304,16 @@ private fun HomeHeaderRow(navController: NavController, facet: String, onFacet: 
                 "podcasts-chip" to stringResource(R.string.ad_category_title_podcasts),
                 "audiobooks-chip" to stringResource(R.string.audiobooks_title),
             )
-            if (facet.isEmpty()) {
+            if (com.music.spotui.di.YtmRuntime.chosen) {
+                HomePill(stringResource(R.string.filter_chip_all_label), selected = facet.isEmpty()) { onFacet("") }
+                facets.forEach { chip -> HomePill(chip.label, selected = chip.id == facet) { onFacet(chip.id) } }
+            } else if (facet.isEmpty()) {
                 HomePill(stringResource(R.string.filter_chip_all_label), selected = true) {}
                 HomePill(labels.getValue("music-chip")) { onFacet("music-chip") }
-                if (com.music.spotui.data.api.Features.PODCASTS) {
+                if (com.music.spotui.data.api.Features.PODCASTS && !com.music.spotui.di.YtmRuntime.chosen) {
                     HomePill(labels.getValue("podcasts-chip")) { onFacet("podcasts-chip") }
+                }
+                if (!com.music.spotui.data.preferences.HideAudiobooksPref.on) {
                     HomePill(labels.getValue("audiobooks-chip")) { onFacet("audiobooks-chip") }
                 }
             } else {
@@ -353,8 +371,9 @@ private fun HomePill(label: String, selected: Boolean = false, shape: androidx.c
 private fun HomeShortcutGrid(navController: NavController, items: List<HomeItem>) {
     // Large windows: more tiles per row (two on phones).
     val cols = com.music.spotui.ui.components.windowSize().columns(2, 280.dp)
+    val rows = remember(items, cols) { items.chunked(cols) }
     Column(modifier = Modifier.padding(8.dp, 4.dp)) {
-        items.chunked(cols).forEach { rowItems ->
+        rows.forEach { rowItems ->
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
@@ -421,7 +440,11 @@ private fun HomeFeedSection(navController: NavController, section: HomeSection) 
     )
     val keys = remember(section) { uniqueKeys(section.items.map { it.name + "|" + it.imageUrl }) }
     LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp)) {
-        items(section.items.size, key = { keys[it] }) { i ->
+        items(
+            count = section.items.size,
+            key = { keys[it] },
+            contentType = { if (section.items[it] is HomeItem.Artist) "artist_card" else "media_card" },
+        ) { i ->
             HomeFeedCard(section.items[i]) { onHomeItemClick(navController, section.items[i]) }
         }
     }
@@ -432,6 +455,7 @@ private fun HomeFeedSection(navController: NavController, section: HomeSection) 
 private fun HomeFeedCard(item: HomeItem, onClick: () -> Unit) {
     val isArtist = item is HomeItem.Artist
     val subtitle = when (item) {
+        is HomeItem.Song -> item.song.singer
         is HomeItem.Album -> item.subtitle
         is HomeItem.Playlist -> item.subtitle
         is HomeItem.Artist -> stringResource(R.string.artist_subtitle)

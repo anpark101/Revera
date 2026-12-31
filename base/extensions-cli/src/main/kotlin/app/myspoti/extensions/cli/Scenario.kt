@@ -50,6 +50,7 @@ internal fun hookInput(hook: Hook, track: TrackInfo, opts: Map<String, String>):
     Hook.LYRICS_ROMANIZE -> opts["text"]?.let { text -> Romanize.request(track, opts["language"], Romanize.wanted(text.lines(), { it }, { false })) }
     Hook.DOWNLOAD_SOURCE -> DownloadQuery.toJson(track, opts["quality"] ?: "cd")
     Hook.AUDIO_SOURCE -> AudioQuery.toJson(track, opts["ahead"] == "true")
+    Hook.ARTWORK -> app.myspoti.extensions.Artwork.request(opts["slot"] ?: "artist-logo", track.uri, opts["name"] ?: track.artist, track.artist, opts["originalUrl"])
     Hook.SEARCH -> buildJsonObject { put("query", opts["query"] ?: track.title) }.toString()
     Hook.MENU -> buildJsonObject {
         put("kind", opts["kind"] ?: "track"); put("uri", track.uri); put("title", track.title); put("subtitle", track.artist)
@@ -73,6 +74,7 @@ internal fun classify(hook: Hook, raw: String?, name: String): Outcome = try {
             Hook.AUDIO_SOURCE -> if (AudioStream.parse(raw) != null) Outcome.Found else Outcome.NotFound
             Hook.DOWNLOAD_SOURCE -> if (DownloadFile.parseList(raw).isNotEmpty()) Outcome.Found else Outcome.NotFound
             Hook.LYRICS -> if (LyricsResult.parse(raw, name) != null) Outcome.Found else Outcome.NotFound
+            Hook.ARTWORK -> if (app.myspoti.extensions.Artwork.parse(raw) != null) Outcome.Found else Outcome.NotFound
             Hook.LYRICS_ROMANIZE -> if (Romanize.parse(raw).isNotEmpty()) Outcome.Found else Outcome.NotFound
             else -> Outcome.Found
         }

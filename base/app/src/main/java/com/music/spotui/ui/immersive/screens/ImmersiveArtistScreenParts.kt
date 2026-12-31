@@ -103,11 +103,13 @@ private fun LazyListState.headerTop(artHeightPx: Float): Float =
 @Composable
 internal fun ArtistBackdrop(
     imageUrl: String?,
+    replacement: java.io.File? = null,
     artHeight: Dp,
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
-    val model = spotifyImageUrl(imageUrl)
+    val original = spotifyImageUrl(imageUrl)
+    val model: Any? = replacement ?: original
     val artHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { artHeight.toPx() }
     val softenFoot = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     Box(modifier.clipToBounds()) {
@@ -121,6 +123,9 @@ internal fun ArtistBackdrop(
             if (model != null) {
                 GlideImage(
                     model = model,
+                    failure = com.bumptech.glide.integration.compose.placeholder {
+                        GlideImage(model = original, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+                    },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.matchParentSize(),

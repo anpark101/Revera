@@ -21,12 +21,12 @@ android {
     namespace = "app.myspoti.wear"
     compileSdk = 37
 
-    val version = (findProperty("appVersionName") as String?) ?: "1.0.10"
+    val version = rootProject.extra["reveraVersionName"] as String
     defaultConfig {
         applicationId = if (automixLab) "app.revera.automixlab" else "app.revera.dev"
         minSdk = 30
         targetSdk = 36
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 100010
+        versionCode = rootProject.extra["reveraVersionCode"] as Int
         versionName = version
     }
     signingConfigs {
@@ -60,13 +60,28 @@ android {
         }
     }
     buildTypes {
+        debug {
+            versionNameSuffix = "+${rootProject.extra["reveraGitCommit"]}"
+        }
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
         }
     }
     buildFeatures { compose = true }
+    packaging {
+        resources {
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "META-INF/INDEX.LIST",
+                "META-INF/DEPENDENCIES",
+                "**/*.proto",
+            )
+        }
+    }
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
@@ -109,6 +124,10 @@ androidComponents {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose-stability.conf"))
+}
+
 dependencies {
     implementation(project(":engine-android"))
     // The listen mirror on the watch: the sync's rules on the native engine (EngineSyncPage).
@@ -138,6 +157,8 @@ dependencies {
     implementation("com.google.android.horologist:horologist-images-coil:0.8.4-alpha")
     // Refresh only; the two other icons are drawn in WatchIcons (the extended set is ~60 MB).
     implementation("androidx.compose.material:material-icons-core:1.7.8")
+    // Installs bundled Compose/Wear/ExoPlayer Baseline Profiles on sideloaded watch builds.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     // Screenshots of the watch screen on the computer (WatchScreenshotTest): Robolectric draws them, Roborazzi saves them.
     testImplementation("junit:junit:4.13.2")

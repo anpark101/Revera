@@ -423,6 +423,7 @@ fun TvApp() {
                                 when (currentTab) {
                                     TvTab.Home -> TvHome(
                                         onOpen = pushDetail,
+                                        onPlayed = onPlayed,
                                         firstFocus = homeFirstFocus,
                                         onLongPressSong = openSongMenu,
                                     )
@@ -688,131 +689,23 @@ internal fun TvFrame(tab: TvTab, onSelect: (TvTab) -> Unit, page: @Composable ()
 @Composable
 private fun TvHome(
     onOpen: (TvPage) -> Unit,
+    onPlayed: () -> Unit = {},
     firstFocus: FocusRequester = remember { FocusRequester() },
-    @Suppress("UNUSED_PARAMETER") onLongPressSong: ((SongsModel) -> Unit)? = null,
+    onLongPressSong: ((SongsModel) -> Unit)? = null,
 ) {
     val vm: HomeViewModel = viewModel()
     val home by vm.home.collectAsState()
-    val feed = (home as? Response.Success)?.data
-    when {
-        feed == null && home is Response.Loading -> TvShelvesLoading()
-        feed == null -> TvErrorState(message = stringResource(R.string.home_error), onRetry = { vm.retry() })
-        else -> TvHomeShelves(
-            greeting = feed.greeting,
-            feedSections = feed.sections,
-            firstFocus = firstFocus,
-            autoFocusContent = false,
-            onOpen = onOpen,
-        )
-    }
-}
-
-@Composable
-internal fun TvHomeShelves(
-    greeting: String,
-    feedSections: List<HomeSection>,
-    firstFocus: FocusRequester = remember { FocusRequester() },
-    autoFocusContent: Boolean = true,
-    onOpen: (TvPage) -> Unit,
-) {
-    val likedName = stringResource(R.string.collection_liked_songs_title)
-    val homeName = stringResource(R.string.navigationbar_musicappitems_home_title)
-    val sections = remember(feedSections, likedName) {
-        feedSections.withoutDj()
-            .map { s -> s.copy(items = s.items.filter { it.page(likedName) != null }) }
-            .filter { it.items.isNotEmpty() }
-    }
-    val state = rememberLazyListState()
-    TvChromeScrollEffect(state)
-
-    ProvideTvFeedScrolling(anchor = TvDimensions.ContentTop + 6.dp) {
-        LazyColumn(
-            state = state,
-            contentPadding = PaddingValues(top = TvDimensions.ContentTop + 6.dp, bottom = 44.dp),
-            verticalArrangement = Arrangement.spacedBy(TvDimensions.ShelfSpacing),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            itemsIndexed(
-                items = sections,
-                key = { i, s -> "$i:${s.title}" },
-                contentType = { i, _ -> if (i == 0) "picks" else "shelf" },
-            ) { shelfIndex, section ->
-                val title = section.title.ifBlank {
-                    if (shelfIndex == 0) greeting.ifBlank { "Top Picks for You" } else homeName
-                }
-                val isPicks = shelfIndex == 0
-                val allArtists = !isPicks && section.items.all { it is HomeItem.Artist }
-
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    TvShelfTitle(title = title)
-                    TvRow(
-                        items = section.items,
-                        key = { item -> "${item.name}:${item.imageUrl}" },
-                    ) { itemIndex, item ->
-                        val page = item.page(likedName) ?: return@TvRow
-                        val focusMod = if (shelfIndex == 0 && itemIndex == 0) Modifier.focusRequester(firstFocus) else Modifier
-                        when {
-                            isPicks -> TvCard(
-                                title = item.name,
-                                subtitle = item.subtitleText().ifBlank { null },
-                                artworkUrl = item.imageUrl,
-                                cardWidth = 163.dp,
-                                onClick = { onOpen(page) },
-                                modifier = focusMod,
-                            )
-                            allArtists || item is HomeItem.Artist -> TvLockup(
-                                title = item.name,
-                                subtitle = null,
-                                artworkUrl = item.imageUrl,
-                                circle = true,
-                                width = 120.dp,
-                                onClick = { onOpen(page) },
-                                modifier = focusMod,
-                            )
-                            else -> TvLockup(
-                                title = item.name,
-                                subtitle = item.subtitleText().ifBlank { null },
-                                artworkUrl = item.imageUrl,
-                                width = 131.dp,
-                                onClick = { onOpen(page) },
-                                modifier = focusMod,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (autoFocusContent) {
-        LaunchedEffect(sections.isNotEmpty()) {
-            if (sections.isNotEmpty()) runCatching { delay(80); firstFocus.requestFocus() }
-        }
-    }
-}
-
-private fun HomeItem.page(likedName: String): TvPage? = when (this) {
-    is HomeItem.Album -> if (id.isBlank()) null else TvPage.Songs(
-        LibraryEntry(id, name, artists.ifBlank { subtitle }, imageUrl, isPlaylist = false, uri = "spotify:album:$id"),
+    TvHomeContent(
+        home = home,
+        onRetry = vm::retry,
+        onSong = { song, queue ->
+            if (playTvSong(song, null, queue)) onPlayed()
+        },
+        onOpen = onOpen,
+        firstFocus = firstFocus,
+        autoFocusContent = false,
+        onLongPressSong = onLongPressSong,
     )
-    is HomeItem.Playlist -> when {
-        id == Api.HomeCache.LIKED_SONGS_ID -> TvPage.Songs(
-            LibraryEntry("collection", likedName, "", imageUrl, isPlaylist = true, uri = TvLikedUri),
-        )
-        id.isNotBlank() -> TvPage.Songs(
-            LibraryEntry(id, name, subtitle, imageUrl, isPlaylist = true, uri = "spotify:playlist:$id"),
-        )
-        else -> null
-    }
-    is HomeItem.Artist -> if (id.isBlank()) null else TvPage.Artist(id, name)
-    is HomeItem.Show -> if (id.isBlank() || isEpisode || !Features.PODCASTS) null else TvPage.Show(uri.ifBlank { id }, name)
-}
-
-private fun HomeItem.subtitleText(): String = when (this) {
-    is HomeItem.Album -> artists.ifBlank { subtitle }
-    is HomeItem.Playlist -> subtitle
-    is HomeItem.Show -> subtitle
-    is HomeItem.Artist -> ""
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1805,7 +1698,9 @@ private fun LibraryEntry.page(): TvPage = when {
 
 internal fun formatMs(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
-    return "%d:%02d".format(s / 60, s % 60)
+    val m = s / 60
+    val sec = s % 60
+    return if (sec < 10) "$m:0$sec" else "$m:$sec"
 }
 
 internal fun playTvSong(song: SongsModel, contextUri: String?, songs: List<SongsModel>): Boolean {

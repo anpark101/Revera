@@ -114,7 +114,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import app.myspoti.host.android.MyspotiRuntime
 
 private val SpotifyGreen: Color get() = com.music.spotui.ui.theme.AppAccent
-private val PageBackground: Color get() = com.music.spotui.ui.theme.AppBackground
+private val PageBackground: Color get() = com.music.spotui.ui.theme.PageFill
 
 /** Album / playlist page, loaded by Spotify id and laid out like the official app. */
 class ContextViewModel(
@@ -175,7 +175,7 @@ class ContextViewModel(
                         recent[key] = shown
                         // The hearts are known before the page opens.
                         val p = shown.data
-                        if (p.type != "liked" && p.type != "liked-artist") SongPlayer.libraryContains(
+                        if (!p.uri.startsWith("ytmusic:") && p.type != "liked" && p.type != "liked-artist") SongPlayer.libraryContains(
                             p.tracks.mapNotNull { s -> s.spotifyTrackId.takeIf { it.isNotBlank() }?.let { "spotify:track:$it" } } + p.uri)
                         // The header's cover (the big one) is on storage before the page draws it.
                         if (p.coverUri.startsWith("http") && !com.music.spotui.data.DataSaver.metered)
@@ -272,18 +272,21 @@ class ContextViewModel(
         val pending = inflight[key]
         viewModelScope.launch(Dispatchers.IO) {
             // Touched a moment ago: join that look-up instead of sending a second one.
-            if (pending != null && _page.value !is Response.Success) {
-                runCatching { pending.await() }
-                recent[key]?.let { _page.value = it }
-            }
             // Fetched ahead (PagePrefetch) or opened before, on storage: shown whole at once.
             var fromDisk = false
             // A list downloaded as a whole opens offline: its kept page, the network refreshing it behind.
-            val offlineUri = when (type) { "album", "playlist" -> "spotify:$type:$id"; "liked" -> "spotify:collection:tracks"; else -> null }
+            val youtubeMusic = id.startsWith("ytmusic:") || (type == "liked" && com.music.spotui.di.YtmRuntime.chosen)
+            val offlineUri = if (youtubeMusic) {
+                if (type == "liked") com.music.spotui.data.api.YtmScreens.LIKED_MUSIC_URI else id
+            } else when (type) { "album", "playlist" -> "spotify:$type:$id"; "liked" -> "spotify:collection:tracks"; else -> null }
             if (_page.value !is Response.Success && offlineUri != null)
                 com.music.spotui.data.offline.OfflineCollections.offlinePage(offlineUri)?.let { fromDisk = true; _page.value = Response.Success(it) }
-            if (_page.value !is Response.Success && type == "playlist")
+            if (!youtubeMusic && _page.value !is Response.Success && type == "playlist")
                 com.music.spotui.data.api.ScreenCache.page(id).read()?.let { fromDisk = true; _page.value = Response.Success(it) }
+            if (pending != null && _page.value !is Response.Success && com.music.spotui.data.NetworkStatus.awaitOnline()) {
+                runCatching { pending.await() }
+                recent[key]?.let { _page.value = it }
+            }
             val force = fresh.also { fresh = false }
             val flow = when (type) {
                 "album" -> api.getAlbumPage(id)
@@ -293,7 +296,7 @@ class ContextViewModel(
                 else -> api.getPlaylistPage(id, force = force)
             }
             // Liked Songs: a like or unlike anywhere puts the list right at once.
-            if (type == "liked") {
+            if (type == "liked" && !youtubeMusic) {
                 fun show(songs: List<SongsModel>) {
                     val current = (_page.value as? Response.Success)?.data ?: return
                     val updated = Response.Success(current.copy(
@@ -351,6 +354,7 @@ class ContextViewModel(
     }
 
     private fun refreshSaved(p: ContextPageModel) = viewModelScope.launch {
+        if (p.uri.startsWith("ytmusic:")) return@launch
         if (p.type == "liked" || p.type == "liked-artist") {
             // Everything here is liked by definition.
             savedUris.value = p.tracks.map { "spotify:track:${it.spotifyTrackId}" }.toSet()
@@ -425,6 +429,7 @@ class ContextViewModel(
     }
 
     fun toggleContextSaved(p: ContextPageModel) {
+        if (p.uri.startsWith("ytmusic:")) return
         val on = !(SongPlayer.library[p.uri] ?: contextSaved.value)
         com.music.spotui.di.Haptics.toggle(on)
         contextSaved.value = on
@@ -513,6 +518,10 @@ class ContextViewModel(
     private var playedSort = TrackOrder()
 
     fun play(p: ContextPageModel, song: SongsModel, sort: TrackOrder = TrackOrder(), forceOrder: Boolean = false) {
+        if (com.music.spotui.di.YtmRuntime.chosen && song.url.startsWith("catalog:ytmusic:track:")) {
+            com.music.spotui.di.YtmWebPlayback.start(song.url, sort.apply(p.tracks), p.uri, p.name, shuffle = state.shuffle.value)
+            return
+        }
         playedSort = sort
         // Local files of the playlist (Spotify holds their tags only): one found on this device
         // plays from there, with the other such files of the list; one not found cannot play,
@@ -522,6 +531,11 @@ class ContextViewModel(
         val limited = com.music.spotui.data.DataSaver.active || !store.isOnline(app)
         if (!limited && SongPlayer.activeDevice.value != null && !com.music.spotui.data.local.LocalFileMatch.run { song.isDeviceFile || song.isUnmatchedLocal }) {
             playOnSpotify(p, song, sort, forceOrder)
+            return
+        }
+        val orderedDownloads = sort.apply(p.tracks)
+        if (SongPlayer.activeDevice.value == null && com.music.spotui.di.MixedPlaylistQueue.hasDownloads(orderedDownloads)) {
+            com.music.spotui.di.MixedPlaylistQueue.start(orderedDownloads, song, state.shuffle.value, p.name, p.uri)
             return
         }
         with(com.music.spotui.data.local.LocalFileMatch) {
@@ -745,6 +759,9 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     savedInSong?.let { sel ->
         com.music.spotui.ui.components.SavedInSheet(song = sel, context = context, onDismiss = { savedInSong = null })
     }
+    androidx.compose.runtime.LaunchedEffect(p.uri) {
+        if (p.uri.startsWith("ytmusic:")) com.music.spotui.di.YtmRuntime.account.home.version.drop(1).collect { vm.reload() }
+    }
     menuSong?.let { sel ->
         val inPlaylist = p.type == "playlist"
         val canRemove = inPlaylist && vm.editableContext.value
@@ -843,12 +860,15 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
             )
         },
     ) {
+    val headerBg = remember(tint, com.music.spotui.ui.theme.PageFade) {
+        Brush.verticalGradient(listOf(headerTint(tint, 0.25f), com.music.spotui.ui.theme.PageFade))
+    }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(revealPull)) {
-        item {
+        item(key = "context_header", contentType = "header") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(headerTint(tint, 0.25f), PageBackground)))
+                    .background(headerBg)
                     .statusBarsPadding()
             ) {
                 Box(
@@ -883,7 +903,12 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 }
                 val details: @Composable () -> Unit = {
                     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        com.music.spotui.ui.components.FitText(p.name, fontSize = 26.sp, minSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                        val albumLogo = if (p.type == "album") com.music.spotui.ui.components.rememberPageArtwork(
+                            app.myspoti.extensions.Artwork.ALBUM_LOGO, p.uri, p.name, p.ownerName) else null
+                        com.music.spotui.ui.components.PageArtworkTitle(albumLogo, p.name) {
+                            com.music.spotui.ui.components.FitText(p.name, fontSize = 26.sp, minSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2,
+                                fontFamily = if (p.type == "album") com.music.spotui.data.preferences.HeaderFontPref.family(com.music.spotui.data.preferences.HeaderFontPref.Kind.ALBUM) else null)
+                        }
                         if (p.description.isNotBlank()) {
                             Spacer(Modifier.height(8.dp))
                             Text(com.music.spotui.ui.components.rememberLinkedText(p.description, com.music.spotui.ui.theme.AppAccent), color = AppText.copy(alpha = 0.7f), fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -989,9 +1014,12 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                             // Once per list, not at every redraw of the header (6000 songs, mapped each time).
                             val ids = remember(p.tracks) { p.tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() }.distinct() }
                             // Songs with no matching recording count as settled: the list can still be removed.
-                            val downloadedCount = ids.count {
-                                com.music.spotui.data.offline.OfflineStore.isDownloaded(it) ||
-                                    com.music.spotui.data.offline.OfflineStore.status[it] == com.music.spotui.data.offline.OfflineStatus.Unavailable
+                            val downloadedCount = p.tracks.distinctBy { it.spotifyTrackId }.count { song ->
+                                val id = song.spotifyTrackId
+                                id.isNotBlank() && (
+                                    com.music.spotui.data.offline.OfflineStore.playbackStatus(song) == com.music.spotui.data.offline.OfflineStatus.Done ||
+                                        com.music.spotui.data.offline.OfflineStore.status[id] is com.music.spotui.data.offline.OfflineStatus.Unavailable
+                                    )
                             }
                             val busy = ids.any {
                                 val st = com.music.spotui.data.offline.OfflineStore.status[it]
@@ -1026,7 +1054,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                                         .size(24.dp),
                                 )
                             }
-                            if (p.type == "playlist" || (onSpotify && (p.type == "album" || p.type == "liked" || p.type == "liked-artist"))) {
+                            if (onSpotify && p.type in setOf("playlist", "album", "liked", "liked-artist")) {
                                 Icon(Icons.Default.MoreVert, stringResource(R.string.content_description_context_menu), tint = AppText.copy(alpha = 0.8f),
                                     modifier = Modifier.size(com.music.spotui.ui.components.MinTouch).pressable(0.9f) { if (p.type == "playlist") playlistMenu = true else albumMenu = true }
                                         .wrapContentSize().size(26.dp))
@@ -1209,13 +1237,13 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         }
         // While a song is moved: the rows in the order under the finger.
         val (listed, keys) = drag.order?.takeIf { reordering }?.let { o -> o to o.map(PlaylistReorder::key) } ?: shown
-        itemsIndexed(listed, key = { i, _ -> keys[i] }) { _, song ->
+        itemsIndexed(listed, key = { i, _ -> keys[i] }, contentType = { _, _ -> "track_row" }) { _, song ->
             com.music.spotui.ui.components.SwipeToQueue(song, if (reordering) movableRow(drag, song, tone(0xFF2A2A2A)) else animatedRow()) { TrackRow(
                 song = song,
                 showCover = p.type != "album",
                 isCurrent = song.id == currentSongId,
-                saved = com.music.spotui.di.trackSaved(song.spotifyTrackId, saved),
-                offline = com.music.spotui.data.offline.OfflineStore.statusOf(song.spotifyTrackId),
+                saved = com.music.spotui.di.trackSaved(song, saved),
+                offline = com.music.spotui.data.offline.OfflineStore.playbackStatus(song),
                 addedBy = vm.adders.value.let { a -> a["row:" + song.rowUid] ?: a["song:" + song.spotifyTrackId] },
                 onClick = { dismissKeyboard(); if (selectedGenre == null && SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else playGenreSong(song) },
                 onMore = { menuSong = song },
@@ -1376,8 +1404,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.recommendedItems(vm: 
         }
     }
     val recs = vm.recs.value
-    if (recs == null) item(key = "recs-loading") { com.music.spotui.ui.components.SkeletonList(count = 3) }
-    else items(recs, key = { "rec-" + it.spotifyTrackId }) { song ->
+    if (recs == null) item(key = "recs-loading", contentType = "recs_loading") { com.music.spotui.ui.components.SkeletonList(count = 3) }
+    else items(recs, key = { "rec-" + it.spotifyTrackId }, contentType = { "rec_row" }) { song ->
         RecommendedRow(
             song,
             isCurrent = song.id == currentSongId,
@@ -1596,6 +1624,8 @@ private fun TrackRow(
     }
 }
 
+private val LIKED_COVER_BRUSH = Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E8EE5), Color(0xFFC4EFD9)))
+
 /** The Liked Songs artwork: purple-to-blue gradient with a white heart. */
 @Composable
 private fun LikedCover(modifier: Modifier) {
@@ -1603,7 +1633,7 @@ private fun LikedCover(modifier: Modifier) {
         contentAlignment = Alignment.Center,
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E8EE5), Color(0xFFC4EFD9)))),
+            .background(LIKED_COVER_BRUSH),
     ) {
         Icon(Icons.Default.Favorite, contentDescription = null, tint = AppText, modifier = Modifier.fillMaxWidth(0.4f).aspectRatio(1f))
     }
@@ -1811,13 +1841,18 @@ private fun SimilarAlbums(navController: NavController, firstTrackId: String, al
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(albums.size) { i ->
+            items(
+                count = albums.size,
+                key = { i -> albums[i].uri.ifBlank { "${albums[i].name}#$i" } },
+                contentType = { "similar_album" },
+            ) { i ->
                 val a = albums[i]
-                val artists = a.artists.joinToString(", ") { it.name }
+                val artists = remember(a.artists) { a.artists.joinToString(", ") { it.name } }
+                val coverUrl = remember(a.images) { a.images.maxByOrNull { it.width ?: 0 }?.url }
                 Column(Modifier.width(140.dp).pressable(0.96f) {
                     navController.navigate(com.music.spotui.ui.navigation.albumRoute(a.name, artists, a.uri.substringAfterLast(':')))
                 }) {
-                    GlideImage(model = a.images.maxByOrNull { it.width ?: 0 }?.url, contentDescription = null, contentScale = ContentScale.Crop,
+                    GlideImage(model = coverUrl, contentDescription = null, contentScale = ContentScale.Crop,
                         modifier = Modifier.size(140.dp).clip(RoundedCornerShape(4.dp)))
                     Text(a.name, color = AppText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                     Text(artists, color = AppMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

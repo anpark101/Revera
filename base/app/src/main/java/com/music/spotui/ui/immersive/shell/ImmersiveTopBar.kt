@@ -6,9 +6,12 @@
 package com.music.spotui.ui.immersive.shell
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -108,6 +110,22 @@ private fun rememberBarControlSize(): Dp {
 }
 
 /**
+ * Draw-phase scale for glass top-bar controls so shrinking from [BarControlSize] to
+ * [BarControlSizeMinimized] never resizes layout bounds or busts Shadow/Highlight/RenderEffect caches.
+ */
+@Composable
+private fun rememberBarControlScale(): () -> Float {
+    val minimized = LocalImmersiveChrome.current?.minimized == true
+    val target = if (minimized) BarControlSizeMinimized / BarControlSize else 1f
+    val scale = animateFloatAsState(
+        targetValue = target,
+        animationSpec = ImmersiveMotion.chromeSpring(rememberReduceMotion()),
+        label = "immersiveBarControlScale",
+    )
+    return remember(scale) { { scale.value } }
+}
+
+/**
  * How far down the window the bar actually ends: the status bar inset it is pinned under, plus
  * its own height. Read at composition because the inset is a property of the device, not the app.
  */
@@ -160,8 +178,7 @@ fun ImmersiveTopBar(
     hazeState: HazeState? = LocalImmersiveHaze.current,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    val page = LocalImmersiveBackdrop.current
-    val controlSize = rememberBarControlSize()
+    val controlScale = rememberBarControlScale()
     val titleShown by remember(collapse) { derivedStateOf { collapse() >= 0.99f } }
     Box(modifier = modifier.fillMaxWidth().holdsTouches()) {
         // The glass panel hanging from the top (rounded bottom corners), fading in with the collapse.
@@ -186,7 +203,12 @@ fun ImmersiveTopBar(
                                 .padding(start = Immersive.Gutter)
                                 // Taps around the disc count too, out to the screen edge and the bar's height.
                                 .wideClickable(horizontal = Immersive.Gutter, vertical = 12.dp, interactionSource = backSource, onClick = onBack)
-                                .size(controlSize)
+                                .graphicsLayer {
+                                    val s = controlScale()
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .size(BarControlSize)
                                 .immersiveGlassSurface(CircleShape, hazeState, interactionSource = backSource),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -194,7 +216,7 @@ fun ImmersiveTopBar(
                                 Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                                 contentDescription = stringResource(R.string.immersive_shell_back),
                                 tint = Immersive.Text,
-                                modifier = Modifier.size(controlSize * 0.64f),
+                                modifier = Modifier.size(BarControlSize * 0.64f),
                             )
                         }
                     }
@@ -204,6 +226,12 @@ fun ImmersiveTopBar(
                         Row(
                             modifier = Modifier
                                 .padding(end = Immersive.Gutter)
+                                .graphicsLayer {
+                                    val s = controlScale()
+                                    scaleX = s
+                                    scaleY = s
+                                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f)
+                                }
                                 .immersiveGlassSurface(CircleShape, hazeState)
                                 // Keep the right edge fixed while a new action opens room to its left.
                                 .animateContentSize(
@@ -211,7 +239,7 @@ fun ImmersiveTopBar(
                                 ),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            CompositionLocalProvider(LocalBarControlSize provides controlSize) { actions() }
+                            CompositionLocalProvider(LocalBarControlSize provides BarControlSize) { actions() }
                         }
                     }
                 },
@@ -396,10 +424,25 @@ private val TopFadeTail = 22.dp
  */
 @Composable
 internal fun ImmersiveTopGlass(visible: () -> Float, modifier: Modifier, hazeState: HazeState?) {
-    val page = LocalImmersiveBackdrop.current
+    val lite = LocalLiteGlass.current
+    val page = if (lite) null else LocalImmersiveBackdrop.current
     val reduce = rememberReduceMotion()
     val tailPx = with(LocalDensity.current) { TopFadeTail.roundToPx() }
+    val drawEnabled = remember(visible, reduce) {
+        {
+            val v = visible()
+            if (reduce) v > 0.02f else v > 0.001f
+        }
+    }
     val blurFill = when {
+        lite ->
+            Modifier.background(
+                Brush.verticalGradient(
+                    0.0f to Immersive.Page.copy(alpha = 0.94f),
+                    0.68f to Immersive.Page.copy(alpha = 0.72f),
+                    1.0f to Color.Transparent,
+                ),
+            )
         page != null && hazeState != null && hazeState === LocalImmersiveHaze.current ->
             Modifier.immersiveLiquidGlass(
                 shape = RectangleShape,
@@ -407,6 +450,7 @@ internal fun ImmersiveTopGlass(visible: () -> Float, modifier: Modifier, hazeSta
                 tint = Immersive.Page.copy(alpha = 0.48f),
                 lens = false,
                 rim = false,
+                drawEnabled = drawEnabled,
             )
         hazeState != null ->
             Modifier.immersiveFrost(hazeState, tint = Immersive.Page.copy(alpha = 0.62f))

@@ -7,6 +7,7 @@ import app.myspoti.spotify.bridge.Bridge
 import app.myspoti.spotify.bridge.BridgeHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
@@ -25,8 +26,10 @@ import org.junit.jupiter.api.Test
 class EngineStateTest {
     private class FakeHost : BridgeHost {
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 64)
+        val calls = mutableListOf<String>()
         override suspend fun evaluate(script: String) {
             val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
+            calls += m.groupValues[2]
             val value = if (m.groupValues[2] == "media.state") """{"paused":true,"muted":false,"level":1,"own":1,"time":0,"active":false}""" else "null"
             messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":$value}""")
         }
@@ -56,13 +59,15 @@ class EngineStateTest {
     private lateinit var scope: CoroutineScope
     private lateinit var host: FakeHost
     private lateinit var player: SpotifyPlayer
+    private lateinit var bridge: Bridge
     private lateinit var engine: FakeEngine
 
     @BeforeEach fun up() {
         AdSchedule.clear()
         scope = time.scope
         host = FakeHost()
-        player = SpotifyPlayer(Bridge(host, scope, time::now), scope)
+        bridge = Bridge(host, scope, time::now)
+        player = SpotifyPlayer(bridge, scope)
         engine = FakeEngine()
         player.audio = engine
     }
@@ -83,6 +88,49 @@ class EngineStateTest {
     )
 
     private suspend fun waitFor(what: String, cond: () -> Boolean) = time.waitFor(what, 4_000, cond)
+
+    @Test fun `provider reset forgets the old track and ignores late engine and page updates`() = time.test {
+        host.post("""{"type":"ready"}""")
+        engine.now.value = now("A", playing = true, positionMs = 200_000)
+        host.post(pageState(track("A"), paused = false, positionMs = 200_000))
+        waitFor("old track") { player.state.value != null }
+        host.post("""{"type":"queue","queue":{"current":${track("A")},"queued":[],"nextUp":[${track("N")}]}}""")
+        waitFor("old queue") { player.queue.value?.current?.uri == "spotify:track:A" }
+
+        player.resetPlayback()
+        assertNull(player.state.value)
+        assertNull(player.pageState.value)
+        assertNull(player.queue.value)
+        engine.now.value = now("N", playing = true, positionMs = 1_000)
+        host.post(pageState(track("N"), paused = false, positionMs = 1_000))
+        host.post("""{"type":"queue","queue":{"current":${track("N")},"queued":[],"nextUp":[${track("A")}]}}""")
+        delay(20_000)
+        assertNull(player.state.value)
+        assertNull(player.pageState.value)
+        assertNull(player.queue.value)
+        assertFalse(engine.calls.any { it.startsWith("play") || it == "resume" || it == "next" }, engine.calls.toString())
+    }
+
+    @Test fun `refresh cannot restore a session cleared by a provider change`() = time.test {
+        player.resetPlayback()
+        runCurrent()
+        val before = host.calls.toList()
+        player.refresh()
+        player.refreshState()
+        assertNull(player.readQueue())
+        assertEquals(before, host.calls)
+        assertNull(player.state.value)
+    }
+
+    @Test fun `an explicit new play accepts playback after provider reset`() = time.test {
+        player.resetPlayback()
+        engine.now.value = null
+        player.play("spotify:playlist:NEW", "spotify:track:NEW")
+        engine.now.value = now("NEW", playing = true, positionMs = 0)
+        waitFor("new track") { player.state.value?.item?.uri == "spotify:track:NEW" }
+        assertEquals(listOf("play spotify:track:NEW"), engine.calls)
+        assertFalse(player.state.value!!.isPaused)
+    }
 
     @Test fun `the engine's song shows at once with no page up`() = time.test {
         engine.now.value = now("A", playing = true, positionMs = 1_000)
@@ -178,5 +226,35 @@ class EngineStateTest {
         player.setSpeed(1.5)
         assertEquals(listOf("pause", "resume", "seek 10000", "next", "speed 1.5"), engine.calls)
         assertEquals(1.5, player.state.value!!.speed, 0.001)
+    }
+
+    @Test fun `a returning web page never restarts the track held by the native engine`() = time.test {
+        host.post("""{"type":"ready"}""")
+        engine.now.value = now("N", playing = true, positionMs = 42_000)
+        host.post(pageState(track("A"), paused = false, positionMs = 10_000))
+        waitFor("page state") { player.pageState.value != null }
+        bridge.pageGone()
+        delay(100)
+        host.post("""{"type":"ready"}""")
+        host.post("""{"type":"state","state":null}""")
+        delay(20_000)
+        assertTrue(engine.calls.isEmpty(), engine.calls.toString())
+        assertFalse(host.calls.any { it == "player.play" || it == "player.resume" }, host.calls.toString())
+        assertEquals("spotify:track:N", player.state.value?.item?.uri)
+    }
+
+    @Test fun `native playback starting during a page reload cancels the old track restore`() = time.test {
+        host.post("""{"type":"ready"}""")
+        host.post(pageState(track("A"), paused = false, positionMs = 10_000))
+        waitFor("page state") { player.pageState.value != null }
+        bridge.pageGone()
+        delay(100)
+        engine.now.value = now("N", playing = true, positionMs = 1_000)
+        host.post("""{"type":"ready"}""")
+        host.post("""{"type":"state","state":null}""")
+        delay(20_000)
+        assertTrue(engine.calls.isEmpty(), engine.calls.toString())
+        assertFalse(host.calls.any { it == "player.play" || it == "player.resume" }, host.calls.toString())
+        assertEquals("spotify:track:N", player.state.value?.item?.uri)
     }
 }

@@ -52,7 +52,7 @@ class Refusal402Test {
         assertEquals("200×1; audio in 10 s 0/1", s["page fetch"])
         assertEquals("200×1; headers: content-type,date,server", s["connect PUT"])
         assertEquals("200×1 429×1; over 1 songs; retry-after=60; 402 within 30 s of a licence 403/429: 1 of 2", s["licence"])
-        assertEquals("played as Spotify sends them (blocked on Spotify Connect devices only); ad breaks this session=1", s["ads"])
+        assertEquals("blocker=off now (applies to local playback and chosen Connect devices); ad breaks this session=1", s["ads"])
         val all = s.values.joinToString(" ")
         assertFalse("secret" in all || "sp=1" in all, all)
     }
@@ -74,6 +74,13 @@ class Refusal402Test {
         val s = summary()
         assertEquals("no command refused (1 of 1 accepted)", s["verdict"])
         assertFalse("refused" in s || "retry 2xx" in s || "page fetch" in s)
+    }
+
+    @Test fun `device not found is a failed command even without a 402 refusal`() {
+        fresh()
+        Refusal402.command("play", 404, retried = false)
+        Refusal402.command("resume", 404, retried = false)
+        assertEquals("2 of 2 commands failed; 0 accepted (no 402/403 refusal)", summary()["verdict"])
     }
 
     @Test fun `only headers a refusal explains itself with`() {

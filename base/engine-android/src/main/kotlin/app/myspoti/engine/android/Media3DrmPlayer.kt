@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -17,13 +18,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.ExoPlayer
@@ -48,6 +53,8 @@ import app.myspoti.engine.LicenceChannel
 import app.myspoti.engine.PlayableMedia
 import app.myspoti.engine.PlaybackMetrics
 import app.myspoti.engine.PlayerEvent
+import app.myspoti.engine.VolumeLevel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -96,8 +103,9 @@ class Media3DrmPlayer(
     looper: Looper? = null,
     /** The phone app's call-scoped policy. Read on the player thread; Wear keeps normal focus. */
     private val relaxAudioFocus: () -> Boolean = { false },
-    /** Optional custom PCM AudioProcessors (EQ, Karaoke Vocal Cut, Spatial, Loudness/Balance). */
-    private val extraAudioProcessors: Array<androidx.media3.common.audio.AudioProcessor> = emptyArray(),
+    /** Optional stages for decoded PCM. Each player owns its processor state. */
+    private val audioProcessors: Array<AudioProcessor> = emptyArray(),
+    private val volumeLevel: () -> VolumeLevel? = { null },
 ) : DrmPlayer {
     /**
      * The player paused itself (audio focus lost for good, headphones unplugged): the caller should
@@ -108,7 +116,7 @@ class Media3DrmPlayer(
     @Volatile private var wantsPlay = false
 
     private val app = context.applicationContext
-    private val thread = if (looper == null) HandlerThread("engine-player").apply { start() } else null
+    private val thread = if (looper == null) HandlerThread("engine-player", Process.THREAD_PRIORITY_MORE_FAVORABLE).apply { start() } else null
     private val handler = Handler(looper ?: thread!!.looper)
     private val appDispatcher = handler.asCoroutineDispatcher()
     private val scope = CoroutineScope(
@@ -126,12 +134,18 @@ class Media3DrmPlayer(
 
     // Player-thread state.
     private lateinit var exo: ExoPlayer
+    private lateinit var playbackHandler: Handler
+    private lateinit var playbackDispatcher: CoroutineDispatcher
     private lateinit var drm: DefaultDrmSessionManager
     private lateinit var sources: ProgressiveMediaSource.Factory
     private var drmHeld = false
     private val preloads = HashMap<String, DrmSession>()
     @Volatile private var current: CdnItem? = null
     private var currentUri = ""
+    private var mediaGeneration = 0L
+    private var activeMediaId: String? = null
+    private val events = Events()
+    private fun currentMediaMatches(): Boolean = activeMediaId != null && exo.currentMediaItem?.mediaId == activeMediaId
     private var loadedSent = false
     private var endedSent = false
     private var midSongIoRetries = 0
@@ -139,9 +153,12 @@ class Media3DrmPlayer(
     private var seekPending = false
     private var loadAtMs = 0L
     private var volume = 1f
+    private var lastAppliedVolume = 1f
     private var playbackSpeed = 1f
     private var muted = false
+    private var lastManagedAudioFocus = false
     private var released = false
+    private val releaseRequested = java.util.concurrent.atomic.AtomicBoolean(false)
     private val managesAudioFocus: Boolean get() = !muted && !relaxAudioFocus()
     /** The audio renderer, decoding or silent (see [MirrorAudioRenderer]); set when the player is built. */
     private var audioRenderer: MirrorAudioRenderer? = null
@@ -228,38 +245,45 @@ class Media3DrmPlayer(
             // About one segment (165 KB) between load-control checks instead of 1 MiB, so the CDN
             // sees one range at a time as from the Web Player rather than six back to back.
             .setContinueLoadingCheckIntervalBytes(128 * 1024)
+        lastManagedAudioFocus = managesAudioFocus
         exo = ExoPlayer.Builder(app, Renderers())
             .setLooper(handler.looper)
-            .setAudioAttributes(MUSIC, managesAudioFocus)
+            .setAudioAttributes(MUSIC, lastManagedAudioFocus)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
-            // Buffer up to 2 min ahead (with 30 s back-buffer) while still fetching 128 KB ranges
-            // at a time so brief screen-off radio transitions never run dry mid-song.
+            // Start playback after 250 ms buffered while keeping a generous 25-60 s steady-state window and back-buffer.
             .setLoadControl(
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(45_000, 120_000, 1_000, 2_500)
-                    .setBackBuffer(30_000, true)
+                    .setBufferDurationsMs(25_000, 60_000, 250, 750)
+                    .setBackBuffer(15_000, true)
                     .build(),
             )
             .build()
-        exo.addListener(Events())
+        playbackHandler = Handler(exo.playbackLooper)
+        playbackDispatcher = playbackHandler.asCoroutineDispatcher()
+        exo.addListener(events)
     }
 
     /** Media3's renderers, the audio one wrapped so a muted mirror is played without being decoded. */
     private inner class Renderers : DefaultRenderersFactory(app) {
-        override fun buildAudioSink(
-            context: Context,
-            enableFloatOutput: Boolean,
-            enableAudioTrackPlaybackParams: Boolean,
-        ): AudioSink? {
-            if (extraAudioProcessors.isEmpty()) {
-                return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
-            }
-            return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(enableFloatOutput)
+        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
+            if (audioProcessors.isEmpty()) return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+            val sink = DefaultAudioSink.Builder(context)
+                // Media3 skips custom processors in its float-output pipeline.
+                .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(extraAudioProcessors)
+                .setAudioProcessors(audioProcessors)
                 .build()
+            return object : ForwardingAudioSink(sink) {
+                override fun supportsFormat(format: Format): Boolean = getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
+
+                override fun getFormatSupport(format: Format): Int =
+                    if (format.sampleMimeType == MimeTypes.AUDIO_RAW) super.getFormatSupport(format)
+                    else AudioSink.SINK_FORMAT_UNSUPPORTED
+
+                override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport =
+                    AudioOffloadSupport.DEFAULT_UNSUPPORTED
+            }
         }
 
         override fun buildAudioRenderers(
@@ -276,7 +300,7 @@ class Media3DrmPlayer(
     private suspend fun holdDrm() {
         if (drmHeld) return
         drmHeld = true
-        withContext(Handler(exo.playbackLooper).asCoroutineDispatcher()) {
+        withContext(playbackDispatcher) {
             drm.setPlayer(exo.playbackLooper, PlayerId.UNSET)
             drm.prepare()
         }
@@ -288,7 +312,7 @@ class Media3DrmPlayer(
             .onFailure { log("widevine: application certificate unavailable, privacy mode off: ${it.message}") }
     }
 
-    private fun enqueue(block: suspend () -> Unit) { commands.trySend(block) }
+    private fun enqueue(block: suspend () -> Unit) { if (!releaseRequested.get()) commands.trySend(block) }
     private fun onPlayer(block: () -> Unit) = enqueue { withContext(appDispatcher) { block() } }
     /**
      * Loads asked for and not yet given to the player (a load waits for the certificate and the
@@ -303,8 +327,20 @@ class Media3DrmPlayer(
     override fun setListener(listener: (PlayerEvent) -> Unit) { this.listener = listener }
 
     override fun load(media: PlayableMedia, positionMs: Long, playWhenReady: Boolean, licence: LicenceChannel) {
+        if (releaseRequested.get()) return
         loadsPending.incrementAndGet()
-        enqueue { try { loadNow(media, positionMs, playWhenReady, licence) } finally { loadsPending.decrementAndGet() } }
+        val accepted = commands.trySend {
+            var installed = false
+            try { loadNow(media, positionMs, playWhenReady, licence); installed = true }
+            finally {
+                // A cached item may reach READY before loadNow returns. Do not mark a suppressed
+                // event as sent; sample the current item once the final pending load has drained.
+                if (loadsPending.decrementAndGet() == 0 && installed && !releaseRequested.get()) {
+                    withContext(appDispatcher) { events.onPlaybackStateChanged(exo.playbackState) }
+                }
+            }
+        }
+        if (accepted.isFailure) loadsPending.decrementAndGet()
     }
 
     private suspend fun loadNow(media: PlayableMedia, positionMs: Long, playWhenReady: Boolean, licence: LicenceChannel) {
@@ -313,23 +349,24 @@ class Media3DrmPlayer(
         // For a cold item, let the data source own the startup request. Starting a competing
         // prefetch here can leave the loader stuck on a redundant request for the same bytes.
         ensureCertificate(licence)
-        withContext(appDispatcher) { holdDrm() }
         withContext(appDispatcher) {
             if (released) return@withContext
+            holdDrm()
             val preloaded = preloads.containsKey(media.fileId)
-            // Any preload for an unchosen next track must release its Widevine session and CDN
-            // buffer now; otherwise long sessions exhaust the device's hardware MediaDrm sessions.
             releasePreloadsExcept(media.fileId)
-            items.keys.retainAll(setOf(item.uri.toString()))
+            val keepUri = item.uri.toString()
+            items.keys.removeIf { it != keepUri }
             current = item
-            currentUri = item.uri.toString()
+            currentUri = keepUri
             loadedSent = false; endedSent = false; midSongIoRetries = 0; status = null; seekPending = false
             initialBufferingMs = 0; stallStartMs = 0; stalls = 0; stalledMs = 0; maxStalledMs = 0; seekStartMs = 0; seekRebufferingMs = 0
             loadAtMs = System.currentTimeMillis()
             item.loadedAtMs = loadAtMs
-            exo.setMediaSource(sources.createMediaSource(MediaItem.Builder().setUri(item.uri).setMediaId(media.fileId).build()), positionMs)
+            val mediaId = "${media.fileId}:${++mediaGeneration}"
+            activeMediaId = mediaId
+            exo.setMediaSource(sources.createMediaSource(MediaItem.Builder().setUri(item.uri).setMediaId(mediaId).build()), positionMs)
             exo.setPlaybackSpeed(playbackSpeed)
-            exo.volume = if (muted) 0f else volume
+            applyVolume()
             wantsPlay = playWhenReady
             exo.playWhenReady = playWhenReady
             exo.prepare()
@@ -351,20 +388,19 @@ class Media3DrmPlayer(
         this.licence = licence
         scope.launch {
             val item = items.getOrPut(uriOf(media)) { CdnItem(media, http, log) }
-            val job = async { item.prefetch() }
-            item.prefetchJob = job
-            runCatching { job.await() }.onFailure { log("preload ${media.trackUri}: CDN failed: ${it.message}") }
+            val job = item.prefetchJob?.takeIf { it.isActive } ?: async { item.prefetch() }.also { item.prefetchJob = it }
             ensureCertificate(licence)
-            withContext(appDispatcher) { holdDrm() }
-            val pssh = item.peekInit()?.let(::widevinePssh) ?: media.widevinePssh
+            runCatching { job.await() }.onFailure { log("preload ${media.trackUri}: CDN failed: ${it.message}") }
+            val pssh = item.widevinePsshFromPrefix() ?: media.widevinePssh
             if (pssh == null) return@launch log("preload ${media.trackUri}: no pssh, licence at load")
             val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC)
                 .setDrmInitData(DrmInitData(DrmInitData.SchemeData(C.WIDEVINE_UUID, MimeTypes.VIDEO_MP4, pssh))).build()
             withContext(appDispatcher) {
                 if (released || preloads.containsKey(media.fileId)) return@withContext
+                holdDrm()
                 releasePreloadsExcept(media.fileId)
                 items.keys.retainAll(setOfNotNull(currentUri, item.uri.toString()))
-                val session = withContext(Handler(exo.playbackLooper).asCoroutineDispatcher()) { drm.acquireSession(null, format) }
+                val session = withContext(playbackDispatcher) { drm.acquireSession(null, format) }
                 if (session != null) {
                     if (released) releaseOnPlayback(session) else preloads[media.fileId] = session
                 }
@@ -384,7 +420,7 @@ class Media3DrmPlayer(
         }
     }
 
-    private fun releaseOnPlayback(s: DrmSession) { Handler(exo.playbackLooper).post { s.release(null) } }
+    private fun releaseOnPlayback(s: DrmSession) { playbackHandler.post { s.release(null) } }
 
     override fun pause() = onPlayer {
         wantsPlay = false
@@ -420,10 +456,12 @@ class Media3DrmPlayer(
     }
 
     override fun stop() = onPlayer {
-        exo.stop()
-        exo.clearMediaItems()
+        activeMediaId = null
         current = null
         currentUri = ""
+        handler.removeCallbacks(ticker)
+        exo.stop()
+        exo.clearMediaItems()
         status = null
         publishLiveSnapshot(posMs = 0L, bumpDiscontinuity = true, overrideTrackUri = "", overridePlaying = false, overrideBuffering = false)
         preloads.values.forEach(::releaseOnPlayback)
@@ -433,7 +471,17 @@ class Media3DrmPlayer(
 
     override fun setVolume(volume: Int) = onPlayer {
         this.volume = volume.coerceIn(0, 65535) / 65535f
-        exo.volume = if (muted) 0f else this.volume
+        applyVolume()
+    }
+
+    private fun applyVolume() {
+        val multiplier = volumeLevel()?.multiplier(current?.media?.gainDb) ?: 1.0
+        val target = if (muted) 0f else (volume * multiplier).toFloat()
+        if (target != lastAppliedVolume) { lastAppliedVolume = target; exo.volume = target }
+    }
+
+    fun refreshVolumeNormalization() {
+        handler.post { if (!released && ::exo.isInitialized) applyVolume() }
     }
 
     override fun setSpeed(speed: Double) = onPlayer {
@@ -453,12 +501,16 @@ class Media3DrmPlayer(
         this.muted = muted
         applyAudioFocus()
         exo.setHandleAudioBecomingNoisy(!muted)
-        exo.volume = if (muted) 0f else volume
+        applyVolume()
         audioRenderer?.let { exo.createMessage(it).setType(MirrorAudioRenderer.MSG_SET_SILENT).setPayload(muted).send() }
         log("player: ${if (muted) "silent (mirror, not decoded)" else "decoded and heard"}")
     }
 
-    private fun applyAudioFocus() { exo.setAudioAttributes(MUSIC, managesAudioFocus) }
+    private fun applyAudioFocus() {
+        val handleFocus = managesAudioFocus
+        if (handleFocus == lastManagedAudioFocus) return
+        lastManagedAudioFocus = handleFocus; exo.setAudioAttributes(MUSIC, handleFocus)
+    }
 
     /** Focus updates shouldn't wait behind a load's network/DRM work. Read the latest policy here. */
     fun refreshAudioFocus() {
@@ -482,31 +534,64 @@ class Media3DrmPlayer(
     }
 
     /** Frees the player and its thread; the object is unusable afterwards. */
-    fun release() = enqueue {
-        withContext(appDispatcher) {
-            preloads.values.forEach(::releaseOnPlayback)
-            preloads.clear()
-            if (drmHeld) Handler(exo.playbackLooper).post { drm.release() }
-            released = true
-            exo.release()
-        }
-        thread?.quitSafely()
-        commands.close()
+    fun release() {
+        if (!releaseRequested.compareAndSet(false, true)) return
+        // A load can be waiting for network/DRM work. Releasing behind it in commands left the
+        // old decoder, focus and thread alive while the replacement player was already starting.
+        wantsPlay = false
+        listener = {}
+        onPlayerPause = null
+        commands.cancel()
         scope.cancel()
+        handler.post {
+            try {
+                handler.removeCallbacks(ticker)
+                if (::exo.isInitialized) {
+                    val toRelease = preloads.values.toList()
+                    preloads.clear()
+                    val needDrmRelease = drmHeld
+                    drmHeld = false
+                    if (toRelease.isNotEmpty() || needDrmRelease) {
+                        val playbackLooper = exo.playbackLooper
+                        if (Looper.myLooper() == playbackLooper) {
+                            toRelease.forEach { runCatching { it.release(null) } }
+                            if (needDrmRelease) runCatching { drm.release() }
+                        } else {
+                            val latch = java.util.concurrent.CountDownLatch(1)
+                            val posted = playbackHandler.post {
+                                try {
+                                    toRelease.forEach { runCatching { it.release(null) } }
+                                    if (needDrmRelease) runCatching { drm.release() }
+                                } finally {
+                                    latch.countDown()
+                                }
+                            }
+                            if (posted) runCatching { latch.await(2, java.util.concurrent.TimeUnit.SECONDS) }
+                        }
+                    }
+                    released = true
+                    exo.release()
+                } else {
+                    released = true
+                }
+                items.clear()
+                log("player: released")
+            } finally {
+                thread?.quitSafely()
+            }
+        }
     }
 
     private fun uriOf(media: PlayableMedia) = "myspoti-cdn://audio/${media.fileId}"
 
-    // ------------------------------------------------------------------ events
-
     private val ticker = object : Runnable {
         override fun run() {
-            if (current != null && exo.isPlaying) {
+            if (current != null && currentMediaMatches() && loadsPending.get() == 0 && exo.isPlaying) {
                 val pos = position()
                 publishLiveSnapshot(posMs = pos, overridePlaying = true, overrideBuffering = false)
                 emit(PlayerEvent.Position(pos))
-                // Discrete 500 ms position sample matching BitChord's PlayerConnection & core contract.
-                handler.postDelayed(this, 500)
+                // A track that starts on time, at most 250 ms between reports (the core asks for <= 500).
+                handler.postDelayed(this, 250)
             }
         }
     }
@@ -524,7 +609,8 @@ class Media3DrmPlayer(
 
     /** One status from Media3's three flags: what Spotify is told depends on audio really playing. */
     private fun evaluate() {
-        if (current == null || exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) return
+        if (current == null || !currentMediaMatches() || loadsPending.get() != 0 ||
+            exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) return
         val s = when {
             exo.isPlaying -> Status.PLAYING
             !exo.playWhenReady || exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE -> Status.PAUSED
@@ -548,14 +634,14 @@ class Media3DrmPlayer(
                 handler.removeCallbacks(ticker)
                 handler.postDelayed(ticker, 500)
             }
-            Status.PAUSED -> emit(PlayerEvent.Paused(pos))
-            Status.BUFFERING -> emit(PlayerEvent.Buffering(pos))
+            Status.PAUSED -> { handler.removeCallbacks(ticker); emit(PlayerEvent.Paused(pos)) }
+            Status.BUFFERING -> { handler.removeCallbacks(ticker); emit(PlayerEvent.Buffering(pos)) }
         }
     }
 
     private inner class Events : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
-            if (current == null) return
+            if (current == null || !currentMediaMatches() || loadsPending.get() != 0 || state != exo.playbackState) return
             val now = System.currentTimeMillis()
             when (state) {
                 Player.STATE_READY -> {
@@ -591,7 +677,7 @@ class Media3DrmPlayer(
         override fun onPlaybackSuppressionReasonChanged(reason: Int) = evaluate()
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (!playWhenReady && current != null && wantsPlay) {
+            if (!playWhenReady && current != null && currentMediaMatches() && !exo.playWhenReady && wantsPlay) {
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) wantsPlay = false
                 when (reason) {
                     Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> onPlayerPause?.invoke("audio focus lost")
@@ -611,12 +697,14 @@ class Media3DrmPlayer(
                 )
             }
             // A seek inside buffered data may not leave READY: report it once the position moved.
-            if (reason == Player.DISCONTINUITY_REASON_SEEK && exo.playbackState == Player.STATE_READY) handler.post {
-                if (exo.playbackState == Player.STATE_READY) seeked()
+            val mediaId = activeMediaId
+            if (reason == Player.DISCONTINUITY_REASON_SEEK && mediaId != null && currentMediaMatches() && exo.playbackState == Player.STATE_READY) handler.post {
+                if (mediaId == activeMediaId && currentMediaMatches() && loadsPending.get() == 0 && exo.playbackState == Player.STATE_READY) seeked()
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (current == null || !currentMediaMatches() || exo.playerError != error) return
             val why = generateSequence(error.cause) { it.cause }.mapNotNull { it.message }.firstOrNull() ?: error.message
             val transientIo = loadedSent &&
                 error.errorCode in 2000..2999 &&
@@ -646,8 +734,6 @@ class Media3DrmPlayer(
             emit(PlayerEvent.Error("${error.errorCodeName}: $why", position()))
         }
     }
-
-    // ------------------------------------------------------------------ licences
 
     /** Media3's DRM requests, run on its DRM request thread: blocking there is what it expects. */
     private inner class LicenceCallback : MediaDrmCallback {

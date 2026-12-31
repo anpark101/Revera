@@ -1,9 +1,11 @@
 # build outputs
+base/keystore/builtin-publisher.pem
 build/
 .gradle/
 .kotlin/
 *.apk
 *.zip
+!base/app/src/main/assets/builtin-extensions/*.zip
 *.log
 dist/
 local.properties

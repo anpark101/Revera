@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="action_artwork_provide">Заменять оформление артистов и альбомов</string>
+    <string name="header_font_artist">Шрифт заголовка артиста</string>
+    <string name="header_font_album">Шрифт заголовка альбома</string>
+    <string name="header_font_default">По умолчанию</string>
+    <string name="header_font_serif">С засечками</string>
+    <string name="header_font_sans">Без засечек</string>
+    <string name="header_font_mono">Моноширинный</string>
+    <string name="header_font_custom">Загруженный шрифт</string>
+    <string name="header_font_import">Импорт TTF / OTF…</string>
+    <string name="header_font_importing">Импорт…</string>
+    <string name="header_font_invalid">Не удалось загрузить шрифт. Выберите корректный файл TTF или OTF размером до 8 МБ.</string>
+</resources>

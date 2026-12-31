@@ -26,12 +26,12 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SortByAlpha
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -84,6 +84,10 @@ fun ImmersiveSongOptionsSheet(
     /** The player's lyrics panel is open: the translation row works on the lyrics it shows. */
     lyricsOpen: Boolean = false,
 ) {
+    if (song.url.removePrefix("catalog:").startsWith("ytmusic:track:")) {
+        com.music.spotui.ui.components.YtmSongMenu(song, navController, onDismiss, nowPlaying, onOpenQueue, currentPlaylistId)
+        return
+    }
     val playerViewModel: com.music.spotui.ui.viewmodel.PlayerViewModel =
         androidx.lifecycle.viewmodel.compose.viewModel()
     val liked = com.music.spotui.di.rememberTrackSaved(song.spotifyTrackId)
@@ -93,7 +97,6 @@ fun ImmersiveSongOptionsSheet(
     var showCredits by remember { mutableStateOf(false) }
     var showSpeed by remember { mutableStateOf(false) }
     var showMeaning by remember { mutableStateOf(false) }
-    var showSources by remember { mutableStateOf(false) }
     var showNerd by remember { mutableStateOf(false) }
     var showQuality by remember { mutableStateOf(false) }
     var showDevices by remember { mutableStateOf(false) }
@@ -101,6 +104,8 @@ fun ImmersiveSongOptionsSheet(
     var showSignalPath by remember { mutableStateOf(false) }
     var showMixView by remember { mutableStateOf(false) }
     var showListenTogether by remember { mutableStateOf(false) }
+    var showTrackSources by remember { mutableStateOf(false) }
+    if (showTrackSources) { com.music.spotui.ui.components.TrackSourceSheet(song = song, nowPlaying = nowPlaying, onDismiss = { showTrackSources = false; onDismiss() }); return }
     if (showListenTogether) { com.music.spotui.ui.components.ListenTogetherSheet(onDismiss = { showListenTogether = false; onDismiss() }); return }
     if (showSignalPath) { com.music.spotui.ui.components.AudioPipelineDialog(onDismiss = { showSignalPath = false; onDismiss() }); return }
     if (showMixView) {
@@ -114,7 +119,6 @@ fun ImmersiveSongOptionsSheet(
     if (showQuality) { com.music.spotui.ui.components.QualitySheet(onDismiss = { showQuality = false; onDismiss() }); return }
     if (showDevices) { com.music.spotui.ui.components.DevicesSheet(onDismiss = { showDevices = false; onDismiss() }); return }
     if (showNerd) { com.music.spotui.ui.components.StatsForNerdsSheet(onDismiss = { showNerd = false; onDismiss() }); return }
-    if (showSources) { com.music.spotui.ui.components.LyricsSourceSheet(onDismiss = { showSources = false; onDismiss() }); return }
     if (showCredits) { CreditsSheet(song = song, onDismiss = { showCredits = false; onDismiss() }); return }
     if (showMeaning) {
         ImmersiveMeaningSheet(song.spotifyTrackId, song.title, song.singer, null, coverUrl = song.coverUri) { showMeaning = false; onDismiss() }
@@ -173,7 +177,7 @@ fun ImmersiveSongOptionsSheet(
                 onOpenQueue()
             }
         }
-        val offline = com.music.spotui.data.offline.OfflineStore.statusOf(downloadKey)
+        val offline = com.music.spotui.data.offline.OfflineStore.playbackStatus(song)
         when {
             offline == com.music.spotui.data.offline.OfflineStatus.Done -> ImmersiveSheetRow(
                 null, stringResource(R.string.context_menu_undownload),
@@ -202,13 +206,23 @@ fun ImmersiveSongOptionsSheet(
             ) {
                 if (episodeKey != null) {
                     com.music.spotui.data.offline.PodcastDownloader.enqueue(song)
-                } else com.music.spotui.ui.components.DownloadAsk.start(context) { q ->
-                    com.music.spotui.data.offline.OfflineCollections.downloadSong(song, q)
+                } else com.music.spotui.ui.components.DownloadAsk.startTrack(context, song) { q, src ->
+                    com.music.spotui.data.offline.OfflineCollections.downloadSong(song, q, sourceId = src)
                     Haptics.confirm()
                     toast(context.getString(R.string.download_notification_downloading))
                 }
                 onDismiss()
             }
+        }
+        if (episodeKey == null && !isRadio && downloadKey.isNotBlank() &&
+            (com.music.spotui.extensions.Extensions.audioChoices().size > 1 || com.music.spotui.extensions.Extensions.hasDownloadSource())
+        ) {
+            val hasOverride = com.music.spotui.extensions.TrackSourceOverrides.hasOverride(downloadKey)
+            ImmersiveSheetRow(
+                Icons.Rounded.Tune,
+                stringResource(R.string.track_sources_title),
+                tint = if (hasOverride) LocalImmersiveSheetTint.current.accent else null,
+            ) { showTrackSources = true }
         }
         ImmersiveSheetRow(Icons.Rounded.Radio, stringResource(R.string.context_menu_go_to_song_radio), enabled = hasId) {
             onDismiss()
@@ -236,8 +250,6 @@ fun ImmersiveSongOptionsSheet(
             val lyrics = lyricsState as? com.music.spotui.ui.viewmodel.LyricsViewModel.State.Loaded
             val target = com.music.spotui.data.preferences.getLyricTranslateLang(context)
                 .ifBlank { java.util.Locale.getDefault().language.ifBlank { "en" } }
-            val sameLanguage = lyrics?.sourceLanguage?.substringBefore('-')
-                ?.equals(target.substringBefore('-'), ignoreCase = true) == true
             // Picks lines of the lyrics shown to send as text (a long press on a line does the same).
             if (lyrics != null) {
                 ImmersiveSheetRow(Icons.Rounded.Share, stringResource(R.string.lyrics_share)) {
@@ -245,7 +257,7 @@ fun ImmersiveSongOptionsSheet(
                     onDismiss()
                 }
             }
-            if (lyrics != null && !sameLanguage) {
+            if (lyrics != null) {
                 ImmersiveSheetRow(
                     Icons.Rounded.Translate,
                     stringResource(if (lyrics.showTranslation) R.string.lyrics_fullscreen_translate_button_enabled_readout_value else R.string.lyrics_fullscreen_context_menu_main_page_translate_lyrics_action),
@@ -264,10 +276,6 @@ fun ImmersiveSongOptionsSheet(
                     com.music.spotui.data.preferences.LyricsRomanizationPref.set(context, !on)
                     onDismiss()
                 }
-            }
-            // Ask another provider for the lyrics (also when none were found).
-            if (lyricsState !is com.music.spotui.ui.viewmodel.LyricsViewModel.State.Loading) {
-                ImmersiveSheetRow(Icons.Rounded.SwapHoriz, stringResource(R.string.lyrics_other_source)) { showSources = true }
             }
         }
 

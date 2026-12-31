@@ -1,51 +1,71 @@
 package com.music.spotui.data.api
 
 import android.util.Log
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
-/** Translates lyric lines in one request through Google's public endpoint. */
+/** Translates lyric fragments in batches through Google's public endpoint. */
 object LyricTranslate {
     private const val TAG = "LyricTranslate"
 
     data class Result(val lines: List<String>, val sourceLanguage: String?)
 
-    fun detectLanguage(lines: List<String>, targetLang: String): String? {
-        val sample = lines.asSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && it != "♪" }
-            .take(3)
-            .joinToString("\n")
-        if (sample.isBlank()) return null
-        return translateText(sample, targetLang)?.sourceLanguage
-    }
+    fun translateLines(lines: List<String>, targetLang: String): Result? =
+        translateLines(lines, targetLang, ::translateText)
 
-    fun translateLines(lines: List<String>, targetLang: String): Result? {
+    internal fun translateLines(
+        lines: List<String>, targetLang: String, request: (String, String) -> Response?,
+    ): Result? {
         if (lines.isEmpty()) return Result(emptyList(), null)
-
-        val idx = ArrayList<Int>()
-        val payload = ArrayList<String>()
-        lines.forEachIndexed { i, line ->
-            val t = line.trim()
-            if (t.isNotEmpty() && t != "♪") {
-                idx.add(i)
-                payload.add(t)
+        // Google's auto detection can classify the whole song as Russian and echo its English
+        // verses unchanged. Keep Cyrillic locally and translate the other fragments in one batch.
+        if (translatorTag(targetLang) == "ru" && lines.any { CYRILLIC.containsMatchIn(it) }) {
+            val spans = lines.map { line ->
+                NON_CYRILLIC.findAll(line).mapNotNull { match ->
+                    val start = match.value.indexOfFirst { it.isLetter() }
+                    val end = match.value.indexOfLast { it.isLetter() }
+                    if (start < 0) null else (match.range.first + start)..(match.range.first + end)
+                }.toList()
             }
+            val fragments = lines.indices.flatMap { i -> spans[i].map { lines[i].substring(it) } }.distinct()
+            if (fragments.isEmpty()) return Result(lines, "ru")
+            val response = request(fragments.joinToString("\n"), targetLang) ?: return null
+            val translated = response.text.trimEnd('\r', '\n').split("\n").map { it.trim() }
+            // A response with lost boundaries cannot be safely placed under timed lyric lines.
+            if (translated.size != fragments.size || translated.any { it.isBlank() }) return null
+            val byFragment = fragments.zip(translated).toMap()
+            return Result(lines.mapIndexed { i, line ->
+                val result = StringBuilder(line)
+                for (span in spans[i].asReversed()) {
+                    result.replace(span.first, span.last + 1, byFragment.getValue(line.substring(span)))
+                }
+                result.toString()
+            }, response.sourceLanguage)
         }
-        if (payload.isEmpty()) return Result(lines.map { "" }, null)
-
-        val translated = translateText(payload.joinToString("\n"), targetLang) ?: return null
-        val parts = translated.text.split("\n")
+        val idx = lines.indices.filter { lines[it].isNotBlank() && lines[it].trim() != "♪" }
+        if (idx.isEmpty()) return Result(lines.map { "" }, null)
+        val response = request(idx.joinToString("\n") { lines[it].trim() }, targetLang) ?: return null
+        val parts = response.text.trimEnd('\r', '\n').split("\n").map { it.trim() }
+        if (parts.size != idx.size || parts.any { it.isBlank() }) return null
         val out = MutableList(lines.size) { "" }
-        idx.forEachIndexed { j, lineIdx ->
-            out[lineIdx] = parts.getOrElse(j) { payload[j] }.trim()
-        }
-        return Result(out, translated.sourceLanguage)
+        idx.forEachIndexed { j, lineIdx -> out[lineIdx] = parts[j] }
+        return Result(out, response.sourceLanguage)
     }
 
-    private data class Response(val text: String, val sourceLanguage: String?)
+    internal fun hasChanges(original: List<String>, translated: List<String>): Boolean =
+        original.size == translated.size && original.indices.any { i ->
+            original[i].trim().let { it.isNotEmpty() && it != "♪" &&
+                translated[i].isNotBlank() && it != translated[i].trim() }
+        }
+
+    private val CYRILLIC = Regex("\\p{IsCyrillic}")
+    private val NON_CYRILLIC = Regex("[^\\p{IsCyrillic}]+")
+    internal data class Response(val text: String, val sourceLanguage: String?)
 
     /**
      * The target as the translator names it: the app's languages carry regions ("pt-BR", "fr-CA",
@@ -63,20 +83,42 @@ object LyricTranslate {
         }
     }
 
+    private const val MAX_RESPONSE_BYTES = 1024 * 1024
+
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(com.music.spotui.data.DataSaver.interceptor)
+            .build()
+    }
+
     private fun translateText(text: String, targetLang: String): Response? = runCatching {
-        com.music.spotui.data.DataSaver.check()
         val q = URLEncoder.encode(text, "UTF-8")
         val tl = URLEncoder.encode(translatorTag(targetLang), "UTF-8")
-        val conn = (URL(
-            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t&q=$q"
-        ).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 12_000
-            readTimeout = 12_000
-            setRequestProperty("User-Agent", "Mozilla/5.0")
-        }
-        try {
-            if (conn.responseCode !in 200..299) return null
-            val responseBody = conn.inputStream.bufferedReader().use { it.readText() }
+        val req = Request.Builder()
+            .url("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t&q=$q")
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            if (resp.body.contentLength() > MAX_RESPONSE_BYTES) throw IOException("Translate response too large")
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            resp.body.byteStream().use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_RESPONSE_BYTES) throw IOException("Translate response too large")
+                    out.write(buf, 0, n)
+                }
+            }
+            val responseBody = out.toByteArray().decodeToString()
             val root = JSONArray(responseBody)
             val chunks = root.optJSONArray(0)
                 ?: return null
@@ -87,8 +129,6 @@ object LyricTranslate {
                 }
             }.ifBlank { return null }
             Response(translated, root.optString(2).ifBlank { null })
-        } finally {
-            conn.disconnect()
         }
     }.getOrElse {
         Log.e(TAG, "translate failed", it)

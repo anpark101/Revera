@@ -17,6 +17,7 @@ import com.music.spotui.ui.look.LocalReduceMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -93,8 +94,11 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -108,11 +112,14 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1742,6 +1749,180 @@ internal fun TvTopBar(
                     .then(if (!showSideChrome) Modifier.focusProperties { right = FocusRequester.Cancel } else Modifier)
                     .attachTabRequester(TvTab.Settings),
             )
+        }
+    }
+}
+
+private val HeroShape = RoundedCornerShape(14.dp)
+private val HeroCoverShape = RoundedCornerShape(10.dp)
+private val HeroHorizontalVeil = Brush.horizontalGradient(
+    0f to Color.Black.copy(alpha = 0.85f),
+    0.55f to Color.Black.copy(alpha = 0.3f),
+    1f to Color.Transparent,
+)
+private val HeroVerticalVeil = Brush.verticalGradient(
+    listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f)),
+)
+
+internal data class TvHeroItem(
+    val title: String,
+    val subtitle: String,
+    val kind: String,
+    val imageUrl: String,
+)
+
+/**
+ * Featured TV carousel banner: left/right remote keys cycle slides, auto-advances while unfocused,
+ * and safely retains the outgoing slide's [TvHeroItem] if a feed refresh shortens [items].
+ */
+@Composable
+internal fun TvHero(
+    items: List<TvHeroItem>,
+    modifier: Modifier = Modifier,
+    onOpen: (Int) -> Unit,
+) {
+    if (items.isEmpty()) return
+    var index by remember { mutableIntStateOf(0) }
+    val clampedIndex = index.coerceIn(0, items.lastIndex)
+    LaunchedEffect(items.size) {
+        if (index >= items.size) index = items.lastIndex.coerceAtLeast(0)
+    }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(focused, clampedIndex, items.size) {
+        if (!focused && items.size > 1) {
+            kotlinx.coroutines.delay(8_000)
+            index = (clampedIndex + 1) % items.size
+        }
+    }
+    val borderState = animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "heroBorder")
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(300.dp)
+            .drawWithContent {
+                drawContent()
+                val a = borderState.value
+                if (a > 0f) {
+                    val stroke = TvFocusBorder.toPx()
+                    val half = stroke / 2f
+                    val r = (14.dp.toPx() - half).coerceAtLeast(0f)
+                    drawRoundRect(
+                        color = TvOnSurface.copy(alpha = a),
+                        topLeft = Offset(half, half),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = CornerRadius(r),
+                        style = Stroke(width = stroke),
+                    )
+                }
+            }
+            .clip(HeroShape)
+            .onFocusChanged { focused = it.isFocused }
+            .onKeyEvent { e ->
+                if (e.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onKeyEvent false
+                when (e.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> if (items.size > 1) {
+                        index = (clampedIndex - 1 + items.size) % items.size
+                        true
+                    } else false
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> if (items.size > 1) {
+                        index = (clampedIndex + 1) % items.size
+                        true
+                    } else false
+                    else -> false
+                }
+            }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                onOpen(index.coerceIn(0, items.lastIndex))
+            },
+    ) {
+        Crossfade(items[clampedIndex], animationSpec = tween(1000), label = "hero") { item ->
+            TvHeroSlide(item)
+        }
+        if (items.size > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(24.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.White.copy(alpha = 0.1f))
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items.indices.forEach { i ->
+                    val on = i == clampedIndex
+                    Box(
+                        Modifier
+                            .width(if (on) 18.dp else 6.dp)
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(if (on) Color.White else Color.White.copy(alpha = 0.35f)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi::class)
+@Composable
+private fun TvHeroSlide(item: TvHeroItem) {
+    val tint = rememberTvTint(item.imageUrl, item.title)
+    Box(Modifier.fillMaxSize().background(lerp(tint, Color.Black, 0.45f))) {
+        if (item.imageUrl.isNotBlank()) {
+            com.bumptech.glide.integration.compose.GlideImage(
+                model = item.imageUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().alpha(0.6f),
+                requestBuilderTransform = { it.override(128, 128) },
+            )
+        } else {
+            val (a, b) = tvSeedColors(item.title)
+            Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(b, a))))
+        }
+        Box(Modifier.fillMaxSize().background(HeroHorizontalVeil))
+        Box(Modifier.fillMaxSize().background(HeroVerticalVeil))
+        TvCover(
+            url = item.imageUrl,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 56.dp)
+                .size(212.dp)
+                .shadow(24.dp, HeroCoverShape),
+            shape = HeroCoverShape,
+            seed = item.title,
+        )
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth(0.58f)
+                .padding(start = 36.dp, bottom = 32.dp, end = 16.dp),
+        ) {
+            if (item.kind.isNotBlank()) {
+                Text(
+                    text = item.kind.uppercase(),
+                    style = TvType.Caption.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp),
+                    color = TvAccent,
+                )
+            }
+            Text(
+                text = item.title,
+                style = TvType.LargeTitle,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            if (item.subtitle.isNotBlank()) {
+                Text(
+                    text = item.subtitle,
+                    style = TvType.Callout,
+                    color = Color.White.copy(alpha = 0.78f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
         }
     }
 }

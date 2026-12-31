@@ -140,6 +140,7 @@ private fun shielded(): Boolean = SurfaceGuard.app.state.collectAsState().value.
 
 fun actionIcon(a: Action?): ImageVector = when (a) {
     Action.PLAYBACK_CONTROL -> Icons.Rounded.PlayCircle
+    Action.PROVIDER_API -> Icons.Rounded.LibraryMusic
     Action.PLAYBACK_QUEUE -> Icons.AutoMirrored.Rounded.QueueMusic
     Action.PLAYBACK_MIRROR -> Icons.Rounded.VolumeOff
     Action.PLAYBACK_EVENTS -> Icons.Rounded.GraphicEq
@@ -164,12 +165,14 @@ fun actionIcon(a: Action?): ImageVector = when (a) {
     Action.WEBVIEW_AUTH -> Icons.Rounded.Key
     Action.STORAGE -> Icons.Rounded.Save
     Action.ATTEST -> Icons.Rounded.Fingerprint
+    Action.ARTWORK_PROVIDE -> Icons.Rounded.Palette
     Action.UI_STYLE -> Icons.Rounded.Palette
     null -> Icons.Rounded.Extension
 }
 
 fun actionLabel(a: Action?): Int = when (a) {
     Action.PLAYBACK_CONTROL -> R.string.action_playback_control
+    Action.PROVIDER_API -> R.string.action_provider_api
     Action.PLAYBACK_QUEUE -> R.string.action_playback_queue
     Action.PLAYBACK_MIRROR -> R.string.action_playback_mirror
     Action.PLAYBACK_EVENTS -> R.string.action_playback_events
@@ -194,6 +197,7 @@ fun actionLabel(a: Action?): Int = when (a) {
     Action.WEBVIEW_AUTH -> R.string.action_webview_auth
     Action.STORAGE -> R.string.action_storage
     Action.ATTEST -> R.string.action_attest
+    Action.ARTWORK_PROVIDE -> R.string.action_artwork_provide
     Action.UI_STYLE -> R.string.action_ui_style
     null -> R.string.action_unknown
 }

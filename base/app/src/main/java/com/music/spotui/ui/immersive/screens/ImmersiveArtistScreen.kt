@@ -137,7 +137,7 @@ fun ImmersiveArtistScreen(navController: NavController, artistName: String, arti
 
     LaunchedEffect(artistName, artistId) { artistViewModel.loadArtistOverview(artistName, artistId) }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Immersive.Page)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Immersive.PageFill)) {
         // Measured rather than read off the window, and capped against the window's own height so
         // a landscape window still shows the track list under the photo.
         // Large windows and a phone on its side: at most 45 % of the height (60 % filled the first
@@ -183,6 +183,7 @@ private fun ArtistLoading(navController: NavController, artistName: String, artH
 private fun ArtistNameHeader(
     name: String,
     artHeight: Dp,
+    logo: java.io.File? = null,
     extra: (@Composable () -> Unit)? = null,
 ) {
     Box(Modifier.fillMaxWidth()) {
@@ -191,14 +192,18 @@ private fun ArtistNameHeader(
             modifier = Modifier.align(Alignment.BottomCenter),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = name,
-                style = Immersive.LargeTitle.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.ExtraBold),
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = Immersive.Gutter + 8.dp, end = Immersive.Gutter + 8.dp, top = 14.dp, bottom = 7.dp),
-            )
+            com.music.spotui.ui.components.PageArtworkTitle(logo, name,
+                Modifier.padding(horizontal = Immersive.Gutter + 8.dp, vertical = 7.dp)) {
+                Text(
+                    text = name,
+                    style = Immersive.LargeTitle.copy(fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.ExtraBold,
+                        fontFamily = com.music.spotui.data.preferences.HeaderFontPref.family(com.music.spotui.data.preferences.HeaderFontPref.Kind.ARTIST) ?: Immersive.LargeTitle.fontFamily),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = Immersive.Gutter + 8.dp, end = Immersive.Gutter + 8.dp, top = 14.dp, bottom = 7.dp),
+                )
+            }
             extra?.invoke()
         }
     }
@@ -216,6 +221,13 @@ private fun ArtistOverviewContent(
     val context = LocalContext.current
     val tracks = overview.topTracks
     val displayName = overview.name.ifBlank { artistName }
+    val artworkUri = overview.id.let { if (it.contains(':')) it else "spotify:artist:$it" }
+    val artistLogo = com.music.spotui.ui.components.rememberPageArtwork(
+        app.myspoti.extensions.Artwork.ARTIST_LOGO, artworkUri, displayName)
+    val originalHeader = overview.headerImage.ifBlank { overview.avatarImage }
+    val artistHeader = com.music.spotui.ui.components.rememberPageArtwork(
+        app.myspoti.extensions.Artwork.ARTIST_HEADER, artworkUri, displayName, originalUrl = originalHeader)
+
 
     var menuSong by remember { mutableStateOf<SongsModel?>(null) }
     menuSong?.let { sel ->
@@ -290,7 +302,8 @@ private fun ArtistOverviewContent(
         // The photo is drawn behind the list rather than in it, so both agree on its height
         // (artHeight) without being able to ask each other.
         ArtistBackdrop(
-            imageUrl = overview.headerImage.ifBlank { overview.avatarImage },
+            imageUrl = originalHeader,
+            replacement = artistHeader,
             artHeight = artHeight,
             listState = listState,
             modifier = Modifier.matchParentSize(),
@@ -301,7 +314,7 @@ private fun ArtistOverviewContent(
             modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
         ) {
             item(key = "header") {
-                ArtistNameHeader(name = displayName, artHeight = artHeight) {
+                ArtistNameHeader(name = displayName, artHeight = artHeight, logo = artistLogo) {
                     if (overview.verified) Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Verified, contentDescription = null, tint = Immersive.Accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))

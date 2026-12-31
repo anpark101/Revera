@@ -102,6 +102,10 @@ import com.music.spotui.scrobble.ScrobblePrefs
 import com.music.spotui.ui.components.LYRICS_SIZE_PRESETS
 import com.music.spotui.ui.components.LyricsAppearancePrefs
 import com.music.spotui.ui.components.formatLyricsOffsetMs
+import app.myspoti.extensions.Action
+import com.music.spotui.extensions.ACCOUNT_SOURCE
+import com.music.spotui.extensions.BuiltinAudioSources
+import com.music.spotui.extensions.Extensions
 import com.music.spotui.ui.components.rememberLyricsAppearance
 import kotlin.math.roundToInt
 
@@ -149,6 +153,13 @@ internal fun TvSettings(
     val pendingScrobbles = ScrobblePrefs.pendingOutboxCount
     val discordEnabled = DiscordPrefs.enabled
     val discordConnected = DiscordPrefs.gatewayConnected
+    val registry by Extensions.registry.collectAsState()
+    val audioLine = remember(
+        registry,
+        com.music.spotui.data.preferences.YtmAudioSourcePref.on,
+        com.music.spotui.data.preferences.AccountProviderPref.id,
+    ) { Extensions.savedSourceLine(Action.AUDIO_SOURCE) }
+    val accountLabel = stringResource(R.string.sources_account)
 
     var showZoomDialog by remember { mutableStateOf(false) }
     var showEqDialog by remember { mutableStateOf(false) }
@@ -461,6 +472,29 @@ internal fun TvSettings(
                                 }
                             },
                         )
+                    }
+                    if (audioLine.size > 1) {
+                        item(key = "h_audio_sources") { TvListHeader(stringResource(R.string.settings_sources_tab)) }
+                        audioLine.forEachIndexed { idx, id ->
+                            val name = when (id) {
+                                ACCOUNT_SOURCE -> accountLabel
+                                BuiltinAudioSources.YTM -> "YouTube Music"
+                                else -> registry.find(id)?.name ?: id
+                            }
+                            item(key = "audio_source_$id") {
+                                val actionHint = if (idx > 0) stringResource(R.string.extensions_move_up) else stringResource(R.string.extensions_move_down)
+                                TvListRow(
+                                    title = "${idx + 1}. $name",
+                                    subtitle = actionHint,
+                                    value = "#${idx + 1}",
+                                    leadingIcon = Icons.Rounded.GraphicEq,
+                                    onFocused = { blurb = "Select to reorder preferred audio sources on Android TV ($actionHint)." },
+                                    onClick = {
+                                        Extensions.moveSource(Action.AUDIO_SOURCE, id, if (idx > 0) -1 else 1)
+                                    },
+                                )
+                            }
+                        }
                     }
                     item(key = "connect") {
                         val onText = stringResource(R.string.tv_settings_connect_summary)

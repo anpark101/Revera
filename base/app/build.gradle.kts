@@ -1,9 +1,12 @@
 import java.util.Properties
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    id("com.google.devtools.ksp") version "2.3.6"
 }
 
 val keystorePropertiesFile = rootProject.file("keystore/keystore.properties")
@@ -17,6 +20,9 @@ val lineageFile = rootProject.file("keystore/${keystoreProperties.getProperty("l
 
 // -PautomixLab: a test app with its own data, installed alongside every regular/dev build.
 val automixLab = findProperty("automixLab") != null
+
+// -Pautomotive: the build for cars running Android Automotive OS (src/automotive/AndroidManifest.xml).
+val automotive = findProperty("automotive") != null
 
 
 /** The ABIs a release has an APK for, and how they are named in it (UpdateChecker reads the same names). */
@@ -45,7 +51,7 @@ android {
     // signed with the first key, as "Orpheon Beta"; releases are "app.orpheon",
     // signed with their own key, as "Orpheon". (Provisional ids: the rename from Myspoti.)
     // Local builds (no version given) are on the beta side, like the phone test builds.
-    val version = (findProperty("appVersionName") as String?) ?: "1.0.11-beta"
+    val version = rootProject.extra["reveraVersionName"] as String
     // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta") || version.contains("-alpha")
     defaultConfig {
@@ -53,12 +59,12 @@ android {
         manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else "Revera"
         // The adb command line (com.music.spotui.cli): betas and debug builds only.
         manifestPlaceholders["cliEnabled"] = beta.toString()
-        minSdk = 29
+        minSdk = 26
         targetSdk = 36
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 100011
+        versionCode = rootProject.extra["reveraVersionCode"] as Int
         versionName = version
-        buildConfigField("String", "UPDATE_BASE_URL", "\"${if (automixLab) "" else "https://dl.caruno.wtf:8443"}\"")
+        buildConfigField("String", "UPDATE_BASE_URL", "\"${if (automixLab || automotive) "" else "https://dl.caruno.wtf:8443"}\"")
         buildConfigField("String", "PROJECT_URL", "\"$projectUrl\"")
         buildConfigField("String", "APK_NAME", "\"$APK_NAME\"")
         val badgeServerUrl = (findProperty("badgeServerUrl") as String?) ?: System.getenv("MYSPOTI_BADGE_SERVER_URL") ?: "https://gta.caruno.wtf:8788"
@@ -66,7 +72,8 @@ android {
         buildConfigField("String", "BADGE_SERVER_URL", "\"$badgeServerUrl\"")
         buildConfigField("String", "BADGE_PUBLIC_KEY", "\"$badgePublicKey\"")
         // -Pabis=arm64-v8a: one APK for one phone (the test builds). Without it, the ABI splits below.
-        (findProperty("abis") as String?)?.let { ndk { abiFilters += it.split(",") } }
+        // A car's APK: arm64 alone, there is no other car.
+        (findProperty("abis") as String? ?: "arm64-v8a".takeIf { automotive })?.let { ndk { abiFilters += it.split(",") } }
         // On-device tests (codecs): ./gradlew connectedDebugAndroidTest
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -116,7 +123,7 @@ android {
 
     buildTypes {
         debug {
-            // Installs next to the release apps (own data, own sign-in).
+            versionNameSuffix = "+${rootProject.extra["reveraGitCommit"]}"
             manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else "Revera dev"
             manifestPlaceholders["cliEnabled"] = "true"
         }
@@ -143,7 +150,7 @@ android {
     // universal one (both ABIs). x86 is left out: no phone or TV Myspoti targets runs it.
     splits {
         abi {
-            isEnable = findProperty("abis") == null
+            isEnable = findProperty("abis") == null && !automotive
             reset()
             include(*RELEASE_ABIS.toTypedArray())
             isUniversalApk = true
@@ -155,15 +162,45 @@ android {
                 excludes += "lib/x86_64/**"
             }
             excludes += "lib/x86/**"
+            // 39 MB with its model (below). Without them AutoMix finds the beats by the onsets alone (AutoMix.model).
+            if (automotive) excludes += "**/libonnxruntime*.so"
+        }
+        resources {
+            // Strip JVM debug probes, Gradle tooling metadata, and unused protobuf schemas from APKs.
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "META-INF/INDEX.LIST",
+                "META-INF/DEPENDENCIES",
+                "**/*.proto",
+            )
         }
     }
+    if (automotive) androidResources { ignoreAssetsPatterns += "beat-this-small0-int8.onnx" }
     compileOptions {
+        // NewPipe uses Java 9–11 library APIs absent on Android 10–12L (e.g. toUnmodifiableList).
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
 
+if (automotive) {
+    androidComponents {
+        onVariants { it.sources.manifests.addStaticManifestFile("src/automotive/AndroidManifest.xml") }
+    }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose-stability.conf"))
+}
+
 dependencies {
+    implementation("androidx.room:room-runtime:2.8.5")
+    implementation("androidx.room:room-ktx:2.8.5")
+    ksp("androidx.room:room-compiler:2.8.5")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation(project(":host-android"))
     // YouTube Music as the account provider (listen sync, library read, metadata on the user's session).
     implementation(project(":api-ytmusic"))
@@ -257,101 +294,143 @@ dependencies {
 
 
 }
-/**
- * `./gradlew :app:collectApks` after assembleRelease: the APKs under clear names in
- * build/release-apks/: Orpheon-2.4.0-ARMv8.apk (64-bit phones, almost all of them),
- * Orpheon-2.4.0-ARMv7.apk (32-bit), Orpheon-2.4.0-universal.apk (both) and Orpheon-2.4.0-TV.apk
- * (Android TV: the universal APK, since many TVs run 32-bit apps on a 64-bit chip). Betas are
- * Orpheon-Beta-..., the optimised dev builds Orpheon-dev-...
- */
-tasks.register("collectApks") {
-    mustRunAfter("assembleRelease")
-    val version = (findProperty("appVersionName") as String?) ?: "1.0.11-beta"
-    val beta = version.contains("-beta")
-    val alpha = version.contains("-alpha")
-    val app = when {
-        findProperty("overDev") != null -> "$APK_NAME-dev"
-        alpha -> "$APK_NAME-Alpha"
-        beta -> "$APK_NAME-Beta"
-        else -> APK_NAME
+/** Both collectors produce ARMv8, ARMv7, universal and TV APKs with identical version/signing; with -Pautomotive, the car's beside them. */
+listOf("debug", "release").forEach { buildType ->
+    val variant = buildType.replaceFirstChar { it.uppercase() }
+    // AGP has no SigningConfig option for APK Signature Scheme v3 proof-of-rotation.
+    // Debug and release APKs receive the same lineage in a final apksigner pass.
+    val signApksWithLineage = tasks.register("sign${variant}ApksWithLineage") {
+        val hasProps = keystorePropertiesFile.exists() && lineageFile.isFile
+        val sdkDirProvider = androidComponents.sdkComponents.sdkDirectory
+        val debugKs = debugKeystoreFile
+        val lineage = lineageFile
+        val storeName = keystoreProperties.getProperty("storeFile", "")
+        val storeFile = if (storeName.isNotBlank()) rootProject.file("keystore/$storeName") else null
+        val keyAlias = keystoreProperties.getProperty("keyAlias", "")
+        val storePass = keystoreProperties.getProperty("storePassword", "")
+        val keyPass = keystoreProperties.getProperty("keyPassword", "")
+        val outputDirectory = layout.buildDirectory.dir("outputs/apk/$buildType")
+        val sha256Signer = rootProject.file("tools/Sha256ApkSigner.java")
+        val signingProperties = keystorePropertiesFile
+        val javaExecutable = File(System.getProperty("java.home"), "bin/java").absolutePath
+        mustRunAfter("assemble$variant")
+        onlyIf { hasProps && storeFile != null }
+        doLast {
+            val signerName = if (System.getProperty("os.name").lowercase().contains("win")) "apksigner.bat" else "apksigner"
+            val sdkRoot = sdkDirProvider.get().asFile
+            val buildTools = sdkRoot.resolve("build-tools/37.0.0").takeIf { it.isDirectory }
+                ?: sdkRoot.resolve("build-tools/36.0.0")
+            val apksigner = buildTools.resolve(signerName)
+            val apksigJar = buildTools.resolve("lib/apksigner.jar")
+            check(apksigner.isFile && apksigJar.isFile) { "Android SDK build-tools 36.0.0+ is required for APK signing." }
+            val relStore = storeFile ?: throw GradleException("Release storeFile missing.")
+            outputDirectory.get().asFile.walkTopDown().filter { it.extension == "apk" && !it.name.endsWith(".lineage.apk") }.forEach { apk ->
+                val signedApk = apk.resolveSibling("${apk.nameWithoutExtension}.lineage.apk")
+                val signer = ProcessBuilder(
+                    apksigner.absolutePath,
+                    "-JXmx256m",
+                    "-JXX:ActiveProcessorCount=2",
+                    "sign",
+                    "--ks", debugKs.absolutePath,
+                    "--ks-key-alias", "androiddebugkey",
+                    "--ks-pass", "env:REVERA_DEBUG_KEY_PASSWORD",
+                    "--key-pass", "env:REVERA_DEBUG_KEY_PASSWORD",
+                    "--lineage", lineage.absolutePath,
+                    "--next-signer",
+                    "--ks", relStore.absolutePath,
+                    "--ks-key-alias", keyAlias,
+                    "--ks-pass", "env:REVERA_KEYSTORE_PASSWORD",
+                    "--key-pass", "env:REVERA_KEY_PASSWORD",
+                    "--rotation-min-sdk-version", "33",
+                    "--debuggable-apk-permitted", "true",
+                    "--v1-signing-enabled", "false",
+                    "--v2-signing-enabled", "true",
+                    "--v3-signing-enabled", "true",
+                    "--v4-signing-enabled", "false",
+                    "--out", signedApk.absolutePath,
+                    apk.absolutePath,
+                ).inheritIO()
+                signer.environment()["REVERA_DEBUG_KEY_PASSWORD"] = "android"
+                signer.environment()["REVERA_KEYSTORE_PASSWORD"] = storePass
+                signer.environment()["REVERA_KEY_PASSWORD"] = keyPass
+                check(signer.start().waitFor() == 0) { "Could not apply signing lineage to ${apk.name}." }
+                // Keep the RSA-4096 key and rotation proof, but avoid the SHA-512 content
+                // digest rejected by affected devices. Verify before replacing AGP's APK.
+                val sha256 = ProcessBuilder(
+                    javaExecutable, "-Xmx256m", "-XX:ActiveProcessorCount=2",
+                    "--class-path", apksigJar.absolutePath, sha256Signer.absolutePath,
+                    signedApk.absolutePath, signingProperties.absolutePath, lineage.absolutePath,
+                ).inheritIO()
+                check(sha256.start().waitFor() == 0) { "Could not apply SHA-256 signature to ${apk.name}." }
+                Files.move(signedApk.toPath(), apk.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
     }
-    // Copies: the configuration cache cannot keep a reference to the script's own values.
-    val abis = RELEASE_ABIS.toList()
-    val abiNames = ABI_NAMES.toMap()
-    val from = layout.buildDirectory.dir("outputs/apk/release")
-    val into = layout.buildDirectory.dir("release-apks")
-    doLast {
-        val src = from.get().asFile
-        val dst = into.get().asFile.apply { deleteRecursively(); mkdirs() }
-        fun copy(name: String, to: String) {
-            val f = src.resolve(name)
-            if (!f.exists()) throw GradleException("$name missing: run assembleRelease without -Pabis first")
-            f.copyTo(dst.resolve(to), overwrite = true)
+
+    tasks.register(if (buildType == "debug") "collectDebugApks" else "collectApks") {
+        if (buildType == "debug") dependsOn("assembleDebug")
+        dependsOn(signApksWithLineage)
+        mustRunAfter("assemble$variant")
+        val version = (rootProject.extra["reveraVersionName"] as String) +
+            if (buildType == "debug") "+${rootProject.extra["reveraGitCommit"]}" else ""
+        val beta = version.contains("-beta")
+        val alpha = version.contains("-alpha")
+        val app = when {
+            findProperty("overDev") != null -> "$APK_NAME-dev"
+            alpha -> "$APK_NAME-Alpha"
+            beta -> "$APK_NAME-Beta"
+            else -> APK_NAME
         }
-        abis.forEach { abi ->
-            copy("app-$abi-release.apk", "$app-$version-${abiNames.getValue(abi)}.apk")
+        // Copies: the configuration cache cannot keep a reference to the script's own values.
+        val car = automotive
+        val abis = RELEASE_ABIS.toList()
+        val abiNames = ABI_NAMES.toMap()
+        val from = layout.buildDirectory.dir("outputs/apk/$buildType")
+        val into = layout.buildDirectory.dir("$buildType-apks")
+        doLast {
+            val src = from.get().asFile
+            val dst = into.get().asFile.apply { if (!car) deleteRecursively(); mkdirs() }
+            fun copy(name: String, to: String) {
+                val f = src.resolve(name)
+                if (!f.exists()) throw GradleException("$name missing: run assemble$variant without -Pabis first")
+                f.copyTo(dst.resolve(to), overwrite = true)
+            }
+            if (car) return@doLast copy("app-$buildType.apk", "$app-$version-Automotive.apk")
+            abis.forEach { abi ->
+                copy("app-$abi-$buildType.apk", "$app-$version-${abiNames.getValue(abi)}.apk")
+            }
+            copy("app-universal-$buildType.apk", "$app-$version-universal.apk")
+            copy("app-universal-$buildType.apk", "$app-$version-TV.apk")
+            dst.listFiles()?.sorted()?.forEach { println("${it.name}  ${it.length() / 1024 / 1024} MB") }
         }
-        copy("app-universal-release.apk", "$app-$version-universal.apk")
-        copy("app-universal-release.apk", "$app-$version-TV.apk")
-        dst.listFiles()?.sorted()?.forEach { println("${it.name}  ${it.length() / 1024 / 1024} MB") }
+    }
+
+
+    tasks.configureEach {
+        if (name == "assemble$variant") finalizedBy(signApksWithLineage)
     }
 }
 
-// AGP has no SigningConfig option for APK Signature Scheme v3 proof-of-rotation.
-// Release APKs therefore receive the lineage in one final apksigner pass.
-val signReleaseApksWithLineage = tasks.register("signReleaseApksWithLineage") {
-    val hasProps = keystorePropertiesFile.exists() && lineageFile.isFile
-    val sdkDirProvider = androidComponents.sdkComponents.sdkDirectory
-    val debugKs = debugKeystoreFile
-    val lineage = lineageFile
-    val storeName = keystoreProperties.getProperty("storeFile", "")
-    val storeFile = if (storeName.isNotBlank()) rootProject.file("keystore/$storeName") else null
-    val keyAlias = keystoreProperties.getProperty("keyAlias", "")
-    val storePass = keystoreProperties.getProperty("storePassword", "")
-    val keyPass = keystoreProperties.getProperty("keyPassword", "")
-    val outputDirectory = layout.buildDirectory.dir("outputs/apk/release")
-    onlyIf { hasProps && storeFile != null }
-    doLast {
-        val signerName = if (System.getProperty("os.name").lowercase().contains("win")) "apksigner.bat" else "apksigner"
-        val apksigner = sdkDirProvider.get().asFile.resolve("build-tools").listFiles()
-            ?.sortedBy { it.name }
-            ?.lastOrNull()
-            ?.resolve(signerName)
-            ?: throw GradleException("Android SDK build-tools with $signerName is required for release signing.")
-        val relStore = storeFile ?: throw GradleException("Release storeFile missing.")
-        outputDirectory.get().asFile.walkTopDown().filter { it.extension == "apk" }.forEach { apk ->
-            val signedApk = apk.resolveSibling("${apk.nameWithoutExtension}.lineage.apk")
-            val signer = ProcessBuilder(
-                apksigner.absolutePath,
-                "sign",
-                "--ks", debugKs.absolutePath,
-                "--ks-key-alias", "androiddebugkey",
-                "--ks-pass", "env:REVERA_DEBUG_KEY_PASSWORD",
-                "--key-pass", "env:REVERA_DEBUG_KEY_PASSWORD",
-                "--lineage", lineage.absolutePath,
-                "--next-signer",
-                "--ks", relStore.absolutePath,
-                "--ks-key-alias", keyAlias,
-                "--ks-pass", "env:REVERA_KEYSTORE_PASSWORD",
-                "--key-pass", "env:REVERA_KEY_PASSWORD",
-                "--v1-signing-enabled", "false",
-                "--v2-signing-enabled", "true",
-                "--v3-signing-enabled", "true",
-                "--v4-signing-enabled", "false",
-                "--out", signedApk.absolutePath,
-                apk.absolutePath,
-            ).inheritIO()
-            signer.environment()["REVERA_DEBUG_KEY_PASSWORD"] = "android"
-            signer.environment()["REVERA_KEYSTORE_PASSWORD"] = storePass
-            signer.environment()["REVERA_KEY_PASSWORD"] = keyPass
-            check(signer.start().waitFor() == 0) { "Could not apply signing lineage to ${apk.name}." }
-            check(apk.delete()) { "Could not replace ${apk.name} with its lineage-signed APK." }
-            check(signedApk.renameTo(apk)) { "Could not restore ${apk.name} after signing." }
-        }
-    }
+val packageBuiltinExtensions = tasks.register<PackageBuiltinExtensionsTask>("packageBuiltinExtensions") {
+    group = "build"
+    description = "Packages and signs built-in extensions under base/builtin-extensions/."
+    builtinRoot.set(rootProject.layout.projectDirectory.dir("builtin-extensions"))
+    outputDir.set(layout.projectDirectory.dir("src/main/assets/builtin-extensions"))
+    val keyProp = (findProperty("builtinPublisherKey") as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("REVERA_BUILTIN_PUBLISHER_KEY")?.takeIf { it.isNotBlank() }
+        ?: rootProject.file("keystore/builtin-publisher.pem").absolutePath
+    privateKeyPath.set(keyProp)
 }
 
+tasks.named("preBuild") {
+    dependsOn(packageBuiltinExtensions)
+}
 tasks.configureEach {
-    if (name == "assembleRelease") finalizedBy(signReleaseApksWithLineage)
+    if (name == "slopGuard" ||
+        (name.startsWith("merge") && name.endsWith("Assets")) ||
+        (name.startsWith("test") && name.endsWith("UnitTest"))
+    ) {
+        dependsOn(packageBuiltinExtensions)
+    }
 }
-tasks.named("collectApks") { dependsOn(signReleaseApksWithLineage) }

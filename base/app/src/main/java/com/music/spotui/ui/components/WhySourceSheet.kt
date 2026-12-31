@@ -65,7 +65,7 @@ fun WhySourceSheet(trackId: String, detected: String?, onDismiss: () -> Unit) {
     }
 }
 
-private fun nameOf(id: String): String = Extensions.registry.value.find(id)?.name ?: id
+private fun nameOf(id: String): String = com.music.spotui.extensions.BuiltinAudioSources.name(id) ?: Extensions.registry.value.find(id)?.name ?: id
 
 @Composable
 private fun outcomeLabel(key: String): String = stringResource(when (key) {

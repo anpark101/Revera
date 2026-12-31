@@ -9,11 +9,22 @@ import androidx.compose.runtime.setValue
 import com.music.spotui.di.EqBands
 import com.music.spotui.di.EqTuning
 import com.music.spotui.di.Equalizer
+import com.music.spotui.di.LocalOffload
+import com.music.spotui.di.PlaybackPitch
+import com.music.spotui.di.Reverb
+import com.music.spotui.di.ReverbTuning
 import com.music.spotui.di.Spatial
 import com.music.spotui.di.StereoBalance
 import com.music.spotui.di.TvSpatialAudioEngine
 import kotlin.math.abs
 import kotlin.math.max
+
+private const val EQUALIZER_PREFS = "equalizer_prefs"
+
+/** Start Android's preference-file read ahead of the first playback or settings screen. */
+internal fun preloadEqualizerPreferences(context: Context) {
+    context.getSharedPreferences(EQUALIZER_PREFS, Context.MODE_PRIVATE)
+}
 
 /**
  * The equalizer's ready-made curves (Revera + BitChord presets): ten band gains and the preamp
@@ -41,13 +52,22 @@ enum class EqPreset(val gains: FloatArray, val preamp: Float, val displayName: S
     CUSTOM(FloatArray(10), 0f, "Custom"),
 }
 
+/** Ready-made stereo reverb tunings for [com.music.spotui.di.ReverbProcessor]. */
+enum class ReverbPreset(val mix: Float, val roomSize: Float, val damping: Float) {
+    OFF(mix = 0f, roomSize = 0.40f, damping = 0.50f),
+    ROOM(mix = 0.22f, roomSize = 0.42f, damping = 0.45f),
+    HALL(mix = 0.38f, roomSize = 0.72f, damping = 0.35f),
+    SLOWED(mix = 0.48f, roomSize = 0.86f, damping = 0.62f),
+    /** User-edited mix, room size, and damping values. */
+    CUSTOM(mix = 0.30f, roomSize = 0.60f, damping = 0.50f),
+}
+
 /**
  * The equalizer, dynamic tone pad, stereo balance, spatial audio, speed and silence skipping
  * of the local player (ExoPlayer: extensions' streams, downloads, the device's files).
  */
 object EqualizerPref {
-    private const val PREF = "equalizer_prefs"
-    private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+    private fun prefs(c: Context) = c.getSharedPreferences(EQUALIZER_PREFS, Context.MODE_PRIVATE)
     private val safeP get() = runCatching { prefs(com.music.spotui.di.Graph.app) }.getOrNull()
 
     val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
@@ -60,6 +80,13 @@ object EqualizerPref {
         private set
     private var customGains by mutableStateOf(FloatArray(EqBands.COUNT) { safeP?.getFloat("gain$it", 0f) ?: 0f })
     private var customPreamp by mutableFloatStateOf(safeP?.getFloat("preamp", 0f) ?: 0f)
+    var autoEqName by mutableStateOf(safeP?.getString("autoeq_name", null))
+        private set
+    var autoEqEnabled by mutableStateOf((safeP?.getBoolean("autoeq_enabled", false) ?: false) && safeP?.getString("autoeq_name", null) != null)
+        private set
+    private var autoEqGains by mutableStateOf(FloatArray(EqBands.COUNT) { safeP?.getFloat("autoeq_gain$it", 0f) ?: 0f })
+    private var autoEqPreamp by mutableFloatStateOf(safeP?.getFloat("autoeq_preamp", 0f) ?: 0f)
+    private var fixedBands = safeP?.getBoolean("autoeq_fixed_bands", false) ?: false
 
     /** BitChord Dynamic Tone Pad mode (true = Warm/Bright × Scooped/Mid-Forward pad, false = 10-band faders). */
     var dynamicMode by mutableStateOf(safeP?.getBoolean("dynamic_mode", false) ?: false)
@@ -71,11 +98,34 @@ object EqualizerPref {
     var toneFocused by mutableStateOf(safeP?.getBoolean("tone_focused", false) ?: false)
         private set
 
+    var reverbEnabled by mutableStateOf(safeP?.getBoolean("reverb_enabled", false) ?: false)
+        private set
+    var reverbPreset by mutableStateOf(
+        runCatching { ReverbPreset.valueOf(safeP?.getString("reverb_preset", null) ?: "OFF") }.getOrDefault(ReverbPreset.OFF),
+    )
+        private set
+    private var customReverbMix by mutableFloatStateOf(
+        (safeP?.getFloat("reverb_mix", ReverbPreset.CUSTOM.mix) ?: ReverbPreset.CUSTOM.mix).coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM),
+    )
+    private var customReverbRoomSize by mutableFloatStateOf(
+        (safeP?.getFloat("reverb_room_size", ReverbPreset.CUSTOM.roomSize) ?: ReverbPreset.CUSTOM.roomSize).coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM),
+    )
+    private var customReverbDamping by mutableFloatStateOf(
+        (safeP?.getFloat("reverb_damping", ReverbPreset.CUSTOM.damping) ?: ReverbPreset.CUSTOM.damping).coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM),
+    )
+
     /** Left/right stereo balance trim: -1f hard left .. +1f hard right. */
     var balance by mutableFloatStateOf((safeP?.getFloat("balance", 0f) ?: 0f).coerceIn(-1f, 1f))
         private set
 
     var speed by mutableFloatStateOf((safeP?.getFloat("speed", 1f) ?: 1f).coerceIn(0.5f, 2f))
+        private set
+    var pitch by mutableFloatStateOf(
+        (safeP?.getFloat("pitch", PlaybackPitch.DEFAULT_PITCH) ?: PlaybackPitch.DEFAULT_PITCH)
+            .coerceIn(PlaybackPitch.MIN_PITCH, PlaybackPitch.MAX_PITCH),
+    )
+        private set
+    var linkPitchToSpeed by mutableStateOf(safeP?.getBoolean("link_pitch_to_speed", false) ?: false)
         private set
     var skipSilence by mutableStateOf(safeP?.getBoolean("skip_silence", false) ?: false)
         private set
@@ -87,9 +137,16 @@ object EqualizerPref {
     )
         private set
 
-    /** The gains shown and heard: Dynamic Tone curve when in [dynamicMode], else the preset's or user's curve. */
+    /** The reverb parameters shown and heard: the active preset's, or the user's custom sliders. */
+    val reverbMix: Float get() = if (reverbPreset == ReverbPreset.CUSTOM) customReverbMix else reverbPreset.mix
+    val reverbRoomSize: Float get() = if (reverbPreset == ReverbPreset.CUSTOM) customReverbRoomSize else reverbPreset.roomSize
+    val reverbDamping: Float get() = if (reverbPreset == ReverbPreset.CUSTOM) customReverbDamping else reverbPreset.damping
+    val reverbActive: Boolean get() = reverbEnabled && reverbMix > ReverbTuning.SETTLED_MIX
+
+    /** The gains shown and heard: AutoEQ profile, Dynamic Tone curve when in [dynamicMode], else the preset's or user's curve. */
     val gains: FloatArray
         get() = when {
+            autoEqEnabled -> autoEqGains
             dynamicMode -> computeToneGains(toneX, toneY, toneFocused)
             preset == EqPreset.CUSTOM -> customGains
             else -> preset.gains
@@ -97,6 +154,7 @@ object EqualizerPref {
 
     val preamp: Float
         get() = when {
+            autoEqEnabled -> autoEqPreamp
             dynamicMode -> computeTonePreamp(gains)
             preset == EqPreset.CUSTOM -> customPreamp
             else -> preset.preamp
@@ -106,6 +164,9 @@ object EqualizerPref {
         runCatching { push() }
     }
 
+    /** Apply the saved settings before a playback engine starts, including after a cold launch. */
+    fun initialize() = Unit
+
     fun setEnabled(c: Context, on: Boolean) {
         enabled = on
         prefs(c).edit().putBoolean("enabled", on).apply()
@@ -114,7 +175,8 @@ object EqualizerPref {
 
     fun setDynamicMode(c: Context, on: Boolean) {
         dynamicMode = on
-        prefs(c).edit().putBoolean("dynamic_mode", on).apply()
+        if (on) autoEqEnabled = false
+        prefs(c).edit().putBoolean("dynamic_mode", on).putBoolean("autoeq_enabled", autoEqEnabled).apply()
         push()
     }
 
@@ -137,9 +199,50 @@ object EqualizerPref {
     }
 
     fun setPreset(c: Context, value: EqPreset) {
+        // Custom picked from the list: the curve last made by hand.
         dynamicMode = false
+        autoEqEnabled = false
         preset = value
-        prefs(c).edit().putBoolean("dynamic_mode", false).putString("preset", value.name).apply()
+        prefs(c).edit()
+            .putBoolean("dynamic_mode", false)
+            .putBoolean("autoeq_enabled", false)
+            .putString("preset", value.name)
+            .apply()
+        push()
+    }
+
+    fun setAutoEqEnabled(c: Context, on: Boolean) {
+        if (on && autoEqName == null) return
+        autoEqEnabled = on
+        if (on) {
+            dynamicMode = false
+            enabled = true
+        }
+        prefs(c).edit()
+            .putBoolean("autoeq_enabled", on)
+            .putBoolean("dynamic_mode", dynamicMode)
+            .putBoolean("enabled", enabled)
+            .apply()
+        push()
+    }
+
+    fun setAutoEqProfile(c: Context, profile: AutoEqProfile) {
+        autoEqName = profile.name
+        autoEqGains = profile.gains.copyOf(EqBands.COUNT)
+        autoEqPreamp = profile.preamp
+        fixedBands = profile.fixedBands
+        autoEqEnabled = true
+        dynamicMode = false
+        enabled = true
+        prefs(c).edit().apply {
+            putString("autoeq_name", autoEqName)
+            putBoolean("autoeq_fixed_bands", fixedBands)
+            putBoolean("autoeq_enabled", true)
+            putBoolean("dynamic_mode", false)
+            putBoolean("enabled", true)
+            autoEqGains.forEachIndexed { i, gain -> putFloat("autoeq_gain$i", gain) }
+            putFloat("autoeq_preamp", autoEqPreamp)
+        }.apply()
         push()
     }
 
@@ -158,9 +261,9 @@ object EqualizerPref {
     }
 
     private fun custom(c: Context, g: FloatArray, pre: Float, save: Boolean) {
-        customGains = g
-        customPreamp = pre
-        preset = EqPreset.CUSTOM
+        autoEqEnabled = false
+        dynamicMode = false
+        customGains = g; customPreamp = pre; preset = EqPreset.CUSTOM
         push()
         if (save) save(c)
     }
@@ -168,17 +271,32 @@ object EqualizerPref {
     fun save(c: Context) {
         prefs(c).edit().apply {
             customGains.forEachIndexed { i, v -> putFloat("gain$i", v) }
+            putBoolean("autoeq_enabled", autoEqEnabled)
+            putBoolean("dynamic_mode", dynamicMode)
             putFloat("preamp", customPreamp)
             putString("preset", preset.name)
-            putBoolean("dynamic_mode", dynamicMode)
         }.apply()
     }
 
     fun setSpeed(c: Context, value: Float) {
-        speed = value.coerceIn(0.5f, 2f)
+        val clamped = value.coerceIn(0.5f, 2f)
+        speed = if (abs(clamped - 1f) < 0.001f) 1f else clamped
         prefs(c).edit().putFloat("speed", speed).apply()
         runCatching { com.music.spotui.di.LocalPlayer.applyPlayback() }
         runCatching { com.music.spotui.di.AccountSync.listen.refresh() }
+    }
+
+    fun setPitch(c: Context, value: Float, save: Boolean = true) {
+        val clamped = value.coerceIn(PlaybackPitch.MIN_PITCH, PlaybackPitch.MAX_PITCH)
+        pitch = if (abs(clamped - 1f) < 0.001f) 1f else clamped
+        if (save) prefs(c).edit().putFloat("pitch", pitch).apply()
+        runCatching { com.music.spotui.di.LocalPlayer.applyPlayback() }
+    }
+
+    fun setLinkPitchToSpeed(c: Context, on: Boolean) {
+        linkPitchToSpeed = on
+        prefs(c).edit().putBoolean("link_pitch_to_speed", on).apply()
+        runCatching { com.music.spotui.di.LocalPlayer.applyPlayback() }
     }
 
     fun setSkipSilence(c: Context, on: Boolean) {
@@ -200,11 +318,69 @@ object EqualizerPref {
         if (save) prefs(c).edit().putFloat("spatial_width", spatialWidth).apply()
     }
 
+    fun setReverbEnabled(c: Context, on: Boolean) {
+        reverbEnabled = on
+        if (on && reverbPreset == ReverbPreset.OFF) {
+            reverbPreset = ReverbPreset.ROOM
+        }
+        prefs(c).edit()
+            .putBoolean("reverb_enabled", reverbEnabled)
+            .putString("reverb_preset", reverbPreset.name)
+            .apply()
+        push()
+    }
+
+    fun setReverbPreset(c: Context, value: ReverbPreset) {
+        reverbPreset = value
+        reverbEnabled = value != ReverbPreset.OFF
+        prefs(c).edit()
+            .putBoolean("reverb_enabled", reverbEnabled)
+            .putString("reverb_preset", reverbPreset.name)
+            .apply()
+        push()
+    }
+
+    fun setReverbMix(c: Context, value: Float, save: Boolean = true) {
+        updateCustomReverb(c, mix = value, roomSize = reverbRoomSize, damping = reverbDamping, save = save)
+    }
+
+    fun setReverbRoomSize(c: Context, value: Float, save: Boolean = true) {
+        updateCustomReverb(c, mix = reverbMix, roomSize = value, damping = reverbDamping, save = save)
+    }
+
+    fun setReverbDamping(c: Context, value: Float, save: Boolean = true) {
+        updateCustomReverb(c, mix = reverbMix, roomSize = reverbRoomSize, damping = value, save = save)
+    }
+
+    fun saveReverb(c: Context) {
+        prefs(c).edit()
+            .putBoolean("reverb_enabled", reverbEnabled)
+            .putString("reverb_preset", reverbPreset.name)
+            .putFloat("reverb_mix", customReverbMix)
+            .putFloat("reverb_room_size", customReverbRoomSize)
+            .putFloat("reverb_damping", customReverbDamping)
+            .apply()
+    }
+
+    private fun updateCustomReverb(c: Context, mix: Float, roomSize: Float, damping: Float, save: Boolean) {
+        customReverbMix = mix.coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM)
+        customReverbRoomSize = roomSize.coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM)
+        customReverbDamping = damping.coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM)
+        reverbPreset = ReverbPreset.CUSTOM
+        push()
+        if (save) saveReverb(c)
+    }
+
+    /** Hands the EQ curve, spatial width, stereo balance, and reverb tuning to the players' audio stages. */
     private fun push() {
-        Equalizer.current = if (enabled) EqTuning(gains, preamp) else null
+        val previouslyFlat = LocalOffload.flatEffects(Equalizer.current, Spatial.current, Reverb.current)
+        Equalizer.current = if (enabled) EqTuning(gains, preamp, autoEqEnabled && fixedBands) else null
         Spatial.current = if (spatial) spatialWidth else null
         StereoBalance.current = balance
-        runCatching { com.music.spotui.di.LocalPlayer.applyOffload() }
+        Reverb.current = if (reverbActive) ReverbTuning(reverbMix, reverbRoomSize, reverbDamping) else null
+        if (previouslyFlat != LocalOffload.flatEffects(Equalizer.current, Spatial.current, Reverb.current) || abs(balance) >= 0.005f) {
+            runCatching { com.music.spotui.di.LocalPlayer.applyOffload() }
+        }
     }
 
     /**

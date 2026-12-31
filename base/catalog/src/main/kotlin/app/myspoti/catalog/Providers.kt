@@ -19,10 +19,10 @@ fun accountlessProviders(
     fun web(name: String, paceMs: Long) = ReliableFetch(HttpFetch(http, userAgent, paceMs), name)
     val settings = mapOf("countryCode" to countryCode)
     // A verified downloaded script replaces the bundled source only: its hosts and limits stay those of the ScriptSpec,
-    // and the bundled script takes over when it fails by itself. Each provider gets its own HTTP pacer so Deezer,
-    // YouTube Music and Tidal do not queue behind one another on unrelated hosts.
+    // and the bundled script takes over when it fails by itself. Each provider gets its own paced HTTP client so one
+    // slow or rate-limited service never serializes the others.
     fun script(spec: ScriptSpec, settings: Map<String, String>): ScriptProvider {
-        val scripts = OkHttpScripts(http, paceMs = 50)
+        val scripts = OkHttpScripts(http, allowedUrl = { ScriptEngine.isAllowedUrl(it, spec.hosts) })
         val downloaded = scriptSet?.get(spec.id)
         return if (downloaded != null) ScriptProvider(spec, scripts, userAgent, downloaded, settings, fallback = bundledScript(spec.id))
         else ScriptProvider(spec, scripts, userAgent, settings = settings)

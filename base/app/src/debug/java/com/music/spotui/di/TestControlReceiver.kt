@@ -53,6 +53,16 @@ class TestControlReceiver : BroadcastReceiver() {
                 }
             }
             "play" -> SongPlayer.playSong(intent.getStringExtra("track").orEmpty(), contextUri = intent.getStringExtra("context"))
+            "lyrics" -> {
+                val track = SongPlayer.currentLyricsTrack() ?: return
+                val source = intent.getStringExtra("source")
+                app.myspoti.host.android.MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val lyrics = if (source != null) com.music.spotui.data.api.LyricsApi.fetchFrom(track, source)
+                        else com.music.spotui.data.api.LyricsApi.fetch(track)
+                    Log.i("MspPlayer", "lyrics ${track.title}: provider=${lyrics?.provider} lines=${lyrics?.lines?.size ?: 0} synced=${lyrics?.synced}")
+                    com.music.spotui.data.api.LyricsApi.sourcesChanged(keepFound = true)
+                }
+            }
             "resume" -> SongPlayer.play()
             "pause" -> SongPlayer.pause()
             "next" -> SongPlayer.next()
@@ -70,6 +80,7 @@ class TestControlReceiver : BroadcastReceiver() {
                         val e = app.myspoti.host.android.MyspotiRuntime.spotify.player.state.value
                         Log.i("MspTrace", "t=${android.os.SystemClock.elapsedRealtime()} ui_pos=${SongPlayer.getCurrentPosition()} " +
                             "ui_dur=${SongPlayer.getDuration()} ui_play=${SongPlayer.isPlaying()} ui_uri=${SongPlayer.nowPlaying.value.uri} " +
+                            "ui_buf=${SongPlayer.isBuffering} ui_routing=${SongPlayer.routing} " +
                             "ui_cover=${song.coverUri.value.substringAfterLast('/')} eng_uri=${e?.item?.uri} " +
                             "eng_pos=${e?.positionAt(now)} eng_paused=${e?.isPaused} eng_buf=${e?.isBuffering} " +
                             "ui_title=${song.title.value} | eng_title=${e?.item?.name}")
@@ -119,8 +130,8 @@ class TestControlReceiver : BroadcastReceiver() {
             // Debug: downloads one song (--es id <spotify id> --es title T --es artist A --ei ms <duration>)
             // through the download-source extensions, as the download button does.
             "download" -> com.music.spotui.data.offline.OfflineDownloader.enqueue(listOf(com.music.spotui.data.entity.SongsModel(
-                0, intent.getStringExtra("title").orEmpty(), "", intent.getStringExtra("artist").orEmpty(), "", "",
-                spotifyTrackId = intent.getStringExtra("id").orEmpty(), durationMs = intent.getIntExtra("ms", 0),
+                0, intent.getStringExtra("title").orEmpty(), "", intent.getStringExtra("artist").orEmpty(), "", intent.getStringExtra("id").orEmpty().takeIf { it.startsWith("ytmusic:") }?.let { "catalog:$it" }.orEmpty(),
+                spotifyTrackId = intent.getStringExtra("id").orEmpty().takeUnless { it.startsWith("ytmusic:") }.orEmpty(), durationMs = intent.getIntExtra("ms", 0),
             )))
             // Debug: plays the downloaded songs in the local player (--es id <spotify id> to start there).
             "playdownloaded" -> {

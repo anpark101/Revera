@@ -1225,10 +1225,14 @@ class BitPerfectRoutingSink(
         }
 
         val encCandidates = buildList {
-            if (sourceBits >= 32) add(Triple(AudioFormat.ENCODING_PCM_32BIT, 32, 32))
-            if (sourceBits >= 24) {
-                add(Triple(AudioFormat.ENCODING_PCM_24BIT_PACKED, 24, 24))
-                add(Triple(AudioFormat.ENCODING_PCM_32BIT, 32, 24))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (sourceBits >= 32) add(Triple(AudioFormat.ENCODING_PCM_32BIT, 32, 32))
+                if (sourceBits >= 24) {
+                    add(Triple(AudioFormat.ENCODING_PCM_24BIT_PACKED, 24, 24))
+                    add(Triple(AudioFormat.ENCODING_PCM_32BIT, 32, 24))
+                }
+            } else if (sourceBits >= 24) {
+                add(Triple(AudioFormat.ENCODING_PCM_FLOAT, 32, sourceBits.coerceAtMost(32)))
             }
             add(Triple(AudioFormat.ENCODING_PCM_16BIT, 16, 16))
         }

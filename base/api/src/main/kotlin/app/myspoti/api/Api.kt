@@ -52,7 +52,7 @@ interface Player {
     suspend fun skipTo(item: NowPlaying)
     /** "Play next": before everything already queued. */
     suspend fun playNext(uris: List<Uri>)
-    /** Queues [uris] just before [before], a queued item of [Queue.queued]. */
+    /** Queues [uris] just before [before], an item of [Queue.queued] or [Queue.nextUp]. */
     suspend fun insertInQueue(uris: List<Uri>, before: NowPlaying)
     /** Moves [item] just before or after [target], in the same part of the queue. */
     suspend fun moveInQueue(item: NowPlaying, target: NowPlaying, after: Boolean)
@@ -141,6 +141,8 @@ interface Playlists {
     suspend fun sortedTracks(uri: Uri, sort: PlaylistSort = PlaylistSort.CUSTOM, descending: Boolean = false): List<Track>
     /** The user's own playlists and the ones they follow, in library order, folders flattened. */
     suspend fun mine(): List<Playlist>
+    /** Explicit refresh; uncached providers may use the existing implementation. */
+    suspend fun mine(forceRefresh: Boolean): List<Playlist> = mine()
     /** Playlists the user may add tracks to. */
     suspend fun editable(): List<Playlist>
 

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wait_extensions_title">Wait for extensions</string>
+    <string name="wait_extensions_detail">On: check extensions first and use Spotify if none provides audio. Off: Spotify can play while extensions are checked, then switch to an available source. Automatic track changes may pause while checking. The source order is preserved.</string>
+</resources>

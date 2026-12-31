@@ -5,6 +5,8 @@ import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppAccent
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -76,18 +78,38 @@ fun StreamingQualityPicker(modifier: Modifier = Modifier, cellular: Boolean = fa
 fun DownloadQualityPicker(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     var current by remember { mutableStateOf(getDownloadQuality(ctx)) }
+    Column(modifier) {
+        QualityGroup(
+            title = stringResource(R.string.quality_download_title),
+            detail = stringResource(R.string.quality_download_detail),
+            options = listOf(
+                Option(DownloadQuality.OFF, R.string.quality_download_off, R.string.quality_download_off_detail),
+                Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
+                Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
+                Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
+                Option(DownloadQuality.ASK, R.string.quality_download_ask, R.string.quality_download_ask_detail),
+            ),
+            selected = current,
+            onSelect = { current = it; setDownloadQuality(ctx, it) },
+            modifier = Modifier,
+        )
+        if (current != DownloadQuality.OFF) DownloadQualityModePicker()
+    }
+}
+
+@Composable
+fun DownloadQualityModePicker(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    var current by remember { mutableStateOf(com.music.spotui.data.preferences.getDownloadQualityMode(ctx)) }
     QualityGroup(
-        title = stringResource(R.string.quality_download_title),
-        detail = stringResource(R.string.quality_download_detail),
+        title = stringResource(R.string.download_quality_mode),
+        detail = stringResource(R.string.download_quality_mode_detail),
         options = listOf(
-            Option(DownloadQuality.OFF, R.string.quality_download_off, R.string.quality_download_off_detail),
-            Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
-            Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
-            Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
-            Option(DownloadQuality.ASK, R.string.quality_download_ask, R.string.quality_download_ask_detail),
+            Option(com.music.spotui.data.preferences.DownloadQualityMode.REQUIRE, R.string.download_quality_require, R.string.download_quality_require_detail),
+            Option(com.music.spotui.data.preferences.DownloadQualityMode.PREFER, R.string.download_quality_prefer, R.string.download_quality_prefer_detail),
         ),
         selected = current,
-        onSelect = { current = it; setDownloadQuality(ctx, it) },
+        onSelect = { current = it; com.music.spotui.data.preferences.setDownloadQualityMode(ctx, it) },
         modifier = modifier,
     )
 }
@@ -143,7 +165,15 @@ private fun <T> QualityGroup(
  * started the download.
  */
 object DownloadAsk {
+    internal class TrackPrompt(
+        val song: com.music.spotui.data.entity.SongsModel,
+        val askQuality: Boolean,
+        val askSource: Boolean,
+        val start: (DownloadQuality?, String?) -> Unit,
+    )
+
     internal var pending by mutableStateOf<((DownloadQuality) -> Unit)?>(null)
+    internal var pendingTrack by mutableStateOf<TrackPrompt?>(null)
     /** No download extension is installed: the pointer to the Extensions store is shown instead of a download that cannot run. */
     internal var needSource by mutableStateOf(false)
     /** Route the pointer's button asks the app to open (taken by [com.music.spotui.App]). */
@@ -157,6 +187,23 @@ object DownloadAsk {
         }
         if (getDownloadQuality(context) == DownloadQuality.ASK) pending = { start(it) } else start(null)
     }
+
+    /** Single-track download: optionally asks source and/or quality before starting. */
+    fun startTrack(
+        context: android.content.Context,
+        song: com.music.spotui.data.entity.SongsModel,
+        start: (DownloadQuality?, String?) -> Unit,
+    ) {
+        if (com.music.spotui.data.preferences.isDownloadsEnabled(context) && !com.music.spotui.extensions.Extensions.hasDownloadSource()) {
+            needSource = true
+            return
+        }
+        val askQuality = getDownloadQuality(context) == DownloadQuality.ASK
+        val askSource = com.music.spotui.data.preferences.isAskDownloadSource(context) &&
+            com.music.spotui.extensions.Extensions.downloadChoices().size > 1
+        if (!askQuality && !askSource) start(null, null)
+        else pendingTrack = TrackPrompt(song, askQuality, askSource, start)
+    }
 }
 
 @Composable
@@ -165,6 +212,10 @@ fun DownloadAskHost() {
     val hasSource = com.music.spotui.extensions.Extensions.hasDownloadSource()
     LaunchedEffect(hasSource) { if (hasSource) DownloadAsk.needSource = false }
     if (DownloadAsk.needSource) NeedSourceDialog()
+    DownloadAsk.pendingTrack?.let { prompt ->
+        TrackDownloadAskDialog(prompt) { DownloadAsk.pendingTrack = null }
+        return
+    }
     val action = DownloadAsk.pending ?: return
     val choices = listOf(
         Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
@@ -176,7 +227,8 @@ fun DownloadAskHost() {
         containerColor = tone(0xFF282828),
         title = { Text(stringResource(R.string.quality_download_title), color = AppText) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                DownloadQualityModePicker()
                 for (o in choices) {
                     Column(
                         Modifier.fillMaxWidth().heightIn(min = 52.dp)
@@ -202,6 +254,92 @@ fun DownloadAskHost() {
 }
 
 /** Downloads come from extensions: say so where the tap happened, and lead to the store. */
+@Composable
+private fun TrackDownloadAskDialog(prompt: DownloadAsk.TrackPrompt, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val trackKey = com.music.spotui.data.offline.OfflineSongKey.of(prompt.song)
+    val sources = remember { com.music.spotui.extensions.Extensions.downloadChoices() }
+    var selectedSource by remember(trackKey) {
+        mutableStateOf(com.music.spotui.extensions.TrackSourceOverrides.downloadSourceOf(trackKey))
+    }
+    var rememberSource by remember(trackKey) { mutableStateOf(selectedSource != null) }
+    var selectedQuality by remember(trackKey) { mutableStateOf(DownloadQuality.CD) }
+    val choices = listOf(
+        Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
+        Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
+        Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
+    )
+    LookAlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = tone(0xFF282828),
+        title = { Text(stringResource(if (prompt.askSource && !prompt.askQuality) R.string.track_sources_download else R.string.quality_download_title), color = AppText) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (prompt.askSource) {
+                    Text(stringResource(R.string.track_sources_download), color = AppMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(bottom = 4.dp))
+                    val allSources = listOf(null to stringResource(R.string.track_sources_default)) + sources.map { it.id to it.name }
+                    allSources.forEach { (id, label) ->
+                        val on = selectedSource == id
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                .selectable(selected = on, role = Role.RadioButton, onClick = { selectedSource = id }),
+                        ) {
+                            RadioButton(selected = on, onClick = null, colors = RadioButtonDefaults.colors(selectedColor = AppAccent, unselectedColor = AppMuted))
+                            Text(label, color = if (on) AppAccent else AppText, fontSize = 14.sp, modifier = Modifier.padding(start = 6.dp))
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp)
+                            .selectable(selected = rememberSource, role = Role.Checkbox, onClick = { rememberSource = !rememberSource }),
+                    ) {
+                        androidx.compose.material3.Checkbox(
+                            checked = rememberSource,
+                            onCheckedChange = null,
+                            colors = androidx.compose.material3.CheckboxDefaults.colors(checkedColor = AppAccent, uncheckedColor = AppMuted),
+                        )
+                        Text(stringResource(R.string.track_sources_remember), color = AppText, fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp))
+                    }
+                }
+                if (prompt.askQuality) {
+                    DownloadQualityModePicker()
+                    choices.forEach { o ->
+                        val on = selectedQuality == o.value
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .selectable(selected = on, role = Role.RadioButton, onClick = { selectedQuality = o.value })
+                                .padding(vertical = 4.dp),
+                        ) {
+                            RadioButton(selected = on, onClick = null, colors = RadioButtonDefaults.colors(selectedColor = AppAccent, unselectedColor = AppMuted))
+                            Column(Modifier.padding(start = 6.dp)) {
+                                Text(stringResource(o.label), color = if (on) AppAccent else AppText, fontSize = 15.sp)
+                                Text(stringResource(o.detail), color = AppMuted, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                if (prompt.askSource && rememberSource) {
+                    com.music.spotui.extensions.TrackSourceOverrides.setDownloadSource(ctx, trackKey, selectedSource, prompt.song.title, prompt.song.singer)
+                }
+                onDismiss()
+                prompt.start(if (prompt.askQuality) selectedQuality else null, if (prompt.askSource) selectedSource else null)
+            }) { Text(stringResource(R.string.context_menu_download), color = AppAccent, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.add_to_playlist_button_cancel), color = AppText)
+            }
+        },
+    )
+}
+
 @Composable
 private fun NeedSourceDialog() {
     val immersive = com.music.spotui.ui.navigation.isImmersive()

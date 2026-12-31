@@ -147,7 +147,7 @@ internal fun toastError(ctx: Context, t: Throwable) {
 
 /** Reads [zip] and opens the install prompt; a refused package says why. */
 internal fun offer(ctx: Context, zip: ByteArray, source: String, origin: app.myspoti.extensions.Origin? = null) {
-    runCatching { ExtensionPackage.read(zip).localized(Extensions.language()) }
+    runCatching { ExtensionPackage.read(zip).also { com.music.spotui.extensions.BuiltinExtensions.verify(it) }.localized(Extensions.language()) }
         .onSuccess { p -> pending.value = PendingInstall(zip, p, source, Extensions.plan(p), origin) }
         .onFailure { toastError(ctx, it) }
 }
@@ -281,7 +281,7 @@ internal fun InstallPrompt() {
     val newKeys = (plan as? InstallPlan.Update)?.newAsks?.map { it.key }?.toSet().orEmpty()
     val silentUpdate = plan is InstallPlan.Update && !plan.reAsk
     // An update asking nothing new of an extension whose notice was accepted needs no tick.
-    val askRisk = plan !is InstallPlan.NotNewer && (!silentUpdate || m.id !in registry.noticeAccepted)
+    val askRisk = !com.music.spotui.extensions.BuiltinExtensions.contains(m.id) && plan !is InstallPlan.NotNewer && (!silentUpdate || m.id !in registry.noticeAccepted)
     val dismiss = { pending.value = null }
     val scrollState = rememberScrollState()
     val initialFocus = remember { FocusRequester() }
@@ -670,7 +670,7 @@ internal fun Page(titleRes: Int?, navController: NavController, title: String? =
         }
         return
     }
-    Column(Modifier.fillMaxSize().background(AppBackground).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.PageFill).statusBarsPadding()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
             IconButton(onClick = { navController.popBackStack() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)

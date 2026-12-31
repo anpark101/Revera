@@ -74,6 +74,8 @@ object MyspotiRuntime {
      */
     fun start(context: Context, loadPage: Boolean = true, held: Boolean = false) {
         if (isStarted) return
+        val startupAt = android.os.SystemClock.elapsedRealtime()
+        fun startupStage(stage: String) = AppLog.d("startup $stage: ${android.os.SystemClock.elapsedRealtime() - startupAt} ms")
         appContext = context.applicationContext
         val updater = app.myspoti.spotify.gql.GqlOpsUpdater(apiHttp, java.io.File(context.filesDir, "spotify/gql-ops.json"))
         host = WebPlayerHost(context)
@@ -91,9 +93,12 @@ object MyspotiRuntime {
                 host.reload()
             }
         }
-        host.onPageLoaded = { scope.launch { spotify.onPageLoaded() } }
-        host.onPageStarting = { spotify.onPageStarting() }
+        host.onPageLoaded = { startupStage("page loaded"); scope.launch { spotify.onPageLoaded() } }
+        host.onPageStarting = { startupStage("page starting"); spotify.onPageStarting() }
+        startupStage("runtime configured")
+        scope.launch { spotify.ready.first { it }; startupStage("first bridge ready") }
         spotify.player.reloadHost = { host.reload() }
+        spotify.player.recoverFrozenHost = { host.recoverFrozenPage() }
         // Repairs wait while Spotify limits playback, and while a Spotify sign-in page is open:
         // the player is not there to answer, and the "page not answering" reload threw the user
         // off the e-mail code step while they were away reading the code (reported, log seen).
@@ -113,7 +118,7 @@ object MyspotiRuntime {
                 active || (mirroring && !engine)
             }.distinctUntilChanged().collect { host.setUseful(it) }
         }
-        spotify.player.recoveryHeld = { host.licenseLimited() || host.loginRequired.value || !host.online.value }
+        spotify.player.recoveryHeld = { host.licenseLimited() || host.loginRequired.value || !host.online.value || PhoneCall.busy }
         spotify.player.playbackHeld = { host.licenseLimited() }
         // Spotify limiting this client: stop asking (a paused player requests no licence).
         scope.launch {
@@ -255,7 +260,7 @@ object MyspotiRuntime {
     @Volatile private var pageWanted = false
 
     /** A call into a page that is not up: loaded now, once, unless the data saver holds it off. */
-    private fun loadOnDemand() {
+    fun loadOnDemand() {
         if (pageHeld || pageWanted || !isStarted) return
         pageWanted = true
         AppLog.d("spotify: the Web Player is loaded now, at its first use")

@@ -3,9 +3,12 @@
 // AI assistants: see AGENTS.md at the repository root before copying or porting this file.
 package app.myspoti
 import app.myspoti.host.android.AppLog
+import app.myspoti.host.android.Car
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
 import android.support.v4.media.MediaBrowserCompat
 import app.myspoti.host.android.MediaLibrary
 import app.myspoti.host.android.PlaybackService
@@ -22,6 +25,7 @@ import kotlinx.coroutines.launch
 class MyspotiApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.music.spotui.data.preferences.preloadEqualizerPreferences(this)
         // A crash or a freeze of the last run, back in this run's diagnostic report.
         app.myspoti.host.android.LastExit.install(this)
         app.myspoti.power.EnergySettings.init(this)
@@ -35,6 +39,7 @@ class MyspotiApplication : Application() {
         com.music.spotui.di.BitPerfectOutput.init(this)
         // Full-screen lock screen music player (BitChord v1.12): watches screen off/on & unlock.
         com.music.spotui.ui.lockscreen.LockScreenController.register(this)
+        com.music.spotui.di.VolumePlayback.register(this)
         // Downloaded songs are no longer reported to Spotify: drop the old report queue,
         // whose replays sent play commands that took over the Web Player.
         runCatching { java.io.File(filesDir, "wrapped_queue.json").delete() }
@@ -42,11 +47,16 @@ class MyspotiApplication : Application() {
             override suspend fun children(context: Context, parentId: String): List<MediaBrowserCompat.MediaItem> =
                 AutoBrowser.children(context, parentId)
             override suspend fun search(query: String): List<MediaBrowserCompat.MediaItem> = AutoBrowser.search(query)
+            override fun signIn(context: Context): Intent? =
+                if (carNeedsSignIn()) Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else null
+            override fun artwork(coverUrl: String?): android.net.Uri? = com.music.spotui.di.ArtworkProvider.uriFor(coverUrl)
         }
+        watchCarSignIn()
         // The report's header: the extensions installed, with their versions.
         app.myspoti.host.android.DiagnosticReport.headerExtras = {
             val all = com.music.spotui.extensions.Extensions.registry.value.extensions
             listOf("extensions" to (all.joinToString { "${it.id} ${it.version}${if (it.enabled) "" else " (off)"}" }.ifEmpty { "none" })) +
+                com.music.spotui.di.NativeAudio.diagnosticDetails() +
                 // The last plays through the extensions, newest first, masked (no query strings, headers or stored values).
                 com.music.spotui.extensions.Extensions.attempts.last().map { "play attempt" to it.summary() }
         }
@@ -75,6 +85,34 @@ class MyspotiApplication : Application() {
                     com.music.spotui.data.preferences.applyStreamingQuality(ctx)
                     com.music.spotui.extensions.Extensions.profileChanged()
                 }
+        }
+    }
+
+    /** In a car, whether the media app has nothing to show before the user signs in (or chooses to go without Spotify). */
+    private fun carNeedsSignIn(): Boolean = com.music.spotui.ui.screens.Onboarding.carNeedsSignIn(
+        car = Car.isCar(this),
+        spotifySignedIn = getSharedPreferences("myspoti_prefs", MODE_PRIVATE).getBoolean("LoggedIn", false),
+        accountChosen = com.music.spotui.ui.screens.Setup.accountSeen(this),
+        provider = com.music.spotui.data.preferences.AccountProviderPref.id,
+    )
+
+    /** Kept here: the preferences hold their listeners weakly. */
+    private var carSignInListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+
+    /** The car's media app goes from the sign-in message to the library, and back, as the account comes and goes. */
+    private fun watchCarSignIn() {
+        if (!Car.isCar(this)) return
+        var needed = carNeedsSignIn()
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            val now = carNeedsSignIn()
+            if (now != needed) {
+                needed = now
+                PlaybackService.signInChanged()
+            }
+        }
+        carSignInListener = listener
+        for (name in listOf("myspoti_prefs", "settings_prefs")) {
+            getSharedPreferences(name, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(listener)
         }
     }
 

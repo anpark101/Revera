@@ -68,6 +68,16 @@ object AudioRoute {
     fun continues(fromExtensions: Boolean, lastId: String?, repeatAll: Boolean, autoplay: Boolean): Boolean =
         fromExtensions && !repeatAll && autoplay && !lastId.isNullOrBlank()
 
+    /**
+     * The queued songs [queued] that come after [target]: the ones a cold step to [target] on
+     * Spotify (a play of its list, which resets the page's queue) must add again after it, so
+     * they still follow. [target] not queued: all of them (they follow the played song).
+     */
+    fun queuedAfter(queued: List<String>, target: String): List<String> {
+        val at = queued.indexOf(target)
+        return if (at >= 0) queued.drop(at + 1) else queued
+    }
+
     /** The songs the queue goes on with: [radio]'s playable ones with an id, once each, none of [queued] or hidden. */
     fun continuation(radio: List<SongsModel>, queued: Collection<String>, isHidden: (String) -> Boolean = { false }): List<SongsModel> =
         radio.filter { it.spotifyTrackId.isNotBlank() && it.playable && !isHidden(it.spotifyTrackId) && it.spotifyTrackId !in queued }.distinctBy { it.spotifyTrackId }
@@ -115,7 +125,7 @@ object AudioRoute {
 }
 
 /** No extension gave audio for the song, or the address it gave was refused twice: Spotify plays it. */
-class NoAudioException(message: String, cause: Throwable? = null) : IOException(message, cause)
+open class NoAudioException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
  * The songs no extension had audio for, so they are not asked again for [keepMs] (a queue that
@@ -147,3 +157,6 @@ class AudioMisses(private val keepMs: Long = 60_000L, private val clock: () -> L
 
     private fun fresh(m: Miss) = clock() - m.at < keepMs
 }
+
+/** The native queue reached a built-in web source; the UI thread transfers the same queue. */
+class WebAudioRequired(val videoId: String) : NoAudioException("YouTube Music web playback required")

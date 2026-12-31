@@ -38,6 +38,9 @@ object EditablePlaylists {
     private const val ALL = "all"
     private const val ROOT = "root"
 
+    // how long one picker list may walk the library: a bigger one shows what it read, read again later.
+    private const val WALK_BUDGET_MS = 8_000L
+
     /** What [loadWithCovers] gave last, or null. */
     fun cachedWithCovers(): List<EditablePlaylist>? = kept(ALL)
 
@@ -111,9 +114,14 @@ object EditablePlaylists {
     private suspend fun libraryCovers(): Map<String, String> {
         val api = MyspotiRuntime.api
         val out = HashMap<String, String>()
+        // One budget for the whole tree: a deep folder tree would otherwise multiply it.
+        val until = android.os.SystemClock.elapsedRealtime() + WALK_BUDGET_MS
         suspend fun walk(folderUri: String?, depth: Int) {
             var offset = 0
             repeat(40) {
+                // A big library read page by page would keep the picker on "Loading playlists":
+                // the covers read so far are enough, the next open goes on.
+                if (android.os.SystemClock.elapsedRealtime() > until) return
                 val page = runCatching {
                     api.library.items(filter = LibraryFilter.ALL, folderUri = folderUri, offset = offset, limit = 50)
                 }.getOrNull() ?: return
@@ -138,9 +146,17 @@ object EditablePlaylists {
         val api = MyspotiRuntime.api
         val editable = runCatching { api.playlists.editable() }.getOrNull()?.associateBy { it.uri } ?: return cachedLevel(folderUri) ?: load()
         val items = ArrayList<app.myspoti.api.LibraryItem>()
+        var cut = false
         val read = runCatching {
             var offset = 0
+            val until = android.os.SystemClock.elapsedRealtime() + WALK_BUDGET_MS
             repeat(40) {
+                /*
+                    Bounded, as in [libraryCovers]: a big library walked page by page left the
+                    picker on "Loading playlists" for a minute (reported). The first page is
+                    always read (a slow network must not leave the picker with nothing).
+                */
+                if (offset != 0 && android.os.SystemClock.elapsedRealtime() > until) { cut = true; return@runCatching }
                 val page = api.library.items(filter = LibraryFilter.ALL, folderUri = folderUri, offset = offset, limit = 50)
                 items += page.items
                 offset = page.nextOffset ?: return@runCatching
@@ -158,7 +174,8 @@ object EditablePlaylists {
             }
         }
         // A read cut short does not replace the whole list (reported: not all the playlists shown).
-        if (read.isFailure) return cachedLevel(folderUri) ?: list
+        if (read.isFailure || cut)
+            return cachedLevel(folderUri) ?: list
         keep(folderUri ?: ROOT, list)
         return list
     }

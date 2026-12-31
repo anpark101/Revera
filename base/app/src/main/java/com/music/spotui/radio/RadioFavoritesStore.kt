@@ -1,7 +1,9 @@
 package com.music.spotui.radio
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,21 +25,35 @@ object RadioFavoritesStore {
     private var file: File? = null
     private val lock = Any()
     private var started = false
+    @Volatile private var asyncPersist = false
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     /** stationUuid → the station, as it was when favorited (the directory's own copy may change). */
     val favorites: SnapshotStateMap<String, RadioFavorite> = mutableStateMapOf()
 
+    /**
+     * The favorites' ids in the order they show in: newest saved first until the user moves them
+     * (see [reorder]), then that order, which is saved with the favorites. Holds exactly [favorites]' keys.
+     */
+    private val order: SnapshotStateList<String> = mutableStateListOf()
+
     fun init(context: Context) {
         if (started) return
         started = true
+        asyncPersist = true
         val f = File(context.filesDir, "radio_favorites.json")
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { load(f) }
+        persistScope.launch { loadInternal(f, async = true) }
     }
 
     /** The favorites become [f]'s, and every change is saved to it from then on; [init] does it off the main thread. */
-    internal fun load(f: File) {
+    internal fun load(f: File) = loadInternal(f, async = false)
+
+    private fun loadInternal(f: File, async: Boolean) {
         synchronized(lock) {
+            asyncPersist = async
             favorites.clear()
+            order.clear()
             if (f.exists()) runCatching { read(f.readText()) }
             file = f
         }
@@ -52,20 +68,56 @@ object RadioFavoritesStore {
     /** A station this app cannot play (see [RadioBrowserApi.playable]) is not kept. */
     fun add(station: RadioStation, now: Long = System.currentTimeMillis()) {
         if (!RadioBrowserApi.playable(station.streamUrl)) return
-        update { favorites[station.stationUuid] = RadioFavorite(station, now) }
+        update {
+            if (favorites.containsKey(station.stationUuid)) return@update
+            favorites[station.stationUuid] = RadioFavorite(station, now)
+            // On top, but below anything saved later than it (only a clock set back, or a test, has that).
+            val at = order.indexOfFirst { (favorites[it]?.addedAt ?: 0L) <= now }
+            order.add(if (at < 0) order.size else at, station.stationUuid)
+        }
     }
 
-    fun remove(stationUuid: String) = update { favorites.remove(stationUuid) }
+    fun remove(stationUuid: String) = update { favorites.remove(stationUuid); order.remove(stationUuid) }
 
-    /** Newest-added first (a SnapshotStateMap keeps no insertion order, so by when each was saved). */
-    fun list(): List<RadioStation> = favorites.values.sortedByDescending { it.addedAt }.map { it.station }
+    /** The favorites in their saved order: newest-added first until they are moved by hand. */
+    fun list(): List<RadioStation> = order.mapNotNull { favorites[it]?.station }
+
+    /**
+     * Puts the favorites in the order [ids] say and saves it. Only an order that names exactly the
+     * favorites there are is taken (a favorite added or removed meanwhile makes it stale); returns whether it was.
+     */
+    fun reorder(ids: List<String>): Boolean {
+        var taken = false
+        update {
+            if (ids.size == favorites.size && ids.toSet() == favorites.keys) {
+                order.clear(); order.addAll(ids); taken = true
+            }
+        }
+        return taken
+    }
 
     private fun update(change: () -> Unit) {
+        val f: File
+        val payload: String
+        val async: Boolean
         synchronized(lock) {
             change()
-            val f = file ?: return
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            runCatching { tmp.writeText(write()); java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+            f = file ?: return
+            payload = write()
+            async = asyncPersist
+        }
+        if (async) {
+            persistScope.launch { writeAtomically(f, payload) }
+        } else {
+            synchronized(lock) { writeAtomically(f, payload) }
+        }
+    }
+
+    private fun writeAtomically(f: File, payload: String) {
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        runCatching {
+            tmp.writeText(payload)
+            java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
@@ -96,7 +148,7 @@ object RadioFavoritesStore {
     internal fun write(): String {
         val arr = JSONArray()
         favorites.values.forEach { arr.put(favoriteJson(it)) }
-        return JSONObject().put("version", VERSION).put("favorites", arr).toString()
+        return JSONObject().put("version", VERSION).put("favorites", arr).put("order", JSONArray(order.toList())).toString()
     }
 
     /** Adds the favorites of [text]; one that is unreadable or no longer playable is left out. */
@@ -109,5 +161,12 @@ object RadioFavoritesStore {
                 ?.takeIf { RadioBrowserApi.playable(it.station.streamUrl) }
                 ?.let { favorites[it.station.stationUuid] = it }
         }
+        // The saved order (a file from before it had none: newest first); a favorite it does not name goes by when it was saved.
+        val saved = o.optJSONArray("order")
+        val named = (0 until (saved?.length() ?: 0)).mapNotNull { saved?.optString(it) }.filter { favorites.containsKey(it) }.distinct()
+        val namedSet = named.toHashSet()
+        val rest = favorites.values.filter { it.station.stationUuid !in namedSet }.sortedByDescending { it.addedAt }.map { it.station.stationUuid }
+        order.clear()
+        order.addAll(rest + named)
     }
 }

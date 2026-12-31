@@ -21,7 +21,7 @@ import java.util.Locale
  * app, in a WebView profile of its own), the session the user signs in to in a WebView of Google's
  * own sign-in ([HiddenPageHost.signInView]), and what reads it: the listen sync
  * ([AccountSync]), the library and the metadata provider first in the catalog while signed in. Nothing
- * is made (no WebView) until YouTube Music is chosen. Main thread.
+ * is made (no WebView) until YouTube Music is chosen as the account or enabled as an audio source. Main thread.
  */
 object YtmRuntime {
     private const val PROFILE = "ytmusic"
@@ -29,7 +29,9 @@ object YtmRuntime {
 
     val host: HiddenPageHost by lazy {
         made = true
-        HiddenPageHost(Graph.app, PROFILE, Ytm.ORIGIN, Ytm.SESSION_URLS, if (MyspotiRuntime.isStarted) MyspotiRuntime.host.userAgent else null)
+        HiddenPageHost(Graph.app, PROFILE, Ytm.ORIGIN, Ytm.SESSION_URLS,
+            if (MyspotiRuntime.isStarted) MyspotiRuntime.host.userAgent else null,
+            documentStartScript = app.myspoti.ytmusic.YtmPage.ERROR_SCRIPT + "\n" + app.myspoti.ytmusic.YtmAdBlock.SCRIPT)
     }
 
     val account: YtmAccount by lazy {
@@ -49,24 +51,29 @@ object YtmRuntime {
 
     val chosen: Boolean get() = AccountProviderPref.id == AccountProviders.YTMUSIC
 
-    /**
-     * Chosen: the session is read and, signed in with the listen sync on, the page opened. Not
-     * chosen, or the sync off: the page is freed. The library and the metadata read YouTube Music's
-     * API on the session's cookies, without the page; only the sync plays in it (it loaded the
-     * whole web app at every start, the sync on or off).
+    val available: Boolean get() = chosen || com.music.spotui.data.preferences.YtmAudioSourcePref.on
+
+    suspend fun refreshSession(): Boolean {
+        val ok = account.refreshSignIn()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { signedIn = ok }
+        return ok
+    }
+
+    /** Refresh either role's session. Only the main YTM account starts listen sync automatically;
+     * source playback opens the page on demand and never changes the main account.
      */
     fun startIfChosen() {
         watchSyncSetting()
-        if (!chosen) { if (made) host.unload(); return }
+        if (!available) { if (made && !YtmWebPlayback.active) host.unload(); return }
         window?.get()?.let(host::attach)
         MyspotiRuntime.scope.launch {
-            val ok = runCatching { account.refreshSignIn() }.getOrDefault(false)
+            val ok = runCatching { refreshSession() }.getOrDefault(false)
             signedIn = ok
-            val sync = com.music.spotui.data.preferences.ConnectMirrorPref.on
+            val sync = chosen && com.music.spotui.data.preferences.ConnectMirrorPref.on
             AppLog.d("ytmusic: ${if (ok) "signed in" else "not signed in"}, listen sync ${if (sync) "on" else "off"}")
-            if (ok && sync && !com.music.spotui.data.DataSaver.active) runCatching { account.open() }
-            else if (!sync && made) host.unload()
-            AccountSync.listen.refresh()
+            if (ok && sync && !YtmWebPlayback.active && !com.music.spotui.data.DataSaver.active) runCatching { account.open() }
+            else if (!sync && !YtmWebPlayback.active && made) host.unload()
+            if (chosen) AccountSync.listen.refresh()
         }
     }
 
@@ -84,6 +91,7 @@ object YtmRuntime {
 
     /** The sign-in WebView came back to YouTube Music ([ok]: an account is signed in). */
     fun signInFinished(ok: Boolean) {
+        com.music.spotui.ui.screens.ContextViewModel.clearCache()
         AppLog.d("ytmusic: sign-in ${if (ok) "done" else "left signed out"}")
         host.flush()
         startIfChosen()
@@ -91,19 +99,24 @@ object YtmRuntime {
 
     /** Signs out of YouTube Music on this phone: the sync stops, the session's cookies are deleted. */
     fun signOut() {
-        AccountSync.listen.stop("signed out of YouTube Music")
+        YtmWebPlayback.stop()
+        com.music.spotui.ui.screens.ContextViewModel.clearCache()
+        if (chosen) AccountSync.listen.stop("signed out of YouTube Music")
+        com.music.spotui.extensions.ExtensionAudio.forgetAll()
         MyspotiRuntime.scope.launch {
             runCatching { account.signOut() }
             signedIn = false
+            if (com.music.spotui.extensions.Extensions.sessionSource.value == com.music.spotui.extensions.BuiltinAudioSources.YTM)
+                com.music.spotui.extensions.Extensions.setSessionSource(null)
             host.unload()
-            AccountSync.listen.refresh()
+            if (chosen) AccountSync.listen.refresh()
         }
     }
 
     /** The page kept in the activity's window, hidden (see [HiddenPageHost.attach]); only once it exists. */
     fun attach(container: ViewGroup) {
         window = java.lang.ref.WeakReference(container)
-        if (chosen) host.attach(container)
+        if (available) host.attach(container)
     }
 
     fun detach(container: ViewGroup) {

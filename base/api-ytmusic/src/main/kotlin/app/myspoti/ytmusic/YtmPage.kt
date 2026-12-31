@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -22,6 +24,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+
+/** A playback failure, distinct from cancellation of an obsolete queue operation. */
+class YtmPlaybackException(val code: String) : Exception(code)
 
 /**
  * The official web app in the hidden page ([host]), driven through its page script (`ytm-page.js`):
@@ -49,7 +54,16 @@ class YtmPage(
     /** The web app's version and language as the page says them (for the API's requests). */
     fun pageInfo(key: String): String? = (bridge.info.value?.get(key) as? JsonPrimitive)?.contentOrNull
 
+    private var audible = false
+
     init {
+        scope.launch { bridge.ready.collectLatest {
+            if (it && audible) try {
+                setAudible(true)
+                parseState(bridge.call("state"))?.let { fresh -> _state.value = fresh; _ad.value = fresh.ad }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: app.myspoti.web.PageException) { /* A navigation superseded this document. */ }
+        } }
         scope.launch { combine(bridge.ready, bridge.info) { r, _ -> r && signedIn == true }.collect { _ready.value = it } }
         scope.launch {
             bridge.events.collect { (type, value) ->
@@ -63,29 +77,94 @@ class YtmPage(
         scope.launch { bridge.ready.collect { if (!it) { _state.value = null; _ad.value = false } } }
     }
 
+    /** Audible account playback and unheard listen mirroring share one page, never concurrently. */
+    suspend fun setAudible(on: Boolean) {
+        audible = on
+        if (!bridge.ready.value) return // The ready collector applies the latest ownership later.
+        // A queue transition may reannounce the document while audio is being acknowledged.
+        // Losing that acknowledgement does not mean playback failed: the web player may already
+        // be audible. Keep ownership and retry on the current document before returning to the
+        // queue controller, which otherwise publishes a false pause and stops observing its end.
+        val completed = withTimeoutOrNull(30_000) {
+            var applied = false
+            while (!applied) {
+                bridge.ready.first { it }
+                val gen = bridge.generation
+                try {
+                    // A pause or handoff may have changed ownership while we waited.
+                    call("audio", buildJsonObject { put("audible", audible) })
+                    applied = true
+                } catch (e: PageException) {
+                    if (bridge.generation == gen && bridge.ready.value) throw e
+                    delay(100)
+                }
+            }
+            true
+        }
+        if (completed != true) throw PageException("audio: page did not recover in 30 s")
+    }
+
     override suspend fun play(trackId: String, positionMs: () -> Long) {
         require(Ytm.isVideoId(trackId)) { "not a video id: $trackId" }
+        // SPA navigation can reannounce the bridge before its next periodic state event.
+        // Read the actual player before reopening a song that is already on the page.
+        if (bridge.ready.value && _state.value == null) {
+            val fresh = try { parseState(bridge.call("state")) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: app.myspoti.web.PageException) { null }
+            if (fresh != null) { _state.value = fresh; _ad.value = fresh.ad }
+        }
         if (bridge.ready.value && _state.value?.trackId == trackId) {
-            call("want", trackId)
-            seekIfOff(positionMs())
-            call("resume")
+            finishPlay(trackId, positionMs, keepWanted = true)
             return
         }
         val gen = bridge.generation
         // Through the page script when it is there: inside the web app ("inapp", no page load, the
         // script loads the watch page itself if that did not take), or by a load that keeps the
         // asked song; else a plain load.
-        val opened = if (bridge.ready.value) runCatching { bridge.call("open", args(trackId), timeoutMs = 3_000) }.getOrNull() else null
+        val opened = if (bridge.ready.value) try { bridge.call("open", args(trackId), timeoutMs = 3_000) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: app.myspoti.web.PageException) { JsonPrimitive("inapp") }
+            else null
         val viaScript = opened != null
         val inApp = (opened as? JsonPrimitive)?.contentOrNull == "inapp"
         if (!viaScript) host.navigate(Ytm.watchUrl(trackId))
-        val shown = withTimeoutOrNull(loadMs) {
+        val timeout = if (audible) maxOf(loadMs, 90_000L) else loadMs
+        val shown = withTimeoutOrNull(timeout) {
             if (!inApp) bridge.ready.first { it && bridge.generation != gen }
             if (!viaScript) call("want", trackId)
             _state.first { it?.trackId == trackId }
-        } ?: throw PageException("the page did not show $trackId in ${loadMs / 1000} s")
-        seekIfOff(positionMs(), shown)
-        call("resume")
+        } ?: throw PageException("the page did not show $trackId in ${timeout / 1000} s")
+        finishPlay(trackId, positionMs, keepWanted = false)
+    }
+
+    /** A same-document navigation may invalidate a command while the player keeps playing. */
+    private suspend fun finishPlay(trackId: String, positionMs: () -> Long, keepWanted: Boolean) {
+        val started = withTimeoutOrNull(if (audible) maxOf(loadMs, 90_000L) else loadMs) {
+            var reloaded = false
+            while (true) {
+                try {
+                    bridge.ready.first { it }
+                    val current = _state.first { it?.trackId == trackId }
+                    if (keepWanted || reloaded) call("want", trackId)
+                    // A fresh attempt clears a previous failure on the same song.
+                    if (!keepWanted && !reloaded) current?.error?.let { throw YtmPlaybackException(it) }
+                    seekIfOff(positionMs(), current)
+                    call("resume")
+                    // A command result only acknowledges the JS call. During a SPA change the
+                    // player can still be unstarted/cued (or paused) until its media is ready.
+                    val started = withTimeoutOrNull(1_500) {
+                        _state.first { it?.trackId == trackId && (it.error != null || (!it.paused && !it.buffering && !it.ended && !it.ad)) }
+                    }
+                    started?.error?.let { throw YtmPlaybackException(it) }
+                    if (started != null) return@withTimeoutOrNull true
+                } catch (e: app.myspoti.web.PageException) {
+                    reloaded = true
+                    delay(100)
+                }
+            }
+        }
+        if (started != true) throw YtmPlaybackException("START_TIMEOUT")
     }
 
     private suspend fun seekIfOff(at: Long, s: PageState? = _state.value) {
@@ -112,9 +191,10 @@ class YtmPage(
     private fun args(videoId: String?) = buildJsonObject { if (videoId != null) put("videoId", videoId) else put("videoId", JsonNull) }
 
     private suspend fun call(method: String, videoId: String?) = bridge.call(method, args(videoId))
-    private suspend fun call(method: String, a: JsonObject = JsonObject(emptyMap())) = bridge.call(method, a)
+    private suspend fun call(method: String, a: JsonObject = EMPTY_ARGS) = bridge.call(method, a)
 
     companion object {
+        private val EMPTY_ARGS = JsonObject(emptyMap())
         /** Closer than this to the asked place, a song just loaded is not sought (a seek costs a rebuffer). */
         const val SEEK_SLACK_MS = 1_500L
 
@@ -130,12 +210,20 @@ class YtmPage(
                 timestampMs = s("at")?.longOrNull ?: System.currentTimeMillis(),
                 durationMs = s("durationMs")?.longOrNull ?: 0L,
                 ad = s("ad")?.booleanOrNull ?: false,
+                ended = s("ended")?.booleanOrNull ?: false,
+                error = s("error")?.contentOrNull?.takeIf { it in PLAYBACK_ERRORS },
             )
         }
 
         /** The page script, bundled as a resource of this module. */
         val SCRIPT: String by lazy {
             YtmPage::class.java.getResourceAsStream("/ytmusic/ytm-page.js")!!.bufferedReader().use { it.readText() }
+        }
+
+        private val PLAYBACK_ERRORS = setOf("SABR_STREAM_REJECTED", "MEDIA_NETWORK_ERROR", "MEDIA_DECODE_ERROR", "MEDIA_UNSUPPORTED", "UNPLAYABLE", "START_TIMEOUT")
+
+        val ERROR_SCRIPT: String by lazy {
+            YtmPage::class.java.getResourceAsStream("/ytmusic/ytm-playback-errors.js")!!.bufferedReader().use { it.readText() }
         }
     }
 }

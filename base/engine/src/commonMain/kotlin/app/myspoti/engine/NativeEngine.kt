@@ -6,15 +6,19 @@ package app.myspoti.engine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -91,6 +95,8 @@ class NativeEngine(
         val authors: List<Pair<String, String>> = emptyList(),
         val albumUri: String? = null,
         val speed: Double = 1.0,
+        val bitrate: Int = 0,
+        val codec: String = "",
     )
 
     private val _now = kotlinx.coroutines.flow.MutableStateFlow<Now?>(null)
@@ -111,17 +117,27 @@ class NativeEngine(
     }
 
     private fun publishNow(p: Playback?, positionMs: Long, playing: Boolean, buffering: Boolean = false) {
-        publishNowTrack(p?.track, positionMs, playing, buffering)
+        if (p == null) {
+            _now.value = null
+            return
+        }
+        val m = p.track.metadata
+        _now.value = Now(
+            m.uri, m.name.orEmpty(), p.artists, m.groupName.orEmpty(),
+            p.imageUrl, m.duration, playing, positionMs, env.nowMs(), m.contextUri, buffering,
+            p.authors, m.groupUri, effectiveSpeed(m.uri, p.track.contentType),
+            p.media.bitrate, p.media.codec,
+        )
     }
 
-    private fun publishNowTrack(track: SmTrack?, positionMs: Long, playing: Boolean, buffering: Boolean = false) {
+    private fun publishNowTrack(track: SmTrack?, positionMs: Long, playing: Boolean, buffering: Boolean = false, bitrate: Int = 0, codec: String = "") {
         val m = track?.metadata
         _now.value = if (m == null) null else Now(
             m.uri, m.name.orEmpty(), m.authors.mapNotNull { it.name }.joinToString(", "), m.groupName.orEmpty(),
-            m.images.filter { it.url != null }.minByOrNull { kotlin.math.abs((it.width ?: 0) - 300) }?.url,
+            bestImageUrl(m.images),
             m.duration, playing, positionMs, env.nowMs(), m.contextUri, buffering,
             m.authors.mapNotNull { a -> a.name?.let { (a.uri ?: "") to it } }, m.groupUri,
-            effectiveSpeed(m.uri, track.contentType),
+            effectiveSpeed(m.uri, track.contentType), bitrate, codec,
         )
     }
 
@@ -168,6 +184,7 @@ class NativeEngine(
     private val resolver = Resolver(sp, config, env)
     private val licences = Licences(sp, env, config.sdkVersion)
     private val timeline = Timeline(env)
+    private val harmonySdkId = "harmony:${config.sdkVersion}"
     private val lock = Mutex()
     private val commandLock = Mutex()
     private val playerInputs = Channel<Pair<Playback?, PlayerEvent>>(Channel.UNLIMITED)
@@ -300,26 +317,6 @@ class NativeEngine(
             }
         }
         jobs += scope.launch { readDealer(ws) }
-        jobs += scope.launch {
-            while (!closing) {
-                delay(DEALER_PING_MS)
-                if (closing) break
-                val curWs = socket ?: continue
-                // Count real unanswered pings rather than comparing wall-clock time before sending
-                // a ping: during Android CPU Doze, delay() pauses while System.currentTimeMillis()
-                // advances, which previously tripped DEALER_STALE_MS on wakeup and killed playback.
-                if (unansweredPings >= DEALER_MAX_MISSED_PINGS) {
-                    unansweredPings = 0
-                    dealerLost("dealer silent after $DEALER_MAX_MISSED_PINGS pings", curWs)
-                    continue
-                }
-                unansweredPings++
-                if (runCatching { curWs.send("""{"type":"ping"}""") }.isFailure) {
-                    unansweredPings = 0
-                    dealerLost("dealer ping send failed", curWs)
-                }
-            }
-        }
 
         val correlation = tokens.clientToken().deviceId
         val reg = sp.send(
@@ -342,8 +339,19 @@ class NativeEngine(
     }
 
     /** Leaves like a closing tab: finalizes the current track, then the two DELETEs of SESSION.md. */
-    suspend fun close() = lock.withLock {
+    suspend fun close() {
         closing = true
+        try {
+            closeSession()
+        } finally {
+            // Closing may be cancelled while a state report or deregistration waits on the network.
+            // The abandoned session must still stop its dealer reader and keep-alive jobs.
+            jobs.forEach { it.cancel() }
+            socket?.close()
+        }
+    }
+
+    private suspend fun closeSession() = lock.withLock {
         takeLookahead()
         // A report the server refuses must not keep the device registered and the socket open.
         current?.let { runCatching { finalize(it, "endplay", null) }; player.stop() }
@@ -357,14 +365,12 @@ class NativeEngine(
                 "DELETE", "$spclient/track-playback/v1/devices/$deviceId", HeaderProfile.PLAYER,
                 body = buildJsonObject {
                     put("seq_num", ++seq); put("state_ref", kotlinx.serialization.json.JsonNull)
-                    put("sub_state", buildJsonObject {}); put("previous_position", 0); put("debug_source", "deregister")
+                    put("sub_state", EmptyJsonObject); put("previous_position", 0); put("debug_source", "deregister")
                 }.toString().encodeToByteArray(),
                 contentType = "application/json",
             )
             sp.send("DELETE", "$spclient/connect-state/v1/devices/hobs_${deviceId.take(35)}", HeaderProfile.PLAYER)
         }
-        jobs.forEach { it.cancel() }
-        socket?.close()
     }
 
     private fun dealerHeaders() = mapOf(
@@ -387,41 +393,99 @@ class NativeEngine(
 
     private suspend fun readDealer(initialWs: WebSocketConnection) {
         var activeWs = initialWs
-        while (!closing) {
-            while (true) {
-                val text = activeWs.receive() ?: break
-                unansweredPings = 0
-                lastDealerRxMs = env.nowMs()
-                runCatching { handleDealerFrame(text) }.onFailure { emit(EngineEvent.Failure("dealer: ${it.message}")) }
-            }
-            if (closing) return
-            // Reconnect the dealer WebSocket in-place and re-bind both track-playback and hobs_* to
-            // the new connection_id so playback and idle/mirror sessions survive NAT or network drops.
-            val reconnected = if (dealerHost.isNotBlank()) reconnectDealerInPlace() else null
+        while (!closing && currentCoroutineContext().isActive) {
+            readSingleDealer(activeWs)
+            if (closing || !currentCoroutineContext().isActive) return
+            val reconnected = if (dealerHost.isNotBlank()) reconnectDealerInPlace(activeWs) else null
             if (reconnected != null) {
                 activeWs = reconnected
                 continue
             }
             break
         }
-        if (!closing) emit(EngineEvent.Disconnected)
+        if (!closing && currentCoroutineContext().isActive) emit(EngineEvent.Disconnected)
     }
 
-    private suspend fun reconnectDealerInPlace(): WebSocketConnection? {
-        val fast = immediateReconnect
+    private suspend fun readSingleDealer(ws: WebSocketConnection) = coroutineScope {
+        val commands = Channel<DealerFrame>(Channel.UNLIMITED)
+        val pongs = Channel<Unit>(Channel.CONFLATED)
+        // State application can wait for HTTP/licensing under lock. Keep reading pongs while
+        // that happens, otherwise a slow report looks like a dead dealer connection.
+        val apply = launch {
+            for (frame in commands) {
+                try {
+                    handleDealerFrame(frame)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emit(EngineEvent.Failure("dealer: ${e.message}"))
+                }
+            }
+        }
+        val heartbeat = launch {
+            while (true) {
+                delay(30_000)
+                // A stale/unsolicited pong must not acknowledge the next ping.
+                while (pongs.tryReceive().isSuccess) { }
+                try {
+                    ws.send("""{"type":"ping"}""")
+                    if (withTimeoutOrNull(10_000) { pongs.receive(); true } == true) continue
+                    emit(EngineEvent.Failure("dealer: pong timed out"))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emit(EngineEvent.Failure("dealer: ping failed: ${e.message}"))
+                }
+                ws.close()
+                break
+            }
+        }
+        try {
+            while (true) {
+                val text = ws.receive() ?: break
+                unansweredPings = 0
+                lastDealerRxMs = env.nowMs()
+                val frame = try {
+                    EngineJson.decodeFromString(DealerFrame.serializer(), text)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emit(EngineEvent.Failure("dealer: ${e.message}"))
+                    continue
+                }
+                if (frame.type == "pong") pongs.trySend(Unit) else commands.send(frame)
+            }
+        } finally {
+            heartbeat.cancel()
+            apply.cancel()
+            commands.close()
+            pongs.close()
+            ws.close()
+        }
+    }
+
+    private suspend fun reconnectDealerInPlace(failedWs: WebSocketConnection): WebSocketConnection? {
         immediateReconnect = false
-        val backoffs = if (fast) longArrayOf(0L, 600L, 2_000L) else longArrayOf(600L, 2_000L, 4_500L)
+        val backoffs = longArrayOf(0L, 600L, 2_000L)
         for (waitMs in backoffs) {
             if (closing) return null
             if (waitMs > 0L) delay(waitMs)
             if (closing) return null
+            var sameSocket = false
             val reconnected = runCatching {
                 val freshWs = sockets.connect("wss://$dealerHost/?access_token=${tokens.accessToken().value}", dealerHeaders())
+                if (freshWs === failedWs) {
+                    sameSocket = true
+                    return@runCatching null
+                }
                 val freshConnId = try {
                     kotlinx.coroutines.withTimeout(10_000L) { awaitConnectionId(freshWs) }
-                } catch (t: Throwable) {
+                } catch (e: kotlinx.coroutines.CancellationException) {
                     runCatching { freshWs.close() }
-                    throw t
+                    throw e
+                } catch (e: Exception) {
+                    runCatching { freshWs.close() }
+                    throw e
                 }
                 val correlation = tokens.clientToken().deviceId
                 val reg = sp.send(
@@ -452,6 +516,7 @@ class NativeEngine(
                 _dealerEpoch.value += 1L
                 freshWs
             }.getOrNull()
+            if (sameSocket) return null
             if (reconnected != null) return reconnected
         }
         return null
@@ -470,6 +535,16 @@ class NativeEngine(
     }
     suspend fun resume() { command("resume") }
     suspend fun skipNext() { command("skip_next") }
+
+    /** True when the state machine has no playing track after the current one (end of context). */
+    suspend fun hasNoPlayingNext(): Boolean = lock.withLock {
+        val p = current ?: return@withLock false
+        val sm = machine ?: return@withLock false
+        val state = stateFor(sm, p.stateId) ?: return@withLock false
+        if (state.options?.repeatingTrack == true) return@withLock false
+        val resolved = nextAfter(sm, state, p.track)
+        resolved == null || resolved.first.paused
+    }
     suspend fun skipTo(uri: String, uid: String? = null) { command("skip_next", targetFields(uri, uid)) }
 
     data class QueueEntry(val uri: String, val uid: String?)
@@ -483,22 +558,17 @@ class NativeEngine(
             val state = machine?.states?.getOrNull(stateIndex)?.takeIf { it.id == playback.stateId }
                 ?: return@select null
             val uri = playback.track.metadata.uri
-            val entries = listOf(snapshot.current) + snapshot.upcoming
-            val exact = entries.indices.filter { entries[it].uri == uri &&
-                !state.trackUid.isNullOrBlank() && entries[it].uid == state.trackUid }
-            val anchor = exact.singleOrNull() ?: entries.indices.singleOrNull { entries[it].uri == uri }
-                ?: return@select null
+            val anchor = snapshot.anchorOf(uri, state.trackUid) ?: return@select null
             if (anchor != 0 || !state.trackUid.isNullOrBlank() && snapshot.current.uid != state.trackUid) {
                 // The page may still be showing a previous track. Anchor to the native state,
                 // and do not use its remaining order unless the next transition agrees as well.
                 val nativeNext = resolveTransition(machine, state.transitions.skipNext)?.third ?: return@select null
-                if (entries.getOrNull(anchor + 1)?.uri != nativeNext.metadata.uri) return@select null
+                if (snapshot.entryAt(anchor + 1)?.uri != nativeNext.metadata.uri) return@select null
             }
-            val target = entries.getOrNull(anchor + steps) ?: return@select null
+            val target = snapshot.entryAt(anchor + steps) ?: return@select null
             if (!target.uri.startsWith("spotify:track:") && !target.uri.startsWith("spotify:episode:") &&
                 !target.uri.startsWith("spotify:chapter:")) return@select null
-            if (target.uid.isNullOrBlank() && (snapshot.current.uri == target.uri ||
-                    snapshot.upcoming.count { it.uri == target.uri } != 1)) return@select null
+            if (target.uid.isNullOrBlank() && !snapshot.isUniqueUpcoming(target.uri)) return@select null
             targetFields(target.uri, target.uid)
         })
 
@@ -516,7 +586,11 @@ class NativeEngine(
      * loaded again at the seek's position, a loop of "the page moved on by itself").
      */
     suspend fun seekTo(positionMs: Long) {
-        lock.withLock {}
+        val duration = lock.withLock { current?.durationMs }
+        if (positionMs < 0L || (duration != null && duration > 0L && positionMs > duration)) {
+            emit(EngineEvent.Failure("invalid seek position $positionMs ms; ignored"))
+            return
+        }
         command("seek_to", buildJsonObject { put("value", positionMs.toDouble()) })
     }
 
@@ -561,7 +635,7 @@ class NativeEngine(
 
     private suspend fun command(
         endpoint: String,
-        fields: JsonObject = JsonObject(emptyMap()),
+        fields: JsonObject = EmptyJsonObject,
         select: (() -> JsonObject?)? = null,
     ): Boolean {
         commandLock.lock()
@@ -612,9 +686,14 @@ class NativeEngine(
         } catch (t: Throwable) {
             val failed = sent
             if (failed != null) {
-                lock.withLock {
-                    pendingCommands.remove(failed)
-                    releaseCommandLockLocked(failed)
+                // A timed-out HTTP request is already cancelled. If a state report owns lock,
+                // a cancellable cleanup never acquires it and leaves commandLock held forever.
+                // Only local bookkeeping runs here; the original cancellation is rethrown below.
+                withContext(NonCancellable) {
+                    lock.withLock {
+                        pendingCommands.remove(failed)
+                        releaseCommandLockLocked(failed)
+                    }
                 }
             } else {
                 commandLock.unlock()
@@ -629,7 +708,10 @@ class NativeEngine(
     // ---------------------------------------------------------------- dealer input
 
     internal suspend fun handleDealerFrame(text: String) {
-        val f = EngineJson.decodeFromString(DealerFrame.serializer(), text)
+        handleDealerFrame(EngineJson.decodeFromString(DealerFrame.serializer(), text))
+    }
+
+    private suspend fun handleDealerFrame(f: DealerFrame) {
         // The account's cluster changed (a device came, went, took playback, paused): kept as it is now.
         // A payload sent compressed (a string, not an object) is skipped: the next update brings it.
         if (f.type == "message" && f.uri?.startsWith("hm://connect-state/v1/cluster") == true) {
@@ -714,10 +796,14 @@ class NativeEngine(
             lastSkippedFromTrack = null
             machine = sm
             stateIndex = index
-            val initial = (state.initialPlaybackPosition ?: 0L).let { pos ->
-                if (track.metadata.duration > 0L && pos >= track.metadata.duration) 0L else pos
-            }
-            load(state, track, seekTo ?: initial, paused, "remote", cur?.lastPosition, outgoing, acknowledgeAtMs = env.nowMs())
+            val duration = track.metadata.duration
+            val previous = cur?.takeIf { it.track.metadata.uri == track.metadata.uri }?.lastPosition
+            val initial = state.initialPlaybackPosition ?: 0L
+            val requested = seekTo ?: initial
+            // A corrupt server resume offset must not seek to EOF and skip the song.
+            val start = safeLoadPosition(requested, duration, previous)
+            if (start != requested) emit(EngineEvent.Failure("invalid load position $requested ms for $duration ms; using $start ms"))
+            load(state, track, start, paused, "remote", cur?.lastPosition, outgoing, acknowledgeAtMs = env.nowMs())
             _replaceSeq.value += 1L
             return
         }
@@ -726,9 +812,11 @@ class NativeEngine(
         stateIndex = index
         var acted = false
         if (seekTo != null) {
-            cur.pending = Playback.Pending.Seek(cur.lastPosition)
-            player.seekTo(seekTo)
-            acted = true
+            if (seekTo >= 0L && (cur.durationMs <= 0L || seekTo <= cur.durationMs)) {
+                cur.pending = Playback.Pending.Seek(cur.lastPosition)
+                player.seekTo(seekTo)
+                acted = true
+            } else emit(EngineEvent.Failure("invalid seek position $seekTo ms for ${cur.durationMs} ms; ignored"))
         }
         if (paused != cur.wantPaused) {
             cur.wantPaused = paused
@@ -783,6 +871,9 @@ class NativeEngine(
     /** [track] comes from the same state machine as [state]: a PUT answer in between may renumber tracks. */
     private var blockedAdUri: String? = null
     private var adStallReported = false
+    
+    // waits before the post-ad search is retried on the next machines, then the engine stalls
+    private val AD_RETRY_WAITS = longArrayOf(2_000L, 4_000L)
 
     private suspend fun load(
         state: SmState,
@@ -809,39 +900,30 @@ class NativeEngine(
                 finalizeOutgoing(outgoing, state.id)
             }
             if (blockedAdUri != null) {
-                val sm = machine
-                val visited = HashSet<String>()
-                var next = state
-                var target: SmTrack? = null
-                while (sm != null && visited.add(next.id)) {
-                    val ref = next.transitions.skipNext ?: next.transitions.advance ?: break
-                    next = sm.states.getOrNull(ref.stateIndex ?: break) ?: break
-                    val candidate = sm.tracks.getOrNull(next.track) ?: break
-                    if (candidate.contentType != "AD" && (candidate.metadata.uri.startsWith("spotify:track:") || candidate.metadata.uri.startsWith("spotify:episode:"))) {
-                        target = candidate
-                        break
-                    }
-                }
-                if (target == null && sm != null) {
-                    val curIdx = sm.states.indexOfFirst { it.id == state.id }.coerceAtLeast(0)
-                    val ordered = sm.states.drop(curIdx + 1) + sm.states.take(curIdx)
-                    for (st in ordered) {
-                        val candidate = sm.tracks.getOrNull(st.track) ?: continue
-                        if (candidate.contentType != "AD" && (candidate.metadata.uri.startsWith("spotify:track:") || candidate.metadata.uri.startsWith("spotify:episode:"))) {
-                            next = st
-                            target = candidate
-                            break
+                if (loadMusicAfterAd(state, track.metadata.uri, paused, previousPosition))
+                    return
+                if (!adStallReported) {
+                    adStallReported = true
+                    val adUri = blockedAdUri ?: track.metadata.uri
+                    scope.launch {
+                        var recovered = false
+                        for (wait in AD_RETRY_WAITS) {
+                            delay(wait)
+                            recovered = lock.withLock {
+                                if (blockedAdUri == null || current != null) true
+                                else try { loadMusicAfterAd(state, adUri, paused, previousPosition) }
+                                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) { false }
+                            }
+                            if (recovered)
+                                break
+                        }
+                        if (!recovered) lock.withLock {
+                            if (blockedAdUri != null && current == null) {
+                                emit(EngineEvent.Failure("ad stalled: no music transition in server queue"))
+                            }
                         }
                     }
-                }
-                val uri = target?.metadata?.uri
-                if (uri != null && sm != null) {
-                    stateIndex = sm.states.indexOfFirst { it.id == next.id }
-                    load(next, target, 0, paused, "remote", previousPosition)
-                    blockedAdUri = track.metadata.uri
-                } else if (!adStallReported) {
-                    adStallReported = true
-                    emit(EngineEvent.Failure("ad stalled: no music transition in server queue"))
                 }
                 return
             }
@@ -893,8 +975,62 @@ class NativeEngine(
             finalizeOutgoing(outgoing, state.id)
         }
         putState(p, "before_track_load", position, previousPosition, speed = 0)
-        melody(listOf(Bodies.melodyMessage("jssdk_playback_start", Reports.playbackStart(p, sessionId))), "harmony:${config.sdkVersion}")
+        melody(listOf(Bodies.melodyMessage("jssdk_playback_start", Reports.playbackStart(p, sessionId))), harmonySdkId)
         timeline.opened(p, volume)
+    }
+
+    /**
+     * Loads the first music after the ad at [state] in the current machine: through its
+     * transitions, else the first music state the machine lists. [adUri] finds the ad's state
+     * again when [machine] was replaced since ([state] is another machine's then). True when
+     * a song loaded (the ad stays blocked until a song plays, as before).
+     */
+    private suspend fun loadMusicAfterAd(state: SmState, adUri: String, paused: Boolean, previousPosition: Long?): Boolean {
+        val sm = machine ?: return false
+        fun music(t: SmTrack?): Boolean = t != null && t.contentType != "AD" && (t.metadata.uri.startsWith("spotify:track:") || t.metadata.uri.startsWith("spotify:episode:"))
+        fun isAd(st: SmState, uri: String?): Boolean = sm.tracks.getOrNull(st.track)?.let { it.contentType == "AD" && (uri == null || it.metadata.uri == uri) } == true
+
+        val start = sm.states.firstOrNull { it.id == state.id } ?: sm.states.firstOrNull { isAd(it, adUri) } ?: sm.states.firstOrNull { isAd(it, null) }
+        var next: SmState? = start
+        var target: SmTrack? = null
+        var foundIndex = -1
+        if (start != null) {
+            val visited = HashSet<String>()
+            while (visited.add(next!!.id)) {
+                val ref = next!!.transitions.skipNext ?: next!!.transitions.advance ?: break
+                val idx = ref.stateIndex ?: break
+                next = sm.states.getOrNull(idx) ?: break
+                val candidate = sm.tracks.getOrNull(next!!.track) ?: break
+                if (music(candidate)) {
+                    target = candidate
+                    foundIndex = idx
+                    break
+                }
+            }
+        }
+        if (target == null) {
+            val states = sm.states
+            val count = states.size
+            val startIdx = if (start != null) (states.indexOfFirst { it.id == start.id }.coerceAtLeast(0) + 1) else 0
+            val limit = if (start != null && count > 0) count - 1 else count
+            for (offset in 0 until limit) {
+                val idx = (startIdx + offset) % count
+                val st = states[idx]
+                val candidate = sm.tracks.getOrNull(st.track) ?: continue
+                if (music(candidate)) {
+                    next = st
+                    target = candidate
+                    foundIndex = idx
+                    break
+                }
+            }
+        }
+        val found = target ?: return false
+        val foundState = next ?: return false
+        stateIndex = if (foundIndex >= 0) foundIndex else sm.states.indexOfFirst { it.id == foundState.id }
+        load(foundState, found, 0, paused, "remote", previousPosition)
+        blockedAdUri = adUri
+        return true
     }
 
     private suspend fun finalizeOutgoing(outgoing: OutgoingPlayback?, nextStateId: String) {
@@ -934,7 +1070,7 @@ class NativeEngine(
                 Bodies.melodyMessage("track_stream_verification", Reports.streamVerification(p, sessionId, nextPlaybackId)),
                 Bodies.melodyMessage("jssdk_playback_stats", Reports.playbackStats(p, metrics, sessionId, reasonEnd, licenceLatencyMs, now, config.playbackStrategy)),
             ),
-            "harmony:${config.sdkVersion}",
+            harmonySdkId,
         )
         putState(
             p, "track_data_finalized", putPosition, putPosition,
@@ -946,8 +1082,12 @@ class NativeEngine(
     // ---------------------------------------------------------------- player input
 
     private fun publishPlayerEvent(p: Playback?, e: PlayerEvent) {
-        if (p == null || current !== p) return
+        if (p == null || current !== p || p.decoderFailed) return
         when (e) {
+            is PlayerEvent.Error -> {
+                p.decoderFailed = true
+                publishNow(null, 0, false)
+            }
             is PlayerEvent.Playing -> publishNow(p, e.positionMs, true)
             is PlayerEvent.Paused -> publishNow(p, e.positionMs, false)
             is PlayerEvent.Seeked -> publishNow(p, e.positionMs, _now.value?.playing == true)
@@ -978,6 +1118,7 @@ class NativeEngine(
                     // The timeline went out right after the next track's first audio following a
                     // natural end, and 120 s after that (end-of-track: +0.45 s, then +120 s).
                     if (flushOnFirstPlay) { flushOnFirstPlay = false; flushTimeline() }
+                    if (config.preloadBeforeEndMs == null) preloadNext(p)
                 }
                 if (p.pending == Playback.Pending.Resume) {
                     p.pending = null
@@ -1033,8 +1174,9 @@ class NativeEngine(
             }
             is PlayerEvent.Error -> emit(EngineEvent.Failure("player: ${e.message} at ${e.positionMs} ms"))
         }
-        if (timeline.lastFlushMs == 0L) timeline.lastFlushMs = env.nowMs()
-        if (env.nowMs() - timeline.lastFlushMs >= 120_000) flushTimeline()
+        val nowMs = env.nowMs()
+        if (timeline.lastFlushMs == 0L) timeline.lastFlushMs = nowMs
+        else if (nowMs - timeline.lastFlushMs >= 120_000) flushTimeline()
     }
 
     /** `started_playing` after ~1 s of real audio, `played_threshold_reached` at `ms_played_until_update`. */
@@ -1053,20 +1195,9 @@ class NativeEngine(
         if (lead != null && p.started && p.durationMs - position <= lead) preloadNext(p)
     }
 
-    private fun isDuplicateRelease(a: SmTrack?, b: SmTrack?): Boolean {
-        if (a == null || b == null) return false
-        if (a.contentType == "AD" || b.contentType == "AD") return false
-        val ma = a.metadata
-        val mb = b.metadata
-        if (!ma.uri.startsWith("spotify:track:") || !mb.uri.startsWith("spotify:track:") || ma.uri == mb.uri) return false
-        val na = ma.name?.trim()?.lowercase().orEmpty()
-        val nb = mb.name?.trim()?.lowercase().orEmpty()
-        if (na.isEmpty() || na != nb) return false
-        if (ma.duration <= 0L || mb.duration <= 0L || kotlin.math.abs(ma.duration - mb.duration) > 2_500L) return false
-        val aa = ma.authors.mapNotNull { it.uri?.takeIf(String::isNotBlank) ?: it.name?.trim()?.lowercase()?.takeIf(String::isNotBlank) }.toSet()
-        val ab = mb.authors.mapNotNull { it.uri?.takeIf(String::isNotBlank) ?: it.name?.trim()?.lowercase()?.takeIf(String::isNotBlank) }.toSet()
-        return aa.isEmpty() || ab.isEmpty() || aa.intersect(ab).isNotEmpty()
-    }
+    private fun stateFor(sm: StateMachine, stateId: String): SmState? =
+        sm.states.getOrNull(stateIndex)?.takeIf { it.id == stateId }
+            ?: sm.states.firstOrNull { it.id == stateId }
 
     private fun resolveTransition(sm: StateMachine?, ref: StateIndexRef?): Triple<StateIndexRef, SmState, SmTrack>? {
         if (sm == null || ref == null) return null
@@ -1099,7 +1230,7 @@ class NativeEngine(
             return
         }
         val sm = machine
-        val state = sm?.states?.getOrNull(stateIndex)?.takeIf { it.id == p.stateId } ?: sm?.states?.firstOrNull { it.id == p.stateId }
+        val state = sm?.let { stateFor(it, p.stateId) }
         val resolved = nextAfter(sm, state, p.track)
         val next = resolved?.first
         val nextState = resolved?.second
@@ -1112,7 +1243,9 @@ class NativeEngine(
             emit(EngineEvent.ContextEnded(p.track.metadata.uri, p.track.metadata.contextUri))
             return
         }
-        stateIndex = machine?.states?.indexOfFirst { it.id == nextState.id } ?: -1
+        val curSm = machine
+        stateIndex = next.stateIndex?.takeIf { curSm?.states?.getOrNull(it)?.id == nextState.id }
+            ?: curSm?.states?.indexOfFirst { it.id == nextState.id } ?: -1
         if (state?.options?.repeatingTrack != true && nextState.trackProvider != "queue" && isDuplicateRelease(p.track, nextTrack)) {
             takeLookahead()
             player.stop()
@@ -1131,6 +1264,9 @@ class NativeEngine(
         }
         flushOnFirstPlay = true
         load(nextState, nextTrack, nextState.initialPlaybackPosition ?: 0, next.paused, "trackdone", shownPosition)
+        if (next.paused && !p.wantPaused) {
+            emit(EngineEvent.ContextEnded(p.track.metadata.uri, p.track.metadata.contextUri))
+        }
     }
 
     /** Resolves and licenses the track `advance` (else `skip_next`) leads to, so a skip starts at once. */
@@ -1140,7 +1276,7 @@ class NativeEngine(
         if (p.preloaded || lowestQuality) return
         p.preloaded = true
         val sm = machine ?: return
-        val state = sm.states.firstOrNull { it.id == p.stateId } ?: return
+        val state = stateFor(sm, p.stateId) ?: return
         val resolved = nextAfter(sm, state, p.track) ?: return
         val track = resolved.third.takeIf {
             it.contentType != "AD" && (state.options?.repeatingTrack == true || resolved.second.trackProvider == "queue" || !isDuplicateRelease(p.track, it))

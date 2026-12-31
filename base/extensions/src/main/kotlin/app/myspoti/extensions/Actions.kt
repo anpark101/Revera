@@ -50,6 +50,8 @@ enum class Action(
 ) {
     PLAYBACK_CONTROL("playback.control", Level.NORMAL, Area.PLAYBACK, "PlayCircle", "Control playback",
         "myspoti.player.play/pause/next/previous/seek; spotify.player play, pause, resume, seek, next, previous, shuffle, repeat, volume, speed, skipTo; spotify.devices transfer, pullHere"),
+    PROVIDER_API("provider.api", Level.CRITICAL, Area.PLAYBACK, "LibraryMusic", "Provide music service",
+        "myspoti.provide('provider-call'); myspoti.provider.*", takeover = true),
     PLAYBACK_QUEUE("playback.queue", Level.NORMAL, Area.PLAYBACK, "QueueMusic", "Edit the queue",
         "spotify.player addToQueue, playNext, moveInQueue, removeFromQueue, clearQueue (removals confirmed)"),
     PLAYBACK_MIRROR("playback.mirror", Level.CRITICAL, Area.PLAYBACK, "VolumeOff", "Mirror Spotify silently",
@@ -96,6 +98,8 @@ enum class Action(
         "myspoti.auth.open({ url, callback }) → myspoti.on('auth'): a full web view with its own cookies, apart from the app's; only the callback address comes back"),
     STORAGE("storage", Level.NORMAL, null, "Save", "Keep its own data",
         "myspoti.storage get/set/remove (512 KB)"),
+    ARTWORK_PROVIDE("artwork.provide", Level.NORMAL, Area.OTHER, "Palette", "Provide page artwork",
+        "myspoti.provide('artwork', fn({ slot, uri, name, artist, originalUrl }) → { url }) for artist and album logos and artist headers", takeover = true),
     UI_STYLE("ui.style", Level.NORMAL, Area.OTHER, "Palette", "Change the look",
         "manifest \"ui\": colours, hidden parts, tab order, text size and Home blocks, applied by the app (never on protected surfaces)", takeover = true),
     ATTEST("attest", Level.NORMAL, null, "Fingerprint", "Prove this is Myspoti",

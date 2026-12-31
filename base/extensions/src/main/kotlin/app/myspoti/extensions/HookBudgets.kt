@@ -12,13 +12,15 @@ object HookBudgets {
     /** An audio-source hook call. */
     const val AUDIO = 15_000L
     /** A download-source hook call (an extension may try several places). */
-    const val DOWNLOAD = 30_000L
+    const val DOWNLOAD = 60_000L
     /** A block, tap or page-message hook call: the screen waits for it. */
     const val BLOCKS = 3_000L
     /** Its web page. */
     const val PAGE = 5_000L
     /** A `status` probe: it never holds a song's audio longer than this. */
     const val STATUS = 5_000L
+    /** A built-in provider call (InnerTube browse/search/next/edit). */
+    const val PROVIDER = 20_000L
     /** A `track` or `playback` event. */
     const val TRACK = 3_000L
     /** An `online` event: the extension sends what waited. */
@@ -36,7 +38,8 @@ object HookBudgets {
         Hook.DOWNLOAD_SOURCE -> DOWNLOAD
         Hook.PAGE -> PAGE
         Hook.STATUS -> STATUS
-        Hook.TRACK_INFO, Hook.HOME, Hook.SEARCH, Hook.MENU, Hook.PLAYER, Hook.MESSAGE, Hook.TAP -> BLOCKS
+        Hook.PROVIDER_CALL -> PROVIDER
+        Hook.ARTWORK, Hook.TRACK_INFO, Hook.HOME, Hook.SEARCH, Hook.MENU, Hook.PLAYER, Hook.MESSAGE, Hook.TAP -> BLOCKS
     }
 
     /** The budget of [event] (`ExtensionRuntime.EVENT_*`); an unknown one gets [TRACK]. */

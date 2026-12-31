@@ -41,6 +41,8 @@ object GeniusPref {
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
+        if (com.music.spotui.extensions.Extensions.isReady && com.music.spotui.extensions.BuiltinExtensions.enabled("genius") != value)
+            com.music.spotui.extensions.Extensions.setEnabled(com.music.spotui.extensions.BuiltinExtensions.id("genius"), value)
         if (!value) com.music.spotui.data.api.GeniusMeaning.forget()
         // Lyrics read from Genius before are not kept: the song is read again from the others.
         com.music.spotui.data.api.LyricsApi.forgetAll()
@@ -134,6 +136,17 @@ object AutoplayPref {
     var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
         private set
 
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
+/** YTM's optional radio after a playlist, independent of single-track radio. */
+object YtmPlaylistAutoplayPref {
+    private const val KEY = "ytm_continue_after_playlist"
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, false))
+        private set
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
@@ -335,6 +348,19 @@ object HidePodcastsPref {
     }
 }
 
+object HideAudiobooksPref {
+    private const val KEY = "hide_audiobooks_home"
+    var on by androidx.compose.runtime.mutableStateOf(
+        runCatching { prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, false) }.getOrDefault(false)
+    )
+        private set
+
+    fun set(c: Context, value: Boolean) {
+        on = value
+        prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
 fun getCrossfadeSeconds(c: Context): Int =
     prefs(c).getInt(KEY_CROSSFADE, 0).coerceIn(0, CrossfadePref.MAX)
 
@@ -368,6 +394,25 @@ object LiquidGlassPref {
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
+/**
+ * Lite Glass (reduced GPU effects) preference for the Immersive shell: AUTO by default, so
+ * low-RAM hardware and devices hitting shader allocation failures drop heavy multi-pass effects.
+ */
+object LiteGlassPref {
+    private const val KEY = "immersive_lite_glass_mode"
+    var mode by androidx.compose.runtime.mutableStateOf(
+        com.music.spotui.ui.immersive.shell.backdrop.LiteGlassMode.fromWire(
+            prefs(com.music.spotui.di.Graph.app).getString(KEY, null),
+        ),
+    )
+        private set
+
+    fun set(c: Context, value: com.music.spotui.ui.immersive.shell.backdrop.LiteGlassMode) {
+        mode = value
+        prefs(c).edit().putString(KEY, value.wire).apply()
     }
 }
 
@@ -431,18 +476,27 @@ object ImmersiveChromePref {
     fun canvas(value: Boolean) { canvas = value; store.edit().putBoolean("player_canvas_focus", value).apply() }
 }
 
-/**
- * The portrait Immersive player's album art: full-screen by default, or a contained square.
- * Large and landscape windows already use the square arrangement.
- */
+/** Contained cover size and the separate full-screen mode. Keeps the last chosen geometry. */
 object ImmersivePlayerCoverPref {
-    private const val KEY = "immersive_player_fullscreen_cover"
-    var fullScreen by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
+    private const val SIZE = "immersive_player_cover_scale"
+    private const val FULLSCREEN = "immersive_player_cover_fullscreen_v2"
+    private const val LEGACY_SIZE = "immersive_player_cover_size"
+    private val store get() = prefs(com.music.spotui.di.Graph.app)
+    var size by androidx.compose.runtime.mutableStateOf(
+        store.getFloat(SIZE, if (store.contains(LEGACY_SIZE)) PlayerCoverSizing.migrateSize(store.getFloat(LEGACY_SIZE, 0f)) else 1f).coerceIn(0f, 1f)
+    )
+        private set
+    var fullScreen by androidx.compose.runtime.mutableStateOf(
+        store.getBoolean(FULLSCREEN, if (store.contains(LEGACY_SIZE)) store.getFloat(LEGACY_SIZE, 0f) >= 1f
+            else store.getBoolean("immersive_player_fullscreen_cover", true))
+    )
         private set
 
-    fun set(c: Context, value: Boolean) {
+    fun previewSize(value: Float) { size = value.coerceIn(0f, 1f) }
+    fun saveSize(c: Context) { prefs(c).edit().putFloat(SIZE, size).apply() }
+    fun setFullScreen(c: Context, value: Boolean) {
         fullScreen = value
-        prefs(c).edit().putBoolean(KEY, value).apply()
+        prefs(c).edit().putBoolean(FULLSCREEN, value).apply()
     }
 }
 

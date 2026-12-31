@@ -20,6 +20,7 @@ import androidx.webkit.WebViewFeature
 import app.myspoti.web.PageHost
 import app.myspoti.web.SessionCookies
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 
@@ -31,8 +32,8 @@ import kotlinx.coroutines.flow.SharedFlow
  * [sessionUrls]. It relays the page script's messages (`window.MyspotiHost.postMessage`, a web message
  * listener taken only from [origin]'s main frame) and says when a page finished loading.
  *
- * Unlike Spotify's page it blocks, rewrites and hides nothing: no request is refused, and the page
- * sees its real visibility (a hidden view is hidden to it), so what the provider does with a hidden
+ * An optional [documentStartScript] filters provider-specific player responses before the site
+ * reads them. The host itself refuses no requests. The page sees its real visibility (a hidden view is hidden to it), so what the provider does with a hidden
  * page on the user's plan is what happens. Its media is unheard from the first play of each document
  * (a volume of 0.001, never "muted": Chromium pauses muted media of a hidden page), before the page
  * script is in. A page whose renderer dies is made again at once and loads [origin] ([gone]): the
@@ -45,16 +46,52 @@ class HiddenPageHost(
     private val origin: String,
     private val sessionUrls: List<String>,
     private val userAgent: String?,
+    private val documentStartScript: String? = null,
 ) : PageHost, SessionCookies {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 256)
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val messages: SharedFlow<String> = _messages
-    private val _loads = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    private val _loads = MutableSharedFlow<String>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val loads: SharedFlow<String> = _loads
-    private val _gone = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    private val _gone = MutableSharedFlow<Unit>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val gone: SharedFlow<Unit> = _gone
+
+    private val originUri: android.net.Uri = android.net.Uri.parse(origin)
+    private val originHost: String = originUri.host?.lowercase().orEmpty()
+    private val originPort: Int = originUri.port.let { if (it == 443) -1 else it }
+    private val sessionHosts: Set<String> = buildSet {
+        if (originHost.isNotEmpty()) add(originHost)
+        sessionUrls.forEach { android.net.Uri.parse(it).host?.lowercase()?.let(::add) }
+    }
+
+    private fun isOriginUri(uri: android.net.Uri?): Boolean {
+        if (uri == null || originHost.isEmpty()) return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        val port = uri.port.let { if (it == 443) -1 else it }
+        return uri.host?.lowercase() == originHost && port == originPort
+    }
+
+    private fun isOriginUrl(url: String?): Boolean =
+        !url.isNullOrEmpty() && isOriginUri(android.net.Uri.parse(url))
+
+    private fun isHostOrSubdomain(host: String, domain: String): Boolean =
+        host == domain || host.endsWith(".$domain")
+
+    private fun isAllowedNav(uri: android.net.Uri?, isMainFrame: Boolean, extraHosts: Set<String> = emptySet()): Boolean {
+        if (uri == null) return false
+        if (uri.toString() == "about:blank") return true
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        val host = uri.host?.lowercase() ?: return false
+        if (isOriginUri(uri) || host in extraHosts) return true
+        if (host == "accounts.google.com" || host == "accounts.youtube.com" ||
+            host == "consent.google.com" || host == "consent.youtube.com") return true
+        if (!isMainFrame && (host in sessionHosts || isHostOrSubdomain(host, "google.com") || isHostOrSubdomain(host, "youtube.com"))) {
+            return true
+        }
+        return false
+    }
 
     private val multiProfile: Boolean = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
     private var channel: PlayerChannel? = null
@@ -77,34 +114,48 @@ class HiddenPageHost(
         if (multiProfile) ProfileStore.getInstance().getOrCreateProfile(profile).cookieManager else CookieManager.getInstance()
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun create(): WebView = WebView(android.content.MutableContextWrapper(appContext)).apply {
+    private fun create(): WebView = AwakeWebView(android.content.MutableContextWrapper(appContext)).apply {
+        setAwake(audibleView)
         useProfile(this)
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
             mediaPlaybackRequiresUserGesture = false
             cacheMode = WebSettings.LOAD_DEFAULT
             userAgent?.let { userAgentString = it }
         }
+        suppressRequestedWithHeader()
         val web = this
         cookies().apply { setAcceptCookie(true); setAcceptThirdPartyCookies(web, true) }
         channel = exposeChannel(this)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(this, QUIET_MEDIA, setOf(origin))
+            WebViewCompat.addDocumentStartJavaScript(this, QUIET_MEDIA + "\n" + documentStartScript.orEmpty(), setOf(origin))
         }
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                channel?.let { it.newPage(); view.evaluateJavascript(it.shim(), null) }
+                val isOrigin = isOriginUrl(url)
+                if (isOrigin && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    documentStartScript?.let { view.evaluateJavascript(it, null) }
+                }
+                channel?.let {
+                    it.newPage()
+                    if (isOrigin) view.evaluateJavascript(it.shim(), null)
+                }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                channel?.let { view.evaluateJavascript(it.shim(), null) }
-                if (url.startsWith(origin)) { loaded = true; _loads.tryEmit(url) }
+                if (isOriginUrl(url)) {
+                    channel?.let { view.evaluateJavascript(it.shim(), null) }
+                    loaded = true
+                    _loads.tryEmit(url)
+                }
             }
 
             // Links out of the provider's site are not followed in the hidden page.
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                !request.url.toString().startsWith(origin) && !request.url.toString().startsWith("https://accounts.google.com") && request.isForMainFrame
+                !isAllowedNav(request.url, request.isForMainFrame)
 
             // A WebView whose renderer is gone can never be reused, and Android kills the app if one
             // is still used after this returns false: true, and the page is made again at once.
@@ -191,12 +242,24 @@ class HiddenPageHost(
      * Keeps the page in [container] as a 1 px INVISIBLE view: attached to a window (a WebView that
      * never was runs no media), hidden for real.
      */
+    private var audibleView = false
+
+    /** Audible account playback needs an attached, visible media view; it occupies only one pixel. */
+    fun setPlaybackVisible(on: Boolean) = main.post {
+        if (audibleView == on) return@post
+        audibleView = on
+        (_view as? AwakeWebView)?.setAwake(on)
+        _view?.let { v -> v.visibility = if (on) View.VISIBLE else View.INVISIBLE; v.alpha = if (on) 0.01f else 1f }
+    }
+
     fun attach(container: ViewGroup) = main.post {
         this.container = container
         val v = view
         (v.parent as? ViewGroup)?.removeView(v)
         container.addView(v, ViewGroup.LayoutParams(1, 1))
-        v.visibility = View.INVISIBLE
+        (v as? AwakeWebView)?.setAwake(audibleView)
+        v.visibility = if (audibleView) View.VISIBLE else View.INVISIBLE
+        v.alpha = if (audibleView) 0.01f else 1f
         v.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         v.isFocusable = false
     }
@@ -222,10 +285,20 @@ class HiddenPageHost(
             useProfile(this)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            suppressRequestedWithHeader()
             val web = this
             cookies().apply { setAcceptCookie(true); setAcceptThirdPartyCookies(web, true) }
             var reported = false
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    // Allow HTTPS navigations during interactive sign-in (third-party OAuth, SSO, CAPTCHA, 2FA),
+                    // while blocking non-HTTPS schemes (file://, content://, javascript:, http://).
+                    val uri = request.url ?: return true
+                    return !uri.scheme.equals("https", ignoreCase = true)
+                }
+
                 override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                     if (reported || !finished(url)) return
                     reported = true
@@ -250,10 +323,11 @@ class HiddenPageHost(
             (() => {
               if (window.__mspQuietHook) return;
               window.__mspQuietHook = true;
+              window.__mspAudible = false;
               const hold = el => {
                 if (el.__mspQuiet) return;
                 el.__mspQuiet = true;
-                const quiet = () => { if (el.volume > 0.001) el.volume = 0.001; };
+                const quiet = () => { if (!window.__mspAudible && el.volume > 0.001) el.volume = 0.001; };
                 el.addEventListener('volumechange', quiet);
                 el.addEventListener('playing', quiet);
                 quiet();

@@ -26,32 +26,67 @@ object EnergySettings {
         app = application
         preferences = application.getSharedPreferences("energy_settings", Context.MODE_PRIVATE)
         preferences?.registerOnSharedPreferenceChangeListener(preferenceListener)
+        watchHeat(application)
         refresh()
     }
 
-    fun setSaver(enabled: Boolean) {
-        preferences?.edit { putBoolean("manual_saver", enabled) }
-        refresh()
+    // The phone's own heat reading (API 29+): moderate or worse lightens the app, and it only lets go
+    // a minute after the phone is back to light or cool, so the screen does not flip between 120 and 60.
+    private var hot = false
+    private var latestThermal = 0
+    private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private val release = Runnable {
+        if (latestThermal < android.os.PowerManager.THERMAL_STATUS_MODERATE) { hot = false; refresh() }
     }
 
-    fun setBlackBackground(enabled: Boolean) {
-        preferences?.edit { putBoolean("black_background", enabled) }
-        refresh()
+    private fun watchHeat(application: Application) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return
+        val pm = application.getSystemService(android.os.PowerManager::class.java) ?: return
+        runCatching {
+            pm.addThermalStatusListener(application.mainExecutor) { status ->
+                latestThermal = status
+                handler.removeCallbacks(release)
+                if (status >= android.os.PowerManager.THERMAL_STATUS_MODERATE) {
+                    if (!hot) { hot = true; refresh() }
+                } else if (hot) {
+                    handler.postDelayed(release, RELEASE_DELAY_MS)
+                }
+            }
+        }
     }
 
-    fun setCanvasEnabled(enabled: Boolean) {
-        preferences?.edit { putBoolean("canvas", enabled) }
+    private const val RELEASE_DELAY_MS = 60_000L
+
+    fun setSmoothDisplay(enabled: Boolean) = updatePref("smooth_display", enabled, default = true)
+
+    fun setThermalGuard(enabled: Boolean) = updatePref("thermal_guard", enabled, default = true)
+
+    fun setSaver(enabled: Boolean) = updatePref("manual_saver", enabled, default = false)
+
+    fun setBlackBackground(enabled: Boolean) = updatePref("black_background", enabled, default = false)
+
+    fun setCanvasEnabled(enabled: Boolean) = updatePref("canvas", enabled, default = true)
+
+    private fun updatePref(key: String, enabled: Boolean, default: Boolean) {
+        val prefs = preferences ?: return
+        if (prefs.getBoolean(key, default) == enabled) return
+        prefs.edit { putBoolean(key, enabled) }
         refresh()
     }
 
     private fun refresh() {
+        val prefs = preferences ?: return
         if (app == null) return
         val next = EnergyState(
-            manualSaver = preferences?.getBoolean("manual_saver", false) == true,
-            blackPreference = preferences?.getBoolean("black_background", false) == true,
-            canvasEnabled = preferences?.getBoolean("canvas", true) != false,
+            manualSaver = prefs.getBoolean("manual_saver", false),
+            blackPreference = prefs.getBoolean("black_background", false),
+            canvasEnabled = prefs.getBoolean("canvas", true),
+            smoothDisplay = prefs.getBoolean("smooth_display", true),
+            thermalGuard = prefs.getBoolean("thermal_guard", true),
+            thermalHot = hot,
         )
+        if (mutableState.value == next) return
         mutableState.value = next
-        oledBlack = next.policy.oledBlack
+        if (oledBlack != next.blackPreference) oledBlack = next.blackPreference
     }
 }

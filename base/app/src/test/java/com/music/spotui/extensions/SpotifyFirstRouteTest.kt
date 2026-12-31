@@ -85,6 +85,24 @@ class SpotifyFirstRouteTest {
         assertEquals(100L, testScheduler.currentTime)
     }
 
+    @Test fun alreadyPlayingTrackKeepsAdvancingDuringMissAndHandsOffAtCurrentPosition() = runTest {
+        for (answer in listOf(null, "preferred")) {
+            var paused = false
+            var localPosition: Long? = null
+            val beganAt = testScheduler.currentTime
+            spotifyFirstRoute(
+                startSpotify = {}, // Automatic advance: no replay or resume command.
+                resolve = { delay(5_000); answer },
+                awaitPlaying = { true },
+                handoff = { paused = true; 326L + testScheduler.currentTime - beganAt },
+                isCurrent = { true },
+                startLocal = { _, position -> localPosition = position },
+            )
+            assertEquals(answer != null, paused)
+            assertEquals(if (answer == null) null else 5_326L, localPosition)
+        }
+    }
+
     @Test fun missingStartupConfirmationNeverPausesSpotify() = runTest {
         spotifyFirstRoute(
             startSpotify = {}, resolve = { delay(2_000); "preferred" },

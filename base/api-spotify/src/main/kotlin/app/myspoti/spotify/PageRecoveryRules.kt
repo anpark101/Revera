@@ -1,5 +1,7 @@
 package app.myspoti.spotify
 
+import app.myspoti.api.NowPlaying
+import app.myspoti.api.Queue
 import app.myspoti.api.Uri
 
 /**
@@ -67,4 +69,27 @@ object PageRecoveryRules {
             if (count == 0) true else { counts[uri] = count - 1; false }
         }
     }
+
+    /**
+     * [q] is the queue nothing was played on yet: a page just loaded by us reports it before its
+     * first play. Publishing it would wipe the queue on screen to zero while our reload plays on
+     * and adds the user's queue again.
+     */
+    fun isBlankQueue(q: Queue): Boolean = q.current == null && q.queued.isEmpty() && q.nextUp.isEmpty()
+
+    /**
+     * Whether the song a reload plays on to ([onward]) is one of the user's [queued] songs: it is
+     * played from the queue restored on the new page, not as a track of the list it was queued in
+     * (a play of the list with that track resets the page's queue, and the songs queued after it
+     * then do not follow). Not when repeat-one or a pick made during the ad decides what plays.
+     */
+    fun playsQueuedOnward(queued: List<Uri>, onward: Uri?, repeatTrack: Boolean, pickHeld: Boolean): Boolean = onward != null && onward in queued && !repeatTrack && !pickHeld
+
+    /**
+     * The item songs restored at the head of the queue play after: the first queued one, or (none
+     * queued) the first of the list's own. Inserting before it (not adding at the queue's tail,
+     * which plays only once the whole list is done) is what makes restored songs follow the
+     * current one.
+     */
+    fun queueHead(queued: List<NowPlaying>, nextUp: List<NowPlaying>): NowPlaying? = queued.firstOrNull() ?: nextUp.firstOrNull()
 }

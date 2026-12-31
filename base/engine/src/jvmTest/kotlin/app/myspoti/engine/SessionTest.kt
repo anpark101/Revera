@@ -580,6 +580,55 @@ class SessionTest {
     }
 
     @Test
+    fun an_ad_with_no_music_after_it_stalls_only_after_the_retry() = runTest {
+        val rig = Rig(backgroundScope)
+        val events = ArrayList<EngineEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
+        rig.start()
+        
+        // a machine with no music at all after the ad (rapid skips outran the lookahead)
+        val adOnly = rig.replaceState(2, paused = false).replace("\"content_type\":\"TRACK\"", "\"content_type\":\"AD\"")
+        repeat(3) { rig.engine.handleDealerFrame(adOnly); runCurrent() }
+        assertEquals(null, rig.player.loaded)
+        assertFalse(events.any { it is EngineEvent.Failure && "ad stalled" in it.message })
+        
+        // the first retry on the same machine finds nothing either, still no stall reported
+        advanceTimeBy(2_001); runCurrent()
+        assertFalse(events.any { it is EngineEvent.Failure && "ad stalled" in it.message })
+        
+        // no fresh machine names a song after the ad, the stall is reported after the retries
+        advanceTimeBy(4_001); runCurrent()
+        assertTrue(events.any { it is EngineEvent.Failure && "ad stalled" in it.message })
+    }
+
+    @Test
+    fun music_arriving_before_the_retry_recovers_without_stalling() = runTest {
+        val rig = Rig(backgroundScope)
+        val events = ArrayList<EngineEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
+        rig.start()
+        val raw = EngineJson.parseToJsonElement(rig.replaceState(2, paused = false)).jsonObject
+        val payload = raw["payloads"]!!.jsonArray[0].jsonObject
+        val sm = payload["state_machine"]!!.jsonObject
+        val index = rig.states[2].jsonObject["track"]!!.jsonPrimitive.content.toInt()
+        val tracks = sm["tracks"]!!.jsonArray.mapIndexed { i, t ->
+            if (i == index) kotlinx.serialization.json.JsonObject(t.jsonObject + ("content_type" to kotlinx.serialization.json.JsonPrimitive("AD"))) else t
+        }
+        val patched = kotlinx.serialization.json.JsonObject(sm + ("tracks" to kotlinx.serialization.json.JsonArray(tracks)))
+        val frame = kotlinx.serialization.json.JsonObject(raw + ("payloads" to kotlinx.serialization.json.JsonArray(listOf(
+            kotlinx.serialization.json.JsonObject(payload + ("state_machine" to patched))
+        )))).toString()
+        // First machine: no music after the ad (the retry is scheduled). Then the fresh machine.
+        val adOnly = rig.replaceState(2, paused = false).replace("\"content_type\":\"TRACK\"", "\"content_type\":\"AD\"")
+        repeat(2) { rig.engine.handleDealerFrame(adOnly); runCurrent() }
+        rig.engine.handleDealerFrame(frame); runCurrent()
+        advanceTimeBy(2_001); runCurrent()
+        assertFalse(events.any { it is EngineEvent.Failure && "ad stalled" in it.message })
+        assertTrue(rig.player.loaded?.trackUri != null)
+        assertTrue(rig.player.loaded?.trackUri != rig.trackUriOf(2))
+    }
+
+    @Test
     fun rotating_ad_ids_do_not_restart_the_recovery_budget() = runTest {
         val rig = Rig(backgroundScope)
         rig.start()
@@ -771,6 +820,134 @@ class SessionTest {
         rig.engine.handleDealerFrame(rig.replaceState(rig.advanceOf(2), paused = false, seekTo = 0))
         assertEquals(1.0, rig.player.lastSpeed, 0.001)
         assertEquals(1.0, rig.engine.now.value?.speed ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun cancelled_command_during_state_report_does_not_block_later_commands() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false, seekTo = 0))
+        rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+        rig.playFor(0, 29_500)
+        val commandGate = CompletableDeferred<Unit>()
+        rig.http.requestGates["/player/command/"] = commandGate
+        val skip = launch { rig.engine.skipNext() }
+        runCurrent()
+
+        // A progress report holds the state mutex while the command's HTTP request is cancelled.
+        val stateGate = CompletableDeferred<Unit>()
+        rig.http.gates["played_threshold_reached"] = stateGate
+        rig.env.now += 500
+        val update = launch { rig.engine.handlePlayerEvent(PlayerEvent.Position(30_000)) }
+        runCurrent()
+        assertFalse(update.isCompleted, "State report must hold the mutex during cancellation")
+        skip.cancel()
+        runCurrent()
+        stateGate.complete(Unit)
+        update.join()
+        skip.join()
+
+        rig.http.requestGates.clear()
+        val pause = launch { rig.engine.pause() }
+        runCurrent()
+        assertTrue(pause.isCompleted, "Cancelled skip must release the command queue even while a state report holds the mutex")
+        pause.cancel()
+    }
+
+    @Test
+    fun silent_dealer_disconnects_even_if_sends_still_succeed() = runTest {
+        val rig = Rig(backgroundScope)
+        val events = ArrayList<EngineEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
+        rig.sockets.socket.answerPings = false
+        rig.start()
+        runCurrent()
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(listOf("""{"type":"ping"}"""), rig.sockets.socket.sent)
+        assertFalse(events.any { it is EngineEvent.Disconnected })
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertTrue(events.any { it is EngineEvent.Failure && it.message == "dealer: pong timed out" })
+        assertEquals(1, events.count { it is EngineEvent.Disconnected })
+        val sent = rig.sockets.socket.sent.size
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(sent, rig.sockets.socket.sent.size)
+    }
+
+    @Test
+    fun dealer_pongs_are_read_while_a_state_report_waits_for_http() = runTest {
+        val rig = Rig(backgroundScope)
+        val events = ArrayList<EngineEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
+        rig.start()
+        val gate = CompletableDeferred<Unit>()
+        rig.http.gates["before_track_load"] = gate
+        rig.sockets.socket.incoming.send(rig.replaceState(2, paused = false, seekTo = 0))
+        runCurrent()
+        advanceTimeBy(80_001)
+        runCurrent()
+        assertEquals(2, rig.sockets.socket.sent.size)
+        assertFalse(events.any { it is EngineEvent.Disconnected })
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(events.any { it is EngineEvent.StateReported })
+    }
+
+    @Test
+    fun cancelled_close_still_closes_the_socket_and_stops_keepalives() = runTest {
+        val rig = playing(this)
+        rig.http.requestGates["/track-playback/v1/devices/"] = CompletableDeferred()
+        val close = launch { rig.engine.close() }
+        runCurrent()
+        assertFalse(close.isCompleted, "the final report is still waiting for the network")
+        close.cancel()
+        close.join()
+        assertTrue(rig.sockets.socket.incoming.trySend("after close").isFailure, "the dealer socket must close on cancellation")
+        val sent = rig.sockets.socket.sent.size
+        advanceTimeBy(60_001)
+        runCurrent()
+        assertEquals(sent, rig.sockets.socket.sent.size, "the abandoned session must not keep pinging")
+    }
+
+    @Test
+    fun close_cancelled_behind_a_state_report_still_releases_the_socket() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false, seekTo = 0))
+        rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+        rig.playFor(0, 29_500)
+        val stateGate = CompletableDeferred<Unit>()
+        rig.http.gates["played_threshold_reached"] = stateGate
+        rig.env.now += 500
+        val report = launch { rig.engine.handlePlayerEvent(PlayerEvent.Position(30_000)) }
+        runCurrent()
+        assertFalse(report.isCompleted)
+        val close = launch { rig.engine.close() }
+        runCurrent()
+        assertFalse(close.isCompleted, "close is waiting for the state mutex")
+        close.cancel()
+        close.join()
+        assertTrue(rig.sockets.socket.incoming.trySend("after close").isFailure, "cancellation before acquiring the state mutex must close the dealer")
+        stateGate.complete(Unit)
+        report.join()
+    }
+
+    @Test
+    fun fifty_acknowledged_skips_do_not_hold_the_command_queue() = runTest {
+        val rig = playing(this)
+        repeat(50) { step ->
+            val skip = launch { rig.engine.skipNext() }
+            runCurrent()
+            assertTrue(skip.isCompleted, "skip ${step + 1} must reach Spotify")
+            val index = if (step % 2 == 0) rig.advanceOf(2) else 2
+            rig.engine.handleDealerFrame(rig.replaceState(index, paused = false, seekTo = 0, machineId = "skip-$step"))
+            rig.engine.handlePlayerEvent(PlayerEvent.Loaded(153_889))
+            rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+            runCurrent()
+        }
+        assertEquals(50, rig.http.requests.count { "/player/command/" in it.url })
     }
 
     @Test

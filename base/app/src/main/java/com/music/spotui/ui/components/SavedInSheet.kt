@@ -68,6 +68,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private val SpotifyGreen: Color get() = com.music.spotui.ui.theme.AppAccent
+private val CoverShape4 = RoundedCornerShape(4.dp)
+private val InputShape8 = RoundedCornerShape(8.dp)
+private val PillShape = RoundedCornerShape(50)
+private val LikedGradient = Brush.linearGradient(listOf(Color(0xFF4A39EA), Color(0xFF868AE1)))
+
+// the most a picker waits for its full list before showing the last one (or the quick one).
+private const val PICKER_LOAD_MS = 15_000L
 
 /**
  * Spotify's "Saved in" sheet: Liked Songs plus every user playlist, each row
@@ -82,6 +89,11 @@ fun SavedInSheet(
     onDismiss: () -> Unit,
     onLikedChanged: (Boolean) -> Unit = {},
 ) {
+    if (song.url.removePrefix("catalog:").startsWith("ytmusic:track:")) {
+        YtmPlaylistPicker(song, onDismiss)
+        return
+    }
+
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val liked = com.music.spotui.di.rememberTrackSaved(song.spotifyTrackId)
     var playlists by remember { mutableStateOf<List<com.music.spotui.data.api.EditablePlaylist>?>(null) }
@@ -96,8 +108,9 @@ fun SavedInSheet(
     LaunchedEffect(folder?.first) {
         // Only playlists the user can change (theirs and collaborative ones), level by level: the
         // last list of the level at once, read again behind it.
+        // Bounded: a slow page never leaves the sheet on "Loading playlists" (reported), the last list, or the quick one, is shown.
         playlists = com.music.spotui.data.api.EditablePlaylists.cachedLevel(folder?.first)
-        playlists = com.music.spotui.data.api.EditablePlaylists.level(folder?.first)
+        playlists = kotlinx.coroutines.withTimeoutOrNull(PICKER_LOAD_MS) { com.music.spotui.data.api.EditablePlaylists.level(folder?.first) } ?: playlists ?: com.music.spotui.data.api.EditablePlaylists.load()
     }
     androidx.activity.compose.BackHandler(enabled = folders.isNotEmpty()) { folders.removeAt(folders.lastIndex) }
 
@@ -162,7 +175,7 @@ fun SavedInSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(20.dp, 0.dp, 20.dp, 8.dp)
-                        .clip(RoundedCornerShape(8.dp)),
+                        .clip(InputShape8),
                 )
                 Row(modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 8.dp)) {
                     Text(
@@ -198,10 +211,8 @@ fun SavedInSheet(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(48.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(
-                                Brush.linearGradient(listOf(Color(0xFF4A39EA), Color(0xFF868AE1)))
-                            ),
+                            .clip(CoverShape4)
+                            .background(LikedGradient),
                     ) {
                         Icon(Icons.Default.Favorite, contentDescription = null, tint = AppText, modifier = Modifier.size(20.dp))
                     }
@@ -217,7 +228,7 @@ fun SavedInSheet(
                 emptyList<com.music.spotui.data.api.EditablePlaylist>() -> if (folder == null) Text(stringResource(R.string.add_to_playlist_empty),
                     color = Color.Gray, fontSize = 14.sp, modifier = Modifier.padding(20.dp, 12.dp))
                 else -> LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-                    items(list.size) { i ->
+                    items(list.size, key = { i -> list[i].folderUri ?: list[i].id }) { i ->
                         val pl = list[i]
                         if (pl.isFolder) {
                             FolderRow(pl.name, pluralStringResource(R.plurals.add_to_playlist_folder_subtitle_playlists_count, pl.trackCount, pl.trackCount.toString())) {
@@ -242,7 +253,7 @@ fun SavedInSheet(
                                 GlideImage(
                                     modifier = Modifier
                                         .size(48.dp)
-                                        .clip(RoundedCornerShape(4.dp)),
+                                        .clip(CoverShape4),
                                     model = pl.imageUrl,
                                     contentScale = ContentScale.Crop,
                                     failure = placeholder(R.drawable.placeholder),
@@ -277,7 +288,7 @@ fun SavedInSheet(
                 Text(
                     stringResource(R.string.done),
                     color = Color.Black, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyGreen)
+                    modifier = Modifier.clip(PillShape).background(SpotifyGreen)
                         .clickable(onClick = onDismiss).padding(horizontal = 36.dp, vertical = 12.dp),
                 )
             }
@@ -293,7 +304,7 @@ private fun FolderRow(name: String, subtitle: String, onOpen: () -> Unit) {
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)).background(tone(0xFF333333)),
+            modifier = Modifier.size(48.dp).clip(CoverShape4).background(tone(0xFF333333)),
         ) {
             Icon(Icons.Outlined.Folder, contentDescription = null, tint = AppMuted, modifier = Modifier.size(24.dp))
         }

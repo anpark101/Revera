@@ -291,8 +291,8 @@ object AccountSync {
         override val localActive: Boolean get() = LocalPlayer.active.value || watch != null
         override val routing: Boolean get() = SongPlayer.routing
         /** The setting, for the chosen provider while its account is signed in (none: never). */
-        override val enabled: Boolean get() = ConnectMirrorPref.on && when (provider) {
-            AccountProviders.YTMUSIC -> YtmRuntime.signedIn
+        override val enabled: Boolean get() = ConnectMirrorPref.on && !YtmWebPlayback.active && when (provider) {
+            AccountProviders.YTMUSIC -> YtmRuntime.signedIn && !YtmWebPlayback.active
             AccountProviders.NONE -> false
             else -> true
         }
