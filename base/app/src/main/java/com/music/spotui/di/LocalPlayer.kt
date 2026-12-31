@@ -596,9 +596,10 @@ object LocalPlayer {
             if (curUri != null && curUri.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME) {
                 currentSmartJob?.cancel()
                 currentSmartJob = prefetch.launch {
+                    val jobScope = this
                     if (!com.music.spotui.data.DataSaver.active) {
                         com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, curUri) {
-                            kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true &&
+                            jobScope.coroutineContext[kotlinx.coroutines.Job]?.isActive == true &&
                                 com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
                         }
                     }
@@ -620,9 +621,10 @@ object LocalPlayer {
             if (curUri != null && curUri.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME) {
                 currentSmartJob?.cancel()
                 currentSmartJob = prefetch.launch {
+                    val jobScope = this
                     if (!com.music.spotui.data.DataSaver.active) {
                         com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, curUri) {
-                            kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true &&
+                            jobScope.coroutineContext[kotlinx.coroutines.Job]?.isActive == true &&
                                 com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
                         }
                     }

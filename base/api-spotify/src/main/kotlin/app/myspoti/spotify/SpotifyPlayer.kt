@@ -2009,6 +2009,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     /** [audio] when it controls the current song: turned on, not mirrored, not Web-Player-audible, and not remote Connect. */
     private fun outside(): AccountAudio? = audio?.takeIf {
         it.on && !mirroring && !remoteConnectPlaying() &&
+            !(remoteActive && !it.holdsPlayback) &&
             _state.value?.item?.uri?.startsWith("spotify:chapter:") != true &&
             !(lastMedia?.paused == false && !it.holdsPlayback)
     }

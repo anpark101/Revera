@@ -341,7 +341,7 @@ class SpotifyListenSync(
             onProviderState(s)
         } else {
             val w = want ?: return
-            if (w.paused || landed || pendingContext != null || !pageUsable() || page.licenceLimited() || clock() < adExpectedUntil) return
+            if (w.paused || landed || pendingContext != null || !pageUsable() || page.licenceLimited() || page.licenceRefusedWithin(LICENCE_SKIP_MS) || clock() < adExpectedUntil) return
             if (retries++ < MAX_RETRIES) {
                 log("the page reported no song for ${w.uri}: played again")
                 playNow(w.uri, w.uri)
