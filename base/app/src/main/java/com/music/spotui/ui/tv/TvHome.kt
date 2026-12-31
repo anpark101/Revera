@@ -41,10 +41,10 @@ internal fun TvHomeContent(
     home: Response<HomeFeedModel>,
     onRetry: () -> Unit,
     onSong: (SongsModel, List<SongsModel>) -> Unit,
-    onOpen: (TvPage) -> Unit,
     firstFocus: FocusRequester = remember { FocusRequester() },
     autoFocusContent: Boolean = true,
     onLongPressSong: ((SongsModel) -> Unit)? = null,
+    onOpen: (TvPage) -> Unit,
 ) {
     if (home is Response.Success) {
         TvHomeShelves(
