@@ -136,8 +136,10 @@ class QueueAndSkipResilienceTest {
 
     @Test
     fun `playNext falls back to queue add when queue insert is rejected`() = time.test {
+        val initialQueue = """{"current":null,"queued":[],"nextUp":[${trackJson("NextTrack")}]}"""
         val host = ProgrammableHost { method, _ ->
             when (method) {
+                "player.queue" -> true to initialQueue
                 "queue.insert" -> false to "Insert not supported in autoplay context"
                 else -> true to "null"
             }
@@ -146,9 +148,7 @@ class QueueAndSkipResilienceTest {
         val player = SpotifyPlayer(bridge, scope)
         host.messages.emit("""{"type":"ready"}""")
         time.waitFor("ready", 5_000) { bridge.ready.value }
-        host.messages.emit(
-            """{"type":"queue","queue":{"queued":[],"nextUp":[${trackJson("NextTrack")}]}}""",
-        )
+        host.messages.emit("""{"type":"queue","queue":$initialQueue}""")
         time.waitFor("queue", 5_000) { player.queue.value?.nextUp?.isNotEmpty() == true }
 
         player.playNext(listOf("spotify:track:playNext1"))

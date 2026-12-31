@@ -2113,7 +2113,7 @@ object Extensions {
     internal suspend fun <T : Any> callBuiltinHook(id: String, action: Action, hook: Hook, input: String, timeoutMs: Long, parse: (String) -> T?): T? {
         if (!isReady || withTimeoutOrNull(START_WAIT_MS) { builtinsStarted.await() } == null) return null
         val rt = runtimes[id]?.takeIf { _registry.value.find(id)?.let { e -> e.enabled && action.key in e.granted } == true && it.provides(hook) } ?: return null
-        return ask(id, rt, hook, input, timeoutMs, parse).value
+        return ask(id, rt, hook, input, timeoutMs, parse = parse).value
     }
 
     /** The lyrics of extension [id] alone (asked even when set aside: the user chose it), or null. */

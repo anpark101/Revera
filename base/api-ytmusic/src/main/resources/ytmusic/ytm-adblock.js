@@ -108,7 +108,8 @@
           try {
             const data = await Reflect.apply(responseJson, before.clone(), []);
             if (prune(data) === 0) return before;
-            const headers = new Headers(before.headers);
+            const H = typeof Headers === 'function' ? Headers : before.headers.constructor;
+            const headers = new H(before.headers);
             headers.delete('content-length');
             headers.delete('content-encoding');
             const after = new Response(stringify(data), {

@@ -231,7 +231,7 @@ fun ImmersiveLyricsPanel(
     if (!hold) heldKey[0] = liveKey
     val trackKey = if (hold) heldKey[0] else liveKey
     DisposableEffect(hold, blend) {
-        lyricsPosition = if (hold && blend != null) ({ blend.positionMs().coerceAtLeast(0L) }) else ::defaultPlayerPosition
+        lyricsPosition = if (hold) ({ blend.positionMs().coerceAtLeast(0L) }) else ::defaultPlayerPosition
         onDispose { lyricsPosition = ::defaultPlayerPosition }
     }
     val selecting by vm.selecting.collectAsState(context = kotlinx.coroutines.Dispatchers.Main.immediate)

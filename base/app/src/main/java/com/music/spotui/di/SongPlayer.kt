@@ -5131,7 +5131,3 @@ object SongPlayer {
             ).also { mediaCache = it }
         }
 }
-.music.spotui.data.AppStorage.mediaCacheLimit(),
-            ).also { mediaCache = it }
-        }
-}

@@ -500,7 +500,7 @@ object KaraokeModelStore {
                     val req = Request.Builder().url(url).build()
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-                        val body = resp.body ?: throw IOException("Empty response")
+                        val body = resp.body
                         val total = body.contentLength().takeIf { it > 0L } ?: EXPECTED_BYTES
                         val digest = MessageDigest.getInstance("SHA-256")
                         var written = 0L

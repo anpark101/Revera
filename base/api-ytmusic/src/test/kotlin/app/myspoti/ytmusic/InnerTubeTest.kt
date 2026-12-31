@@ -25,7 +25,7 @@ class InnerTubeTest {
 
     /** Answers each request from [answer] (by endpoint and body) and keeps it. */
     private class Recorded(private val answer: (Request, String) -> String) : Interceptor {
-        val requests = ArrayList<Pair<Request, String>>()
+        val requests = java.util.concurrent.CopyOnWriteArrayList<Pair<Request, String>>()
         override fun intercept(chain: Interceptor.Chain): Response {
             val r = chain.request()
             val body = Buffer().also { r.body!!.writeTo(it) }.readUtf8()

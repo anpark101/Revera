@@ -598,7 +598,8 @@ object LocalPlayer {
                 currentSmartJob = prefetch.launch {
                     if (!com.music.spotui.data.DataSaver.active) {
                         com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, curUri) {
-                            isActive && com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
+                            kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true &&
+                                com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
                         }
                     }
                 }
@@ -621,7 +622,8 @@ object LocalPlayer {
                 currentSmartJob = prefetch.launch {
                     if (!com.music.spotui.data.DataSaver.active) {
                         com.music.spotui.data.offline.ExtStreamCache.cacheAhead(Graph.app, curUri) {
-                            isActive && com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
+                            kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true &&
+                                com.music.spotui.data.preferences.BitChordAudioPrefs.smartTrackBufferVolatile
                         }
                     }
                 }
