@@ -466,7 +466,7 @@ object SmartTrackBuffer {
                         if (cr.start != pos) throw IOException("Range mismatch: ${cr.start} != $pos")
                         entry.totalBytes = cr.total
                         val span = cr.end - cr.start + 1L
-                        val body = resp.body?.byteStream() ?: throw IOException("Empty 206 body")
+                        val body = resp.body.byteStream()
                         var appended = 0L
                         FileOutputStream(entry.file, pos > 0L).use { out ->
                             val buf = ByteArray(64 * 1024)
@@ -498,7 +498,7 @@ object SmartTrackBuffer {
                             resp.header("Transfer-Encoding")?.contains("chunked", ignoreCase = true) == true
                         if (declared == null && !framed) throw IOException("Unframed 200 response")
                         if (declared != null) entry.totalBytes = declared
-                        val body = resp.body?.byteStream() ?: throw IOException("Empty 200 body")
+                        val body = resp.body.byteStream()
                         var written = 0L
                         FileOutputStream(entry.file, false).use { out ->
                             entry.prefixBytes = 0L

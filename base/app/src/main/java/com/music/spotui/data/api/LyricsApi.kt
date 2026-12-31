@@ -308,7 +308,7 @@ object LyricsApi {
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Log.d("LyricsApi", "$sourceId by hand: ${e.javaClass.simpleName}"); null }
         val lyrics = found?.takeIf { !it.isEmpty } ?: return@withContext null
         // Words from another recording follow Spotify's own timing when that can be checked, and keep its colours.
-        val chosen = if (lyrics.wordSynced && spotify != null) (alignTo(lyrics, spotify) ?: lyrics).copy(colors = spotify.colors) else lyrics
+        val chosen = if (lyrics.wordSynced && spotify != null) alignTo(lyrics, spotify).copy(colors = spotify.colors) else lyrics
         cache[track.key] = chosen
         LyricsDisk.write(track.key, chosen)
         Log.d("LyricsApi", "${track.title}: ${chosen.lines.size} lines from ${chosen.provider} (chosen: $sourceId)")
@@ -1673,6 +1673,47 @@ object LyricsApi {
 
 
     private const val MAX_KRC_BYTES = 1024 * 1024
+    private const val MAX_HTTP_BYTES = 2 * 1024 * 1024
+    private const val UA = "Revera/2.0 (https://github.com/anpark101/Revera)"
+
+    private fun enc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8")
+
+    private fun httpGet(spec: String, timeoutMs: Int = 5000, provider: String? = null): String? {
+        if (provider != null && bypass.get() != true) health.reason(provider)?.let {
+            Log.d("LyricsApi", "$provider set aside ($it)")
+            health.skipped()
+            return null
+        }
+        return runCatching {
+            val client = http.newBuilder()
+                .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .callTimeout((timeoutMs + 3000).toLong(), TimeUnit.MILLISECONDS)
+                .build()
+            val req = okhttp3.Request.Builder()
+                .url(spec)
+                .header("User-Agent", UA)
+                .header("Accept", "application/json, application/xml, text/xml, text/html;q=0.9, */*;q=0.8")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val code = resp.code
+                if (code != 200) {
+                    Log.d("LyricsApi", "HTTP $code for $spec")
+                    if (provider == null) health.skipped()
+                    else if (code >= 500 || code == 429 || code == 408) health.failed(provider)
+                    else health.answered(provider)
+                    return@runCatching null
+                }
+                val body = resp.body.byteStream().use { readBounded(it, MAX_HTTP_BYTES) }.toString(Charsets.UTF_8)
+                provider?.let(health::answered)
+                body
+            }
+        }.getOrElse {
+            Log.d("LyricsApi", "request failed: ${it.message}")
+            if (provider == null || it is com.music.spotui.data.DataSaver.Blocked) health.skipped() else health.failed(provider)
+            null
+        }
+    }
 
     internal val http: OkHttpClient by lazy {
         // Built-in lyrics honor the same user-granted VPN/local access as extension sources.

@@ -468,7 +468,7 @@ object WebDavClient {
             WebDavConfig.basicAuthHeader(username, password)?.let { builder.header("Authorization", it) }
             httpClient().newCall(builder.build()).execute().use { resp ->
                 if (resp.code !in 200..299) throw IOException("WebDAV GET failed: HTTP ${resp.code}")
-                resp.body?.bytes() ?: throw IOException("Empty WebDAV response")
+                resp.body.bytes()
             }
         }
     }
@@ -494,7 +494,7 @@ object WebDavClient {
             if (resp.code !in 200..299 && resp.code != 207) {
                 throw IOException("PROPFIND failed with HTTP ${resp.code}")
             }
-            resp.body?.byteStream()?.readBytes() ?: return emptyList()
+            resp.body.byteStream().readBytes()
         }
         return parsePropfindXml(dirUrl, xml)
     }

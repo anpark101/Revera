@@ -63,7 +63,8 @@ jobs:
         id: unit_tests
         run: |
           set -o pipefail
-          ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :engine-android:testDebugUnitTest :wear:testDebugUnitTest :api:test :automix:test :catalog:test :engine:jvmTest :extensions:test :extensions-cli:test :api-spotify:test :api-web:test :api-ytmusic:test :host-cdp:test :pass:test 2>&1 | tee /tmp/gradle-test.log
+          ./gradlew :api:test :automix:test :catalog:test :engine:jvmTest :extensions:test :extensions-cli:test :api-spotify:test :api-web:test :api-ytmusic:test :host-cdp:test :pass:test :host-android:testDebugUnitTest :engine-android:testDebugUnitTest :wear:testDebugUnitTest 2>&1 | tee /tmp/gradle-test.log
+          ./gradlew :app:testDebugUnitTest 2>&1 | tee -a /tmp/gradle-test.log
 
       - name: Surface failure diagnostics
         if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}
@@ -76,13 +77,14 @@ jobs:
               emitted = []
               for idx, line in enumerate(lines):
                   if line.startswith("e: "):
-                      emitted.append(line[:400])
+                      emitted.append(line.replace("file:///home/runner/work/Revera/Revera/", "")[:260])
                   elif "What went wrong" in line:
-                      for follow in lines[idx:idx + 12]:
+                      for follow in lines[idx:idx + 8]:
                           if follow.strip():
-                              emitted.append(follow[:400])
-              for msg in emitted[:9]:
-                  print(f"::error title=Gradle::{msg}")
+                              emitted.append(follow[:260])
+              for chunk_start in range(0, min(len(emitted), 45), 5):
+                  joined = " || ".join(emitted[chunk_start:chunk_start + 5])
+                  print(f"::error title=Gradle::{joined}")
           for p in glob.glob("**/build/test-results/**/*.xml", recursive=True):
               try:
                   root = ET.parse(p).getroot()
