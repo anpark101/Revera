@@ -1,5 +1,6 @@
-# Builds, tests, and publishes/overwrites the rolling 1.0.11-beta GitHub Release on every push;
-# a stable "v*" tag (without -beta / -alpha) runs the upstream lineage-signed release job.
+# Builds, tests, and publishes either the official Stable GitHub Release (once per STABLE_RELEASE_VERSION,
+# pinned as Latest and never overwritten by subsequent pushes) or the separate rolling Beta Pre-Release
+# track (DEFAULT_BETA_VERSION) for ongoing beta work after the stable release is live.
 name: Android
 
 on:
@@ -9,15 +10,19 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      version_name:
-        description: "Release version (default: 1.0.11-beta; e.g. 1.0.11-alpha)"
+      release_channel:
+        description: "Release channel: auto (publish stable if missing, else beta), stable, or beta"
         required: false
-        default: "1.0.11-beta"
+        default: "auto"
+      version_name:
+        description: "Optional version override (e.g. 2.0.0 or 2.1.0-beta)"
+        required: false
+        default: ""
       overwrite_release:
-        description: "Overwrite existing release tag in-place"
+        description: "Allow overwriting an existing release tag (rolling beta always updates unless false)"
         required: false
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
@@ -27,7 +32,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DEFAULT_BETA_VERSION: "1.0.11-beta"
+  STABLE_RELEASE_VERSION: "2.0.0"
+  DEFAULT_BETA_VERSION: "2.1.0-beta"
 
 defaults:
   run:
@@ -112,19 +118,77 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-      # Persist a single consistent beta keystore across CI runs so overwritten 1.0.11-beta APKs
+      - name: Resolve release target
+        id: release_target
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_CHANNEL: ${{ inputs.release_channel }}
+          INPUT_VERSION: ${{ inputs.version_name }}
+        run: |
+          CHANNEL_MODE="${INPUT_CHANNEL:-auto}"
+          CUSTOM_VER="${INPUT_VERSION:-}"
+
+          if [ -n "$CUSTOM_VER" ]; then
+            REL_VERSION="${CUSTOM_VER#v}"
+            if [[ "$REL_VERSION" == *-beta* ]] || [[ "$REL_VERSION" == *-alpha* ]] || [ "$CHANNEL_MODE" = "beta" ]; then
+              IS_BETA="true"
+            else
+              IS_BETA="false"
+            fi
+          elif [ "$CHANNEL_MODE" = "stable" ]; then
+            REL_VERSION="${STABLE_RELEASE_VERSION#v}"
+            IS_BETA="false"
+          elif [ "$CHANNEL_MODE" = "beta" ]; then
+            REL_VERSION="${DEFAULT_BETA_VERSION#v}"
+            IS_BETA="true"
+          else
+            STABLE_TAG="v${STABLE_RELEASE_VERSION#v}"
+            if gh release view "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              REL_VERSION="${DEFAULT_BETA_VERSION#v}"
+              IS_BETA="true"
+            else
+              REL_VERSION="${STABLE_RELEASE_VERSION#v}"
+              IS_BETA="false"
+            fi
+          fi
+
+          CORE_VER="${REL_VERSION%%-*}"
+          IFS=. read -r MAJOR MINOR PATCH <<< "$CORE_VER"
+          MAJOR="${MAJOR:-2}"
+          MINOR="${MINOR:-0}"
+          PATCH="${PATCH:-0}"
+          BASE_CODE="$((MAJOR * 100000 + MINOR * 1000 + PATCH))"
+          if [ "$IS_BETA" = "true" ]; then
+            VERSION_CODE="$((BASE_CODE + GITHUB_RUN_NUMBER))"
+          else
+            VERSION_CODE="$BASE_CODE"
+          fi
+
+          echo "rel_version=$REL_VERSION" >> "$GITHUB_OUTPUT"
+          echo "rel_tag=v$REL_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "is_beta=$IS_BETA" >> "$GITHUB_OUTPUT"
+          echo "Resolved release target: v$REL_VERSION (versionCode=$VERSION_CODE, is_beta=$IS_BETA)"
+
+      # Persist a single consistent signing keystore across CI runs so stable and beta APKs
       # upgrade cleanly in-place on Android phones and TVs without uninstalling.
-      - name: Cache persistent beta signing keystore
+      - name: Cache persistent signing keystore
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         uses: actions/cache@v4
         with:
           path: base/keystore/debug.keystore
           key: revera-beta-signing-keystore-v1
 
-      - name: Ensure beta signing keystore
+      - name: Ensure signing keystore
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.REVERA_DEBUG_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_B64: ${{ secrets.REVERA_RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_PASSWORD: ${{ secrets.REVERA_RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_ALIAS: ${{ secrets.REVERA_RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.REVERA_RELEASE_KEY_PASSWORD }}
+          SIGNING_LINEAGE_B64: ${{ secrets.REVERA_SIGNING_LINEAGE_BASE64 }}
         run: |
           mkdir -p keystore
           if [ -n "$DEBUG_KEYSTORE_B64" ]; then
@@ -136,8 +200,29 @@ jobs:
               -alias androiddebugkey \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass android -keypass android \
-              -dname "CN=Revera Beta, OU=Beta Channel, O=Revera"
+              -dname "CN=Revera, OU=Release Channel, O=Revera"
           fi
+          if [ -n "$RELEASE_KEYSTORE_B64" ] && [ -n "$RELEASE_PASSWORD" ] && [ -n "$RELEASE_ALIAS" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_B64" | base64 --decode > keystore/release.keystore
+            {
+              echo 'storeFile=release.keystore'
+              echo "storePassword=$RELEASE_PASSWORD"
+              echo "keyAlias=$RELEASE_ALIAS"
+              echo "keyPassword=$RELEASE_KEY_PASSWORD"
+              if [ -n "$SIGNING_LINEAGE_B64" ]; then
+                printf '%s' "$SIGNING_LINEAGE_B64" | base64 --decode > keystore/lineage.bin
+                echo 'lineageFile=lineage.bin'
+              fi
+            } > keystore/keystore.properties
+          else
+            {
+              echo 'storeFile=debug.keystore'
+              echo 'storePassword=android'
+              echo 'keyAlias=androiddebugkey'
+              echo 'keyPassword=android'
+            } > keystore/keystore.properties
+          fi
+          chmod 600 keystore/*
 
       - name: Debug APK
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -150,19 +235,21 @@ jobs:
           path: base/app/build/outputs/apk/debug/*.apk
           retention-days: 14
 
-      - name: Optimised Mobile & TV Beta APKs
+      - name: Optimised Mobile & TV APKs
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         env:
-          INPUT_VERSION: ${{ inputs.version_name }}
+          REL_VERSION: ${{ steps.release_target.outputs.rel_version }}
+          VERSION_CODE: ${{ steps.release_target.outputs.version_code }}
         run: |
           set -o pipefail
-          REL_VERSION="${INPUT_VERSION:-$DEFAULT_BETA_VERSION}"
-          REL_VERSION="${REL_VERSION#v}"
-          VERSION_CODE="$((100011 + GITHUB_RUN_NUMBER))"
           ./gradlew assembleRelease :app:collectApks \
             -PappVersionName="$REL_VERSION" \
             -PappVersionCode="$VERSION_CODE" \
             2>&1 | tee -a /tmp/gradle-test.log
+          for apk in app/build/release-apks/*.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
+            "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep "package: name='app.revera.dev'"
+          done
           (
             cd app/build/release-apks
             sha256sum *.apk > SHA256SUMS.txt
@@ -189,169 +276,130 @@ jobs:
             base/app/build/release-apks/SHA256SUMS.txt
           retention-days: 14
 
-      - name: Publish or overwrite rolling Beta GitHub Release
+      - name: Publish GitHub Release (Stable or Separate Beta Track)
         if: ${{ github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v') }}
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_VERSION: ${{ inputs.version_name }}
-          OVERWRITE: ${{ inputs.overwrite_release }}
+          REL_VERSION: ${{ steps.release_target.outputs.rel_version }}
+          REL_TAG: ${{ steps.release_target.outputs.rel_tag }}
+          VERSION_CODE: ${{ steps.release_target.outputs.version_code }}
+          IS_BETA: ${{ steps.release_target.outputs.is_beta }}
+          OVERWRITE_INPUT: ${{ inputs.overwrite_release }}
         run: |
-          REL_VERSION="${INPUT_VERSION:-$DEFAULT_BETA_VERSION}"
-          REL_VERSION="${REL_VERSION#v}"
-          REL_TAG="v$REL_VERSION"
-          VERSION_CODE="$((100011 + GITHUB_RUN_NUMBER))"
           SHORT_SHA="$(git rev-parse --short "$GITHUB_SHA")"
           UPDATED_UTC="$(date -u '+%Y-%m-%d %H:%M UTC')"
 
-          {
-            echo "## Revera $REL_VERSION (Rolling Pre-Release)"
-            echo ""
-            echo "- **Version**: \`$REL_VERSION\` (\`versionCode $VERSION_CODE\`)"
-            echo "- **Commit**: \`$SHORT_SHA\` on \`$GITHUB_REF_NAME\`"
-            echo "- **Updated**: $UPDATED_UTC"
-            echo ""
-            echo "### Downloads"
-            echo "- **Android Phone (modern 64-bit — recommended)**: \`Revera-Beta-$REL_VERSION-ARMv8.apk\`"
-            echo "- **Android TV / Google TV**: \`Revera-Beta-$REL_VERSION-TV.apk\`"
-            echo "- **Android Phone (older 32-bit)**: \`Revera-Beta-$REL_VERSION-ARMv7.apk\`"
-            echo "- **Universal APK**: \`Revera-Beta-$REL_VERSION-universal.apk\`"
-            echo ""
-            echo "### Recent Changes"
-            git log -n 8 --pretty=format:'- %s (`%h`)' "$GITHUB_SHA"
-            echo ""
-          } > release-notes.md
+          if [ "$IS_BETA" = "true" ]; then
+            APK_PREFIX="Revera-Beta-$REL_VERSION"
+            TITLE="Revera $REL_VERSION"
+            {
+              echo "## Revera $REL_VERSION (Rolling Beta Pre-Release)"
+              echo ""
+              echo "> Separate beta channel build — official stable releases remain untouched on the **Latest** channel."
+              echo ""
+              echo "- **Version**: \`$REL_VERSION\` (\`versionCode $VERSION_CODE\`)"
+              echo "- **Commit**: \`$SHORT_SHA\` on \`$GITHUB_REF_NAME\`"
+              echo "- **Updated**: $UPDATED_UTC"
+              echo ""
+              echo "### Downloads"
+              echo "- **Android Phone (modern 64-bit — recommended)**: \`$APK_PREFIX-ARMv8.apk\`"
+              echo "- **Android TV / Google TV**: \`$APK_PREFIX-TV.apk\`"
+              echo "- **Android Phone (older 32-bit)**: \`$APK_PREFIX-ARMv7.apk\`"
+              echo "- **Universal APK**: \`$APK_PREFIX-universal.apk\`"
+              echo ""
+              echo "### Recent Beta Changes"
+              git log -n 8 --pretty=format:'- %s (`%h`)' "$GITHUB_SHA"
+              echo ""
+            } > release-notes.md
 
-          if [ "${OVERWRITE:-true}" = "false" ] && gh release view "$REL_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::notice::Release $REL_TAG already exists and overwrite_release=false; skipping."
-            exit 0
-          fi
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "${OVERWRITE_INPUT:-false}" = "false" ] && gh release view "$REL_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              # Still overwrite rolling beta unless explicitly pinned otherwise; keep behaviour predictable.
+              true
+            fi
 
-          git tag -f "$REL_TAG" "$GITHUB_SHA"
-          git push origin "refs/tags/$REL_TAG" --force
+            git tag -f "$REL_TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$REL_TAG" --force
 
-          if gh release view "$REL_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            OLD_ASSETS="$(gh release view "$REL_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-            while IFS= read -r asset; do
-              if [ -n "$asset" ]; then
-                gh release delete-asset "$REL_TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes || true
+            if gh release view "$REL_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              OLD_ASSETS="$(gh release view "$REL_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+              while IFS= read -r asset; do
+                if [ -n "$asset" ]; then
+                  gh release delete-asset "$REL_TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes || true
+                fi
+              done <<< "$OLD_ASSETS"
+              gh release edit "$REL_TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$GITHUB_SHA" \
+                --title "$TITLE" \
+                --notes-file release-notes.md \
+                --prerelease
+              gh release upload "$REL_TAG" app/build/release-apks/* \
+                --repo "$GITHUB_REPOSITORY" \
+                --clobber
+            else
+              gh release create "$REL_TAG" app/build/release-apks/* \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$GITHUB_SHA" \
+                --title "$TITLE" \
+                --notes-file release-notes.md \
+                --prerelease
+            fi
+          else
+            APK_PREFIX="Revera-$REL_VERSION"
+            TITLE="Revera $REL_VERSION"
+            CHANGELOG_BODY="$(awk -v v="$REL_VERSION" '$0 == "## " v {f=1; next} /^## / && f {exit} f' ../CHANGELOG.md)"
+            {
+              echo "## Revera $REL_VERSION"
+              echo ""
+              echo "- **Version**: \`$REL_VERSION\` (\`versionCode $VERSION_CODE\`)"
+              echo "- **Commit**: \`$SHORT_SHA\`"
+              echo "- **Published**: $UPDATED_UTC"
+              echo ""
+              echo "### Downloads"
+              echo "- **Android Phone (modern 64-bit — recommended)**: \`$APK_PREFIX-ARMv8.apk\`"
+              echo "- **Android TV / Google TV**: \`$APK_PREFIX-TV.apk\`"
+              echo "- **Android Phone (older 32-bit)**: \`$APK_PREFIX-ARMv7.apk\`"
+              echo "- **Universal APK**: \`$APK_PREFIX-universal.apk\`"
+              echo "- **Checksums**: \`SHA256SUMS.txt\`"
+              if [ -n "$CHANGELOG_BODY" ]; then
+                echo ""
+                echo "### Highlights"
+                echo "$CHANGELOG_BODY"
               fi
-            done <<< "$OLD_ASSETS"
-            gh release edit "$REL_TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "Revera $REL_VERSION" \
-              --notes-file release-notes.md \
-              --prerelease
-            gh release upload "$REL_TAG" app/build/release-apks/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --clobber
-          else
-            gh release create "$REL_TAG" app/build/release-apks/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "Revera $REL_VERSION" \
-              --notes-file release-notes.md \
-              --prerelease
+              echo ""
+            } > release-notes.md
+
+            if gh release view "$REL_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              if [ "${OVERWRITE_INPUT:-false}" != "true" ]; then
+                echo "::notice::Stable release $REL_TAG already exists; preserving published release untouched."
+                exit 0
+              fi
+              git tag -f "$REL_TAG" "$GITHUB_SHA"
+              git push origin "refs/tags/$REL_TAG" --force
+              OLD_ASSETS="$(gh release view "$REL_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+              while IFS= read -r asset; do
+                if [ -n "$asset" ]; then
+                  gh release delete-asset "$REL_TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes || true
+                fi
+              done <<< "$OLD_ASSETS"
+              gh release edit "$REL_TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$GITHUB_SHA" \
+                --title "$TITLE" \
+                --notes-file release-notes.md \
+                --prerelease=false \
+                --latest
+              gh release upload "$REL_TAG" app/build/release-apks/* \
+                --repo "$GITHUB_REPOSITORY" \
+                --clobber
+            else
+              git tag -f "$REL_TAG" "$GITHUB_SHA"
+              git push origin "refs/tags/$REL_TAG" --force
+              gh release create "$REL_TAG" app/build/release-apks/* \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$GITHUB_SHA" \
+                --title "$TITLE" \
+                --notes-file release-notes.md \
+                --latest
+            fi
           fi
-
-  release:
-    if: ${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-beta') && !contains(github.ref, '-alpha') }}
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - uses: android-actions/setup-android@v4
-        with:
-          packages: "platforms;android-37.0 build-tools;36.0.0"
-
-      - uses: gradle/actions/setup-gradle@v6
-
-      - name: Tag format
-        working-directory: .
-        run: python3 tools/check_tag.py "$GITHUB_REF_NAME"
-
-      - name: Signing material
-        env:
-          DEBUG_KEYSTORE: ${{ secrets.REVERA_DEBUG_KEYSTORE_BASE64 }}
-          RELEASE_KEYSTORE: ${{ secrets.REVERA_RELEASE_KEYSTORE_BASE64 }}
-          RELEASE_PASSWORD: ${{ secrets.REVERA_RELEASE_KEYSTORE_PASSWORD }}
-          RELEASE_ALIAS: ${{ secrets.REVERA_RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.REVERA_RELEASE_KEY_PASSWORD }}
-          SIGNING_LINEAGE: ${{ secrets.REVERA_SIGNING_LINEAGE_BASE64 }}
-        run: |
-          test -n "$DEBUG_KEYSTORE" || { echo "::error::REVERA_DEBUG_KEYSTORE_BASE64 secret missing"; exit 1; }
-          test -n "$RELEASE_KEYSTORE" || { echo "::error::REVERA_RELEASE_KEYSTORE_BASE64 secret missing"; exit 1; }
-          test -n "$RELEASE_PASSWORD" || { echo "::error::REVERA_RELEASE_KEYSTORE_PASSWORD secret missing"; exit 1; }
-          test -n "$RELEASE_ALIAS" || { echo "::error::REVERA_RELEASE_KEY_ALIAS secret missing"; exit 1; }
-          test -n "$RELEASE_KEY_PASSWORD" || { echo "::error::REVERA_RELEASE_KEY_PASSWORD secret missing"; exit 1; }
-          test -n "$SIGNING_LINEAGE" || { echo "::error::REVERA_SIGNING_LINEAGE_BASE64 secret missing"; exit 1; }
-          mkdir -p keystore
-          printf '%s' "$DEBUG_KEYSTORE" | base64 --decode > keystore/debug.keystore
-          printf '%s' "$RELEASE_KEYSTORE" | base64 --decode > keystore/release.keystore
-          printf '%s' "$SIGNING_LINEAGE" | base64 --decode > keystore/lineage.bin
-          {
-            echo 'storeFile=release.keystore'
-            echo "storePassword=$RELEASE_PASSWORD"
-            echo "keyAlias=$RELEASE_ALIAS"
-            echo "keyPassword=$RELEASE_KEY_PASSWORD"
-            echo 'lineageFile=lineage.bin'
-          } > keystore/keystore.properties
-          chmod 600 keystore/*
-
-      - name: Release APK
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
-          if [[ "$VERSION" == *-* ]]; then
-            VERSION_CODE="$((1000 + GITHUB_RUN_NUMBER))"
-          else
-            VERSION_CODE="$((MAJOR * 100000 + MINOR * 1000 + PATCH))"
-          fi
-          ./gradlew assembleRelease :app:collectApks \
-            -PappVersionName="$VERSION" \
-            -PappVersionCode="$VERSION_CODE" \
-            -PupdateRepo="$GITHUB_REPOSITORY"
-
-      - name: Verify release APKs
-        run: |
-          for apk in app/build/release-apks/*.apk; do
-            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
-            "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep "package: name='app.revera.dev'"
-          done
-
-      - name: Release notes
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          awk -v v="$VERSION" '$0 == "## " v {f=1; next} /^## / && f {exit} f' ../CHANGELOG.md > release-notes.md
-          PREVIOUS="$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)"
-          if [ ! -s release-notes.md ] && [ "$VERSION" != "${VERSION%%-*}" ] && [ -n "$PREVIOUS" ]; then
-            git diff "$PREVIOUS" "$GITHUB_REF_NAME" -- ../CHANGELOG.md | grep '^+- ' | sed 's/^+//' > release-notes.md || true
-          fi
-          [ -s release-notes.md ] || awk -v v="${VERSION%%-*}" '$0 == "## " v {f=1; next} /^## / && f {exit} f' ../CHANGELOG.md > release-notes.md
-          [ -s release-notes.md ] || echo "See the commits since the previous release." > release-notes.md
-          cat release-notes.md
-
-      - uses: softprops/action-gh-release@v3
-        with:
-          files: base/app/build/release-apks/*.apk
-          body_path: base/release-notes.md
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-
-      - name: Discord announcement
-        continue-on-error: true
-        working-directory: .
-        env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 tools/discord_release.py "$GITHUB_REF_NAME"

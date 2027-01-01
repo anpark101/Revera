@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0
+- Synced upstream Revera 2.0 playback, lyrics, Spotify Connect handoff, licence-backoff guard, and YouTube Music engine improvements.
+- Added BitChord v1.12 audio & playback suite: USB/DAP Bit-Perfect output, Smart Track Buffering, 15-style DJ AutoMix engine, SCNet 4-stem Karaoke & vocal separator, Spatial Crossfeed, Dynamic Island & Lock Screen player, Listen Together Jam rooms, HTTP/SOCKS5 proxy routing, and WebDAV cloud library.
+- Hardened Spotify playback, rapid track-switching, skipping, queue reconciliation, `playNext` fallback, stale-`uid` `skipTo` recovery, and `spclient` gateway retry resilience.
+- Unified SF Pro Display / Vazirmatn typography across Mobile, Android TV, and Wear OS, and removed the bottom-right corner bug glyph overlay.
+
 ## 1.1.0-gecko-necko
 - Migrated embedded web playback host to GeckoView + Necko transport with improved VPN and background reliability.
 - Fixed Immersive player lyric preview line wrapping and bottom-edge anchoring above the track title.
