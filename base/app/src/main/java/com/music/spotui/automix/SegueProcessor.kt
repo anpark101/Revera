@@ -92,6 +92,7 @@ class SegueSink(
     sink: AudioSink,
     private val processor: SegueProcessor,
     private val reverb: com.music.spotui.di.ReverbProcessor? = null,
+    private val stemMixer: StemMixerController? = null,
 ) : ForwardingAudioSink(sink) {
     private var offsetUs = 0L
     private var last = Long.MIN_VALUE
@@ -102,7 +103,9 @@ class SegueSink(
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        if (reverb != null && reverb.consumePipelineRefreshRequest()) {
+        val refreshReverb = reverb != null && reverb.consumePipelineRefreshRequest()
+        val refreshStems = stemMixer != null && stemMixer.consumePipelineRefreshRequest()
+        if (refreshReverb || refreshStems) {
             super.setSkipSilenceEnabled(super.getSkipSilenceEnabled())
         }
         // The same buffer comes back while the sink is full: only a new one tells a new place.

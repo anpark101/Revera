@@ -208,10 +208,21 @@ class PlaylistMixEngineTest {
             TrackTransitionConfig.defaultFor("playlist_test", "t1", "t2"),
             TransitionStyle.FILTER_SWEEP,
         )
-        PlaylistMixRepository.applyToAllPairs(null, "spotify:playlist:playlist_test", listOf("t1", "t2", "t3"), template)
-        assertNotNull(PlaylistMixRepository.getCustomConfig("playlist_test", "t1", "t2"))
-        assertNotNull(PlaylistMixRepository.getCustomConfig("playlist_test", "t2", "t3"))
-        PlaylistMixRepository.resetConfig(null, "playlist_test", "t1", "t2")
-        assertNull(PlaylistMixRepository.getCustomConfig("playlist_test", "t1", "t2"))
+        try {
+            PlaylistMixRepository.setMixEnabled(null, "spotify:playlist:playlist_test", true)
+            assertTrue(PlaylistMixRepository.isMixActiveNow())
+            BassSwapTransitionEngine.onMixConfigChanged()
+            BassSwapTransitionEngine.updateLiveEditorConfig(template)
+            TransitionPreviewPlayer.releaseAll()
+            PlaylistMixRepository.applyToAllPairs(null, "spotify:playlist:playlist_test", listOf("t1", "t2", "t3"), template)
+            assertNotNull(PlaylistMixRepository.getCustomConfig("playlist_test", "t1", "t2"))
+            assertNotNull(PlaylistMixRepository.getCustomConfig("playlist_test", "t2", "t3"))
+            PlaylistMixRepository.resetConfig(null, "playlist_test", "t1", "t2")
+            assertNull(PlaylistMixRepository.getCustomConfig("playlist_test", "t1", "t2"))
+        } finally {
+            PlaylistMixRepository.setMixEnabled(null, "spotify:playlist:playlist_test", false)
+            PlaylistMixRepository.resetConfig(null, "playlist_test", "t2", "t3")
+            PlaylistMixRepository.activePlaylistId = null
+        }
     }
 }

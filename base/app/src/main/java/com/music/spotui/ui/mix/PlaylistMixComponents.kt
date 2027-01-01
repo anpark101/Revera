@@ -238,7 +238,7 @@ fun PlaylistMixActiveBar(
 /**
  * Inter-track Spotify Mix connector row rendered between Track `i` and Track `i + 1` when Mix Mode is ON:
  * displays `[ ic_mix_bass_swap  Bass Swap  (dot)  8 Bars  ic_mix_chevron_right ]` on the left and
- * outgoing BPM + Camelot harmonic badge (`124 BPM · 8A`) on the right.
+ * outgoing BPM + Camelot harmonic badge (`124 BPM`, `Canvas` dot, `8A`) on the right.
  */
 @Composable
 fun PlaylistTransitionRowStrip(
@@ -355,7 +355,7 @@ fun PlaylistTransitionRowStrip(
             }
         }
 
-        // Right-aligned Spotify Mix track BPM + Camelot Key badge (`124 BPM · 8A`)
+        // Right-aligned Spotify Mix track BPM + Camelot Key badge (`124 BPM`, `Canvas` dot, `8A`)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier

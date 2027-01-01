@@ -129,17 +129,25 @@ abstract class PlaylistMixDatabase : RoomDatabase() {
  * `TrackTransitionConfig` curves/stems, and persistent `BeatGridAnalyzer` results.
  */
 object PlaylistMixRepository {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
+    private val json by lazy {
+        Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
     }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
 
     @Volatile
     private var initialized = false
 
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var liveTransitionActive = false
+
+    @Volatile
+    private var previewTransitionActive = false
 
     private val enabledSet = ConcurrentHashMap.newKeySet<String>()
     private val transitionMap = ConcurrentHashMap<String, TrackTransitionConfig>()
@@ -153,6 +161,19 @@ object PlaylistMixRepository {
     /** Active context URI most recently started by user playback, normalized to playlist ID. */
     @Volatile
     var activePlaylistId: String? = null
+
+    fun setLiveTransitionActive(active: Boolean) {
+        liveTransitionActive = active
+    }
+
+    fun setPreviewActive(active: Boolean) {
+        previewTransitionActive = active
+    }
+
+    private fun notifyEngineIfAttached(explicitContext: Context?) {
+        if (explicitContext == null && appContext == null) return
+        BassSwapTransitionEngine.onMixConfigChanged()
+    }
 
     fun ensureInitialized(context: Context?) {
         if (context == null || initialized) return
@@ -215,7 +236,8 @@ object PlaylistMixRepository {
     fun isMixActiveNow(): Boolean {
         val activeId = activePlaylistId
         return (activeId != null && enabledSet.contains(activeId)) ||
-            BassSwapTransitionEngine.isAnyTransitionActive()
+            liveTransitionActive ||
+            previewTransitionActive
     }
 
     fun shouldEngageNativeAudio(): Boolean = isMixActiveNow()
@@ -231,7 +253,7 @@ object PlaylistMixRepository {
             enabledSet.remove(id)
         }
         _enabledPlaylists.value = enabledSet.toSet()
-        BassSwapTransitionEngine.onMixConfigChanged()
+        notifyEngineIfAttached(context)
         val ctx = context?.applicationContext ?: appContext ?: return
         scope.launch {
             runCatching {
@@ -315,7 +337,7 @@ object PlaylistMixRepository {
         val key = TrackTransitionConfig.pairKey(pId, fId, tId)
         transitionMap[key] = normalized
         _transitions.value = transitionMap.toMap()
-        BassSwapTransitionEngine.onMixConfigChanged()
+        notifyEngineIfAttached(context)
         val ctx = context?.applicationContext ?: appContext ?: return
         val encoded = json.encodeToString(TrackTransitionConfig.serializer(), normalized)
         scope.launch {
@@ -341,7 +363,7 @@ object PlaylistMixRepository {
         val key = TrackTransitionConfig.pairKey(pId, fId, tId)
         transitionMap.remove(key)
         _transitions.value = transitionMap.toMap()
-        BassSwapTransitionEngine.onMixConfigChanged()
+        notifyEngineIfAttached(context)
         val ctx = context?.applicationContext ?: appContext ?: return
         scope.launch {
             runCatching {
@@ -378,7 +400,7 @@ object PlaylistMixRepository {
             )
         }
         _transitions.value = transitionMap.toMap()
-        BassSwapTransitionEngine.onMixConfigChanged()
+        notifyEngineIfAttached(context)
         val ctx = context?.applicationContext ?: appContext ?: return
         if (entities.isNotEmpty()) {
             scope.launch {
@@ -451,7 +473,7 @@ object PlaylistMixRepository {
             )
         }
         _transitions.value = transitionMap.toMap()
-        BassSwapTransitionEngine.onMixConfigChanged()
+        notifyEngineIfAttached(context)
         val ctx = context?.applicationContext ?: appContext ?: return
         if (entities.isNotEmpty()) {
             scope.launch {

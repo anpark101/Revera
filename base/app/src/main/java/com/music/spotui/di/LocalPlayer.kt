@@ -119,7 +119,6 @@ object LocalPlayer {
         .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
             com.music.spotui.data.offline.ExtStreamCache.Factory(Graph.app)).setLoadErrorHandlingPolicy(NoAudioNotRetried))
         .build()
-        .also { p -> lastSegueStage?.let { segueStages[p] = it }; lastStemStage?.let { stemStages[p] = it } }
         .also { p ->
             val state = DeckVolume()
             deckVolumes[p] = state
@@ -135,6 +134,7 @@ object LocalPlayer {
             })
         }
         .also(::tune)
+        .also { p -> lastSegueStage?.let { segueStages[p] = it }; lastStemStage?.let { stemStages[p] = it } }
 
     /**
      * Default renderers with segue, equalizer, spatial, and stereo reverb stages ahead of Media3's
@@ -154,7 +154,7 @@ object LocalPlayer {
                 !com.music.spotui.data.preferences.BitChordAudioPrefs.spatialCrossfeedVolatile &&
                 Reverb.current?.active != true &&
                 !com.music.spotui.automix.AutoMix.on &&
-                !com.music.spotui.automix.BassSwapTransitionEngine.isAnyTransitionActive() &&
+                !com.music.spotui.automix.PlaylistMixRepository.isMixActiveNow() &&
                 !com.music.spotui.data.preferences.BitChordAudioPrefs.isKaraokeProcessingActive() &&
                 !LoudnessSpeakerGate.effectiveNormalizationActive() &&
                 StereoBalance.current == 0f
@@ -164,7 +164,7 @@ object LocalPlayer {
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioTrackBufferSizeProvider(PCM_BUFFER)
             val stage = com.music.spotui.automix.SegueProcessor()
-            val stemStage = com.music.spotui.automix.StemMixerController("LocalDeck")
+            val stemStage = com.music.spotui.automix.StemMixerController("LocalDeck", bypassPipelineWhenIdle = true)
             val reverb = ReverbProcessor()
             lastSegueStage = stage; lastStemStage = stemStage
             val normalSink = builder.setAudioProcessors(
@@ -182,6 +182,7 @@ object LocalPlayer {
                 BitPerfectRoutingSink(context, normalSink),
                 stage,
                 reverb,
+                stemStage,
             )
         }
     }

@@ -50,12 +50,14 @@ import kotlinx.coroutines.launch
 @OptIn(UnstableApi::class)
 object TransitionPreviewPlayer {
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val musicAttrs = AudioAttributes.Builder()
-        .setUsage(C.USAGE_MEDIA)
-        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-        .build()
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
+    private val ioScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    private val musicAttrs by lazy {
+        AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+    }
 
     private val _activePairKey = MutableStateFlow("")
     val activePairKey: StateFlow<String> = _activePairKey.asStateFlow()
@@ -220,6 +222,7 @@ object TransitionPreviewPlayer {
         PlaylistMixRepository.activePlaylistId = TrackTransitionConfig.normalizePlaylistKey(playlistUri)
         _activePairKey.value = pairKey
         _isPlayingPreview.value = true
+        PlaylistMixRepository.setPreviewActive(true)
 
         val uriA = resolveDirectPlayableUri(fromSong)
         val uriB = resolveDirectPlayableUri(toSong)
@@ -260,20 +263,26 @@ object TransitionPreviewPlayer {
     }
 
     fun stopPreview(pauseExternal: Boolean = false) {
-        handler.removeCallbacks(directClockTick)
+        val hasMainLooper = runCatching { Looper.getMainLooper() }.getOrNull() != null
+        if (hasMainLooper) {
+            handler.removeCallbacks(directClockTick)
+        }
         val wasNative = nativeLoopPairKey.isNotEmpty()
         nativeLoopPairKey = ""
         overlapTriggered = false
         currentTimelineSec = null
         val wasPlaying = _isPlayingPreview.value
         _isPlayingPreview.value = false
+        PlaylistMixRepository.setPreviewActive(false)
         _activePairKey.value = ""
 
-        handler.post {
-            deckA?.pause()
-            deckB?.pause()
-            stemA?.resetToUnity(snapImmediately = true)
-            stemB?.snapMutedForPreroll()
+        if (hasMainLooper) {
+            handler.post {
+                deckA?.pause()
+                deckB?.pause()
+                stemA?.resetToUnity(snapImmediately = true)
+                stemB?.snapMutedForPreroll()
+            }
         }
         if (wasPlaying && wasNative) {
             NativeAudio.refreshMixPlan()
@@ -288,7 +297,9 @@ object TransitionPreviewPlayer {
         stopPreview(pauseExternal = false)
         liveDraftConfig = null
         BassSwapTransitionEngine.updateLiveEditorConfig(null)
-        handler.post { releaseDirectDecks() }
+        if (runCatching { Looper.getMainLooper() }.getOrNull() != null) {
+            handler.post { releaseDirectDecks() }
+        }
     }
 
     private fun startDirectLoop(cfg: TrackTransitionConfig) {

@@ -35,8 +35,6 @@ object BassSwapTransitionEngine {
         val activeStyle: TransitionStyle,
     )
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-
     /** Live in-editor draft override applied immediately during `Preview` drags without writing to DB. */
     @Volatile
     private var livePreviewOverride: TrackTransitionConfig? = null
@@ -49,8 +47,13 @@ object BassSwapTransitionEngine {
     private val _liveOverlap = MutableStateFlow<LiveOverlapState?>(null)
     val liveOverlap: StateFlow<LiveOverlapState?> = _liveOverlap.asStateFlow()
 
+    private fun updateLiveOverlap(state: LiveOverlapState?) {
+        _liveOverlap.value = state
+        PlaylistMixRepository.setLiveTransitionActive(state != null)
+    }
+
     fun isAnyTransitionActive(): Boolean =
-        _liveOverlap.value != null || TransitionPreviewPlayer.isPlayingPreview.value
+        _liveOverlap.value != null || PlaylistMixRepository.isMixActiveNow()
 
     fun updateLiveEditorConfig(config: TrackTransitionConfig?) {
         livePreviewOverride = config?.normalized()
@@ -58,8 +61,11 @@ object BassSwapTransitionEngine {
 
     /** Wakes both `LocalPlayer` and `Media3DrmPlayer` whenever Mix Mode or transition cues change. */
     fun onMixConfigChanged() {
-        mainHandler.post {
-            runCatching { LocalPlayer.autoMixSettingsChanged() }
+        val looper = runCatching { Looper.getMainLooper() }.getOrNull() ?: return
+        runCatching {
+            Handler(looper).post {
+                runCatching { LocalPlayer.autoMixSettingsChanged() }
+            }
         }
         runCatching { NativeAudio.refreshMixPlan() }
     }
@@ -206,13 +212,15 @@ object BassSwapTransitionEngine {
             if (activePreviewKey.isNotEmpty()) {
                 TransitionPreviewPlayer.reportExternalTimelineSec(activePreviewKey, sec)
             }
-            _liveOverlap.value = LiveOverlapState(
-                fromTrackId = TrackTransitionConfig.normalizeTrackKey(fromTrackUri),
-                toTrackId = TrackTransitionConfig.normalizeTrackKey(toTrackUri),
-                progress = t,
-                elapsedMs = elapsedMs,
-                overlapDurationMs = overlapDurationMs,
-                activeStyle = TransitionPresets.resolveEffectiveStyle(cfg.transitionStyle, gridA.bpm, gridB.bpm),
+            updateLiveOverlap(
+                LiveOverlapState(
+                    fromTrackId = TrackTransitionConfig.normalizeTrackKey(fromTrackUri),
+                    toTrackId = TrackTransitionConfig.normalizeTrackKey(toTrackUri),
+                    progress = t,
+                    elapsedMs = elapsedMs,
+                    overlapDurationMs = overlapDurationMs,
+                    activeStyle = TransitionPresets.resolveEffectiveStyle(cfg.transitionStyle, gridA.bpm, gridB.bpm),
+                ),
             )
         }
 
@@ -225,7 +233,7 @@ object BassSwapTransitionEngine {
             ctrl?.resetToUnity(snapImmediately = false)
             ctrl?.releaseResources()
             liveOverlapTimelineSec = null
-            _liveOverlap.value = null
+            updateLiveOverlap(null)
         }
 
         override fun onOverlapAborted(
@@ -237,7 +245,7 @@ object BassSwapTransitionEngine {
                 findStemController(processorsB)?.snapMutedForPreroll()
             }
             liveOverlapTimelineSec = null
-            _liveOverlap.value = null
+            updateLiveOverlap(null)
         }
     }
 
@@ -259,13 +267,15 @@ object BassSwapTransitionEngine {
         controllerB.applyFrame(frame, isDeckA = false)
         val elapsedMs = (u * cfg.overlapDurationMs).toLong()
         liveOverlapTimelineSec = elapsedMs.toFloat() / 1_000.0f
-        _liveOverlap.value = LiveOverlapState(
-            fromTrackId = TrackTransitionConfig.normalizeTrackKey(fromTrackUri),
-            toTrackId = TrackTransitionConfig.normalizeTrackKey(toTrackUri),
-            progress = u,
-            elapsedMs = elapsedMs,
-            overlapDurationMs = cfg.overlapDurationMs,
-            activeStyle = TransitionPresets.resolveEffectiveStyle(cfg.transitionStyle, gridA.bpm, gridB.bpm),
+        updateLiveOverlap(
+            LiveOverlapState(
+                fromTrackId = TrackTransitionConfig.normalizeTrackKey(fromTrackUri),
+                toTrackId = TrackTransitionConfig.normalizeTrackKey(toTrackUri),
+                progress = u,
+                elapsedMs = elapsedMs,
+                overlapDurationMs = cfg.overlapDurationMs,
+                activeStyle = TransitionPresets.resolveEffectiveStyle(cfg.transitionStyle, gridA.bpm, gridB.bpm),
+            ),
         )
         return true
     }
@@ -275,7 +285,7 @@ object BassSwapTransitionEngine {
         controllerB?.resetToUnity(snapImmediately = false)
         controllerA?.releaseResources()
         liveOverlapTimelineSec = null
-        _liveOverlap.value = null
+        updateLiveOverlap(null)
     }
 
     /** Builds a `MixPlan` for `LocalPlayer` when Playlist Mix Mode is active on the current list. */
