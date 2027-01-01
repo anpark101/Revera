@@ -752,6 +752,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             relaxAudioFocus = { SongPlayer.relaxCallFocus },
             audioProcessors = createSpotifyDspProcessors(),
             volumeLevel = { normalizationLevel },
+            dualDeckCallbacks = com.music.spotui.automix.BassSwapTransitionEngine.drmCallbacks,
         ).also {
             player = it
             it.refreshAudioFocus()

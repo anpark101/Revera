@@ -794,9 +794,13 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
     }
     val playPage = if (selectedGenre != null) p.copy(tracks = playTracks, complete = true) else p
     fun playGenreSong(song: SongsModel) {
+        com.music.spotui.automix.PlaylistMixRepository.activePlaylistId = com.music.spotui.automix.TrackTransitionConfig.normalizePlaylistKey(p.uri)
         vm.play(playPage, song, sort, forceOrder = selectedGenre != null)
         playedGenre = selectedGenre
     }
+    val mixable = p.type == "playlist" || p.type == "liked"
+    val mixModeEnabled = mixable && com.music.spotui.ui.mix.rememberPlaylistMixEnabled(p.uri)
+    var editingMixPair by remember(p.uri) { mutableStateOf<com.music.spotui.ui.mix.EditingTransitionPair?>(null) }
     // An own playlist in its own order: its songs can be moved by hand, a handle on each while
     // "Move" is on (asked on Discord).
     var moving by remember(p.uri) { mutableStateOf(false) }
@@ -816,6 +820,9 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         }
     }
     val rows = shown.first
+    editingMixPair?.let { pair ->
+        com.music.spotui.ui.mix.TransitionEditorSheet(p.uri, pair.fromSong, pair.toSong, rows.map { it.spotifyTrackId.ifEmpty { it.id.toString() } }, ::playGenreSong) { editingMixPair = null }
+    }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val drag = rememberPlaylistDrag(listState)
@@ -1070,6 +1077,9 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                                     tint = if (moving) SpotifyGreen else AppText.copy(alpha = 0.8f),
                                     modifier = Modifier.size(com.music.spotui.ui.components.MinTouch).pressable(0.9f) { moving = !moving }.wrapContentSize().size(26.dp))
                             }
+                            if (mixable && all.size >= 2) {
+                                com.music.spotui.ui.mix.PlaylistMixHeaderButton(p.uri, Modifier.padding(start = 4.dp, end = 4.dp).align(Alignment.CenterVertically))
+                            }
                         }
                         val smart = SmartShuffle.on.value == p.uri
                         // The glyph and its dot light up in a short fade instead of in one frame.
@@ -1237,7 +1247,8 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         }
         // While a song is moved: the rows in the order under the finger.
         val (listed, keys) = drag.order?.takeIf { reordering }?.let { o -> o to o.map(PlaylistReorder::key) } ?: shown
-        itemsIndexed(listed, key = { i, _ -> keys[i] }, contentType = { _, _ -> "track_row" }) { _, song ->
+        itemsIndexed(listed, key = { i, _ -> keys[i] }, contentType = { _, _ -> "track_row" }) { index, song ->
+            Column {
             com.music.spotui.ui.components.SwipeToQueue(song, if (reordering) movableRow(drag, song, tone(0xFF2A2A2A)) else animatedRow()) { TrackRow(
                 song = song,
                 showCover = p.type != "album",
@@ -1250,6 +1261,10 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 onSaved = { savedInSong = song },
                 handle = if (reordering) drag.handle(song.rowUid) else null,
             ) }
+            if (mixModeEnabled && !reordering && index < listed.lastIndex) {
+                com.music.spotui.ui.mix.PlaylistTransitionRowStrip(p.uri, song, listed[index + 1], { editingMixPair = com.music.spotui.ui.mix.EditingTransitionPair(song, listed[index + 1]) })
+            }
+            }
         }
         // "Recommended songs", as under an own playlist in the official apps (an empty one too).
         if (p.type == "playlist" && vm.editableContext.value && find.isBlank() && !p.isBlend) recommendedItems(vm, p, ctx, currentSongId)

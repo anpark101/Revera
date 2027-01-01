@@ -106,6 +106,7 @@ class Media3DrmPlayer(
     /** Optional stages for decoded PCM. Each player owns its processor state. */
     private val audioProcessors: Array<AudioProcessor> = emptyArray(),
     private val volumeLevel: () -> VolumeLevel? = { null },
+    private val dualDeckCallbacks: DrmDualDeckCoordinator.DualDeckMixCallbacks? = null,
 ) : DrmPlayer {
     /**
      * The player paused itself (audio focus lost for good, headphones unplugged): the caller should
@@ -210,6 +211,7 @@ class Media3DrmPlayer(
     }
 
     private enum class Status { PLAYING, PAUSED, BUFFERING }
+    private val dualDeck = DrmDualDeckCoordinator(app, handler, MUSIC, dualDeckCallbacks, log)
 
     init {
         handler.post { build() }
@@ -248,6 +250,7 @@ class Media3DrmPlayer(
         lastManagedAudioFocus = managesAudioFocus
         exo = ExoPlayer.Builder(app, Renderers())
             .setLooper(handler.looper)
+            .apply { dualDeck.sharedPlaybackLooper?.let(::setPlaybackLooper) }
             .setAudioAttributes(MUSIC, lastManagedAudioFocus)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -262,17 +265,28 @@ class Media3DrmPlayer(
         playbackHandler = Handler(exo.playbackLooper)
         playbackDispatcher = playbackHandler.asCoroutineDispatcher()
         exo.addListener(events)
+        dualDeck.primaryPosProvider = ::position
+        dualDeck.activePrimaryExoProvider = { if (::exo.isInitialized) exo else null }
+        dualDeck.baseSpeedProvider = { playbackSpeed }
+        dualDeck.targetVolumeProvider = { m -> if (muted) 0f else (volume * (volumeLevel()?.multiplier(m.gainDb) ?: 1.0)).toFloat() }
+        dualDeck.onOverlapCompletePromote = { handoff, endPos ->
+            val oldExo = exo; oldExo.removeListener(events); oldExo.stop()
+            exo = handoff.player; exo.setAudioAttributes(MUSIC, managesAudioFocus); exo.setHandleAudioBecomingNoisy(!muted); exo.addListener(events)
+            handler.post { runCatching { oldExo.release() } }
+            endedSent = true; handler.removeCallbacks(ticker); status = null; emit(PlayerEvent.Ended(endPos))
+        }
     }
 
     /** Media3's renderers, the audio one wrapped so a muted mirror is played without being decoded. */
     private inner class Renderers : DefaultRenderersFactory(app) {
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
-            if (audioProcessors.isEmpty()) return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+            val procs = if (dualDeckCallbacks != null) dualDeck.primaryProcessors else audioProcessors
+            if (procs.isEmpty()) return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
             val sink = DefaultAudioSink.Builder(context)
                 // Media3 skips custom processors in its float-output pipeline.
                 .setEnableFloatOutput(false)
-                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(audioProcessors)
+                .setEnableAudioTrackPlaybackParams(true)
+                .setAudioProcessors(procs)
                 .build()
             return object : ForwardingAudioSink(sink) {
                 override fun supportsFormat(format: Format): Boolean = getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
@@ -354,30 +368,28 @@ class Media3DrmPlayer(
             holdDrm()
             val preloaded = preloads.containsKey(media.fileId)
             releasePreloadsExcept(media.fileId)
+            val promoted = if (positionMs == 0L && playWhenReady) dualDeck.consumePromotedHandoff(media.fileId) else null
+            if (promoted == null) dualDeck.abortAndReset()
             val keepUri = item.uri.toString()
             items.keys.removeIf { it != keepUri }
-            current = item
-            currentUri = keepUri
+            current = item; currentUri = keepUri
             loadedSent = false; endedSent = false; midSongIoRetries = 0; status = null; seekPending = false
             initialBufferingMs = 0; stallStartMs = 0; stalls = 0; stalledMs = 0; maxStalledMs = 0; seekStartMs = 0; seekRebufferingMs = 0
-            loadAtMs = System.currentTimeMillis()
-            item.loadedAtMs = loadAtMs
-            val mediaId = "${media.fileId}:${++mediaGeneration}"
-            activeMediaId = mediaId
-            exo.setMediaSource(sources.createMediaSource(MediaItem.Builder().setUri(item.uri).setMediaId(mediaId).build()), positionMs)
-            exo.setPlaybackSpeed(playbackSpeed)
-            applyVolume()
+            loadAtMs = System.currentTimeMillis(); item.loadedAtMs = loadAtMs
             wantsPlay = playWhenReady
-            exo.playWhenReady = playWhenReady
-            exo.prepare()
-            publishLiveSnapshot(
-                posMs = positionMs,
-                bumpDiscontinuity = true,
-                overrideTrackUri = media.trackUri,
-                overridePlaying = false,
-                overrideBuffering = true,
-            )
-            log("load ${media.trackUri} @$positionMs play=$playWhenReady${if (preloaded) " (preloaded: session and first segment ready)" else ""}")
+            if (promoted != null) {
+                activeMediaId = promoted.mediaId; loadAtMs = 0L
+                applyVolume(); exo.playWhenReady = playWhenReady
+                publishLiveSnapshot(posMs = position(), bumpDiscontinuity = true, overrideTrackUri = media.trackUri, overridePlaying = true, overrideBuffering = false)
+                log("load ${media.trackUri} adopted promoted dual-deck @${position()}ms")
+            } else {
+                val mediaId = "${media.fileId}:${++mediaGeneration}"; activeMediaId = mediaId
+                dualDeck.onTrackLoaded(media, positionMs)
+                exo.setMediaSource(sources.createMediaSource(MediaItem.Builder().setUri(item.uri).setMediaId(mediaId).build()), positionMs)
+                exo.setPlaybackSpeed(playbackSpeed); applyVolume(); exo.playWhenReady = playWhenReady; exo.prepare()
+                publishLiveSnapshot(posMs = positionMs, bumpDiscontinuity = true, overrideTrackUri = media.trackUri, overridePlaying = false, overrideBuffering = true)
+                log("load ${media.trackUri} @$positionMs play=$playWhenReady${if (preloaded) " (preloaded: session and first segment ready)" else ""}")
+            }
             // The player acquires its own reference to the same session; the preload's is released
             // into the manager's keep-alive (5 min), which the held prepare() keeps across switches.
             preloads.remove(media.fileId)?.let { s -> releaseOnPlayback(s) }
@@ -399,7 +411,8 @@ class Media3DrmPlayer(
                 if (released || preloads.containsKey(media.fileId)) return@withContext
                 holdDrm()
                 releasePreloadsExcept(media.fileId)
-                items.keys.retainAll(setOfNotNull(currentUri, item.uri.toString()))
+                dualDeck.onPreloaded(media, item.uri.toString())
+                items.keys.retainAll(dualDeck.retainItemUris(setOfNotNull(currentUri, item.uri.toString())))
                 val session = withContext(playbackDispatcher) { drm.acquireSession(null, format) }
                 if (session != null) {
                     if (released) releaseOnPlayback(session) else preloads[media.fileId] = session
@@ -423,7 +436,7 @@ class Media3DrmPlayer(
     private fun releaseOnPlayback(s: DrmSession) { playbackHandler.post { s.release(null) } }
 
     override fun pause() = onPlayer {
-        wantsPlay = false
+        wantsPlay = false; dualDeck.onPause()
         // Already paused (by itself, or before the engine's command came back): confirm it.
         if (!exo.playWhenReady) {
             status = Status.PAUSED
@@ -436,7 +449,7 @@ class Media3DrmPlayer(
     }
 
     override fun resume() = onPlayer {
-        wantsPlay = true
+        wantsPlay = true; dualDeck.onResume()
         if (exo.isPlaying) {
             status = Status.PLAYING
             val pos = position()
@@ -448,7 +461,7 @@ class Media3DrmPlayer(
     }
 
     override fun seekTo(positionMs: Long) = onPlayer {
-        seekPending = true
+        dualDeck.abortAndReset(); seekPending = true
         seekStartMs = System.currentTimeMillis()
         endedSent = false
         publishLiveSnapshot(posMs = positionMs, bumpDiscontinuity = true, overridePlaying = false, overrideBuffering = true)
@@ -456,7 +469,7 @@ class Media3DrmPlayer(
     }
 
     override fun stop() = onPlayer {
-        activeMediaId = null
+        dualDeck.abortAndReset(); activeMediaId = null
         current = null
         currentUri = ""
         handler.removeCallbacks(ticker)
@@ -569,10 +582,9 @@ class Media3DrmPlayer(
                             if (posted) runCatching { latch.await(2, java.util.concurrent.TimeUnit.SECONDS) }
                         }
                     }
-                    released = true
-                    exo.release()
+                            released = true; dualDeck.shutdown(); exo.release()
                 } else {
-                    released = true
+                    released = true; dualDeck.shutdown()
                 }
                 items.clear()
                 log("player: released")
@@ -588,6 +600,7 @@ class Media3DrmPlayer(
         override fun run() {
             if (current != null && currentMediaMatches() && loadsPending.get() == 0 && exo.isPlaying) {
                 val pos = position()
+                current?.let { c -> dualDeck.checkSchedule(c.media, pos, exo.duration.takeIf { it != C.TIME_UNSET } ?: c.media.durationMs, muted, sources) { ++mediaGeneration } }
                 publishLiveSnapshot(posMs = pos, overridePlaying = true, overrideBuffering = false)
                 emit(PlayerEvent.Position(pos))
                 // A track that starts on time, at most 250 ms between reports (the core asks for <= 500).
@@ -660,7 +673,7 @@ class Media3DrmPlayer(
                     seeked()
                 }
                 Player.STATE_BUFFERING -> if (loadedSent && !seekPending && exo.playWhenReady) { stalls++; stallStartMs = now }
-                Player.STATE_ENDED -> if (!endedSent) {
+                Player.STATE_ENDED -> if (!endedSent && !dualDeck.isOverlapActive()) {
                     endedSent = true
                     handler.removeCallbacks(ticker)
                     status = null

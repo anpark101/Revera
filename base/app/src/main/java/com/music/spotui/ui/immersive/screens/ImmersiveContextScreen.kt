@@ -412,9 +412,13 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
     }
     val playPage = if (selectedGenre != null) p.copy(tracks = playTracks, complete = true) else p
     fun playGenreSong(song: SongsModel) {
+        com.music.spotui.automix.PlaylistMixRepository.activePlaylistId = com.music.spotui.automix.TrackTransitionConfig.normalizePlaylistKey(p.uri)
         vm.play(playPage, song, sort, forceOrder = selectedGenre != null)
         playedGenre = selectedGenre
     }
+    val mixable = p.type == "playlist" || p.type == "liked"
+    val mixModeEnabled = mixable && com.music.spotui.ui.mix.rememberPlaylistMixEnabled(p.uri)
+    var editingMixPair by remember(p.uri) { mutableStateOf<com.music.spotui.ui.mix.EditingTransitionPair?>(null) }
     // An own playlist in its own order: its songs can be moved by hand, a handle on each while
     // "Move" is on, as on the Classic page.
     var moving by remember(p.uri) { mutableStateOf(false) }
@@ -433,6 +437,9 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         }
     }
     val rows = shown.first
+    editingMixPair?.let { pair ->
+        com.music.spotui.ui.mix.TransitionEditorSheet(p.uri, pair.fromSong, pair.toSong, rows.map { it.spotifyTrackId.ifEmpty { it.id.toString() } }, ::playGenreSong) { editingMixPair = null }
+    }
 
     // What the Play pill does: pause / resume this list, else start it (smart shuffle if it is on).
     fun onPlay() = when {
@@ -623,7 +630,13 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                             },
                         )
                     }
-                    if (index < rows.lastIndex) ImmersiveRowDivider(if (numbered) NumberedDividerInset else ImmersiveRowDividerInset)
+                    if (index < listed.lastIndex) {
+                        if (mixModeEnabled && !reordering) {
+                            com.music.spotui.ui.mix.PlaylistTransitionRowStrip(p.uri, song, listed[index + 1], { editingMixPair = com.music.spotui.ui.mix.EditingTransitionPair(song, listed[index + 1]) })
+                        } else {
+                            ImmersiveRowDivider(if (numbered) NumberedDividerInset else ImmersiveRowDividerInset)
+                        }
+                    }
                 }
             }
             // Phone files added to this playlist on this phone (the catalogue can't hold them).
@@ -937,6 +950,9 @@ private fun ContextHeader(
                     onClick = onShare,
                     tint = Immersive.Text,
                 )
+                if ((p.type == "playlist" || p.type == "liked") && p.tracks.size >= 2) {
+                    com.music.spotui.ui.mix.PlaylistMixHeaderButton(p.uri)
+                }
             }
         } else if (onShare != null) {
             Spacer(Modifier.height(14.dp))
