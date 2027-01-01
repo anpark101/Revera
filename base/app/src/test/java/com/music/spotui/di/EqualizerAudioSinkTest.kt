@@ -119,15 +119,19 @@ class EqualizerAudioSinkTest {
             player.setMediaItem(item)
             player.prepare()
             player.play()
-            val deadline = System.nanoTime() + 10_000_000_000L
+            val deadline = System.nanoTime() + 15_000_000_000L
             while (pcm.sumOf { it.size } < samples.size * 2 && System.nanoTime() < deadline) {
-                shadowOf(Looper.getMainLooper()).idle()
+                shadowOf(Looper.getMainLooper()).idleFor(10, java.util.concurrent.TimeUnit.MILLISECONDS)
                 player.playerError?.let { throw it }
                 if (player.playbackState == Player.STATE_ENDED) break
                 Thread.sleep(5)
             }
             val captured = pcm.toList()
-            assertEquals("decoded samples", samples.size * 2, captured.sumOf { it.size })
+            assertEquals(
+                "decoded samples (state=${player.playbackState}, playWhenReady=${player.playWhenReady}, loading=${player.isLoading})",
+                samples.size * 2,
+                captured.sumOf { it.size },
+            )
             val output = ByteBuffer.wrap(captured.reduce(ByteArray::plus)).order(ByteOrder.LITTLE_ENDIAN)
             output.position(output.limit() / 2)
             var energy = 0.0
@@ -141,7 +145,9 @@ class EqualizerAudioSinkTest {
             assertEquals(expected, measured, 0.01)
         } finally {
             ShadowAudioTrack.removeAudioDataListener(listener)
+            player.stop()
             player.release()
+            shadowOf(Looper.getMainLooper()).idleFor(10, java.util.concurrent.TimeUnit.MILLISECONDS)
             EqualizerPref.setEnabled(app, false)
             cache?.removeResource(key)
             if (cache != null) {

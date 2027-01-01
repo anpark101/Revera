@@ -111,7 +111,7 @@ object LocalPlayer {
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun build(main: Boolean, deck: Boolean = false): ExoPlayer =
-        ExoPlayer.Builder(Graph.app, if (deck || com.music.spotui.automix.AutoMix.on || com.music.spotui.automix.PlaylistMixRepository.isMixActiveNow()) DeckRenderers else Renderers)
+        ExoPlayer.Builder(Graph.app, AudioRenderers(Graph.app, deck || com.music.spotui.automix.AutoMix.on || com.music.spotui.automix.PlaylistMixRepository.isMixActiveNow()))
         .setAudioAttributes(audioAttributes, main && managesAudioFocus)
         .setHandleAudioBecomingNoisy(main)
         .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -143,7 +143,8 @@ object LocalPlayer {
      * keeps AudioTrack PlaybackParams enabled for click-free AutoMix speed ramps.
      */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private open class AudioRenderers : androidx.media3.exoplayer.DefaultRenderersFactory(Graph.app) {
+    private open class AudioRenderers(app: android.content.Context = Graph.app, deckParams: Boolean = false) : androidx.media3.exoplayer.DefaultRenderersFactory(app) {
+        init { if (deckParams) setEnableAudioTrackPlaybackParams(true) }
         override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink {
             val customFloatOnly = (
                 com.music.spotui.data.preferences.BitChordAudioPrefs.outputFloat32 ||
