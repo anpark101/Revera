@@ -1192,7 +1192,7 @@ class NativeEngine(
             putState(p, "played_threshold_reached", position, position)
         }
         val lead = config.preloadBeforeEndMs
-        if (lead != null && p.started && p.durationMs - position <= maxOf(lead, 24_000L)) preloadNext(p)
+        if (lead != null && p.started && p.durationMs - position <= maxOf(lead, 48_000L)) preloadNext(p)
     }
 
     private fun stateFor(sm: StateMachine, stateId: String): SmState? =

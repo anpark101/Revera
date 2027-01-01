@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.automix
 
+import java.util.EnumMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -11,7 +12,7 @@ import kotlin.math.sin
 
 object TransitionPresets {
 
-    /** Resolves `AUTO` based on whether Deck A and Deck B BPMs are within 8%. */
+    /** Resolves `AUTO` based on whether Deck A and Deck B BPMs are within 8% (or half/double). */
     fun resolveEffectiveStyle(
         style: TransitionStyle,
         bpmA: Float?,
@@ -19,10 +20,27 @@ object TransitionPresets {
     ): TransitionStyle {
         if (style != TransitionStyle.AUTO) return style
         if (bpmA != null && bpmB != null && bpmA > 0f && bpmB > 0f) {
-            val relDiff = abs(bpmA - bpmB) / max(bpmA, bpmB)
-            return if (relDiff <= 0.08f) TransitionStyle.BASS_SWAP else TransitionStyle.SMOOTH_BLEND
+            val (_, syncable) = TransitionTimingMath.computeTempoSyncRatio(bpmA, bpmB, syncEnabled = true)
+            return if (syncable) TransitionStyle.BASS_SWAP else TransitionStyle.SMOOTH_BLEND
         }
         return TransitionStyle.BASS_SWAP
+    }
+
+    /** Picks an intelligent harmonic + BPM-aware preset for `Auto-Mix All`. */
+    fun recommendSmartStyle(
+        bpmA: Float?,
+        bpmB: Float?,
+        camelotA: String?,
+        camelotB: String?,
+    ): TransitionStyle {
+        val (_, syncable) = TransitionTimingMath.computeTempoSyncRatio(bpmA, bpmB, syncEnabled = true)
+        val harmonic = camelotA != null && camelotB != null && CamelotWheel.isHarmonicallyCompatible(camelotA, camelotB)
+        return when {
+            syncable && harmonic -> TransitionStyle.BASS_SWAP
+            syncable -> TransitionStyle.FILTER_SWEEP
+            harmonic -> TransitionStyle.SMOOTH_BLEND
+            else -> TransitionStyle.RISE
+        }
     }
 
     fun applyStyle(
@@ -35,6 +53,13 @@ object TransitionPresets {
             TrackTransitionConfig.MIN_OVERLAP_MS,
             TrackTransitionConfig.MAX_OVERLAP_MS,
         )
+        if (style == TransitionStyle.CUSTOM && base.deckAVolumeCurve.isNotEmpty() && base.deckBVolumeCurve.isNotEmpty()) {
+            return base.copy(
+                transitionStyle = TransitionStyle.CUSTOM,
+                overlapDurationMs = durationMs,
+                customEdited = true,
+            ).normalized(bpmA, bpmB)
+        }
         val effective = resolveEffectiveStyle(style, bpmA, bpmB)
         val halfRamp = ((TrackTransitionConfig.DEZIPPER_RAMP_MS * 0.5f) / durationMs.toFloat())
             .coerceIn(0.002f, 0.03f)
@@ -43,6 +68,16 @@ object TransitionPresets {
                 val x = base.bassSwapCrossoverPoint.coerceIn(0.10f, 0.90f)
                 val x0 = (x - halfRamp).coerceAtLeast(0.01f)
                 val x1 = (x + halfRamp).coerceAtMost(0.99f)
+                val midA = listOf(
+                    AutomationPoint(0.0f, 1.0f),
+                    AutomationPoint(0.65f, 0.92f),
+                    AutomationPoint(1.0f, 0.0f),
+                )
+                val midB = listOf(
+                    AutomationPoint(0.0f, 0.0f),
+                    AutomationPoint(0.35f, 0.92f),
+                    AutomationPoint(1.0f, 1.0f),
+                )
                 base.copy(
                     transitionStyle = style,
                     overlapDurationMs = durationMs,
@@ -72,16 +107,10 @@ object TransitionPresets {
                     ),
                     deckAFilterCurve = flatFilterCurve(),
                     deckBFilterCurve = flatFilterCurve(),
-                    deckAMidHighCurve = listOf(
-                        AutomationPoint(0.0f, 1.0f),
-                        AutomationPoint(0.65f, 0.92f),
-                        AutomationPoint(1.0f, 0.0f),
-                    ),
-                    deckBMidHighCurve = listOf(
-                        AutomationPoint(0.0f, 0.0f),
-                        AutomationPoint(0.35f, 0.92f),
-                        AutomationPoint(1.0f, 1.0f),
-                    ),
+                    deckAMidHighCurve = midA,
+                    deckBMidHighCurve = midB,
+                    deckAHighCurve = midA,
+                    deckBHighCurve = midB,
                 )
             }
             TransitionStyle.SMOOTH_BLEND -> {
@@ -105,11 +134,23 @@ object TransitionPresets {
                     deckBFilterCurve = flatFilterCurve(),
                     deckAMidHighCurve = volA,
                     deckBMidHighCurve = volB,
+                    deckAHighCurve = volA,
+                    deckBHighCurve = volB,
                 )
             }
             TransitionStyle.RISE -> {
                 val swap0 = (0.75f - halfRamp).coerceAtLeast(0.01f)
                 val swap1 = (0.75f + halfRamp).coerceAtMost(0.99f)
+                val midA = listOf(
+                    AutomationPoint(0.0f, 1.0f),
+                    AutomationPoint(0.75f, 0.95f),
+                    AutomationPoint(1.0f, 0.0f),
+                )
+                val midB = listOf(
+                    AutomationPoint(0.0f, 0.25f),
+                    AutomationPoint(0.75f, 1.0f),
+                    AutomationPoint(1.0f, 1.0f),
+                )
                 base.copy(
                     transitionStyle = style,
                     overlapDurationMs = durationMs,
@@ -147,16 +188,10 @@ object TransitionPresets {
                         AutomationPoint(0.75f, 0.54f),
                         AutomationPoint(1.0f, 0.50f),
                     ),
-                    deckAMidHighCurve = listOf(
-                        AutomationPoint(0.0f, 1.0f),
-                        AutomationPoint(0.75f, 0.95f),
-                        AutomationPoint(1.0f, 0.0f),
-                    ),
-                    deckBMidHighCurve = listOf(
-                        AutomationPoint(0.0f, 0.25f),
-                        AutomationPoint(0.75f, 1.0f),
-                        AutomationPoint(1.0f, 1.0f),
-                    ),
+                    deckAMidHighCurve = midA,
+                    deckBMidHighCurve = midB,
+                    deckAHighCurve = midA,
+                    deckBHighCurve = midB,
                 )
             }
             TransitionStyle.FADE -> {
@@ -174,10 +209,22 @@ object TransitionPresets {
                     deckBFilterCurve = flatFilterCurve(),
                     deckAMidHighCurve = flatOne,
                     deckBMidHighCurve = flatOne,
+                    deckAHighCurve = flatOne,
+                    deckBHighCurve = flatOne,
                 )
             }
             TransitionStyle.FILTER_SWEEP -> {
                 val x = base.bassSwapCrossoverPoint.coerceIn(0.20f, 0.80f)
+                val midA = listOf(
+                    AutomationPoint(0.0f, 1.0f),
+                    AutomationPoint(0.50f, 0.45f),
+                    AutomationPoint(1.0f, 0.0f),
+                )
+                val midB = listOf(
+                    AutomationPoint(0.0f, 0.35f),
+                    AutomationPoint(0.65f, 0.90f),
+                    AutomationPoint(1.0f, 1.0f),
+                )
                 base.copy(
                     transitionStyle = style,
                     overlapDurationMs = durationMs,
@@ -211,16 +258,10 @@ object TransitionPresets {
                         AutomationPoint(0.55f, 0.66f),
                         AutomationPoint(1.0f, 0.50f),
                     ),
-                    deckAMidHighCurve = listOf(
-                        AutomationPoint(0.0f, 1.0f),
-                        AutomationPoint(0.50f, 0.45f),
-                        AutomationPoint(1.0f, 0.0f),
-                    ),
-                    deckBMidHighCurve = listOf(
-                        AutomationPoint(0.0f, 0.35f),
-                        AutomationPoint(0.65f, 0.90f),
-                        AutomationPoint(1.0f, 1.0f),
-                    ),
+                    deckAMidHighCurve = midA,
+                    deckBMidHighCurve = midB,
+                    deckAHighCurve = midA,
+                    deckBHighCurve = midB,
                 )
             }
             TransitionStyle.HARD_CUT -> {
@@ -250,13 +291,15 @@ object TransitionPresets {
                     deckBFilterCurve = flatFilterCurve(),
                     deckAMidHighCurve = dropA,
                     deckBMidHighCurve = jumpB,
+                    deckAHighCurve = dropA,
+                    deckBHighCurve = jumpB,
                 )
             }
-            TransitionStyle.AUTO -> base
+            TransitionStyle.AUTO, TransitionStyle.CUSTOM -> base
         }
     }
 
-    /** Moves the bass-swap crossover point while preserving the 40ms de-zipper ramp. */
+    /** Moves the bass-swap crossover point while preserving the 20ms de-zipper ramp. */
     fun withBassSwapCrossover(config: TrackTransitionConfig, crossover: Float): TrackTransitionConfig {
         val x = crossover.coerceIn(0.08f, 0.92f)
         val halfRamp = ((TrackTransitionConfig.DEZIPPER_RAMP_MS * 0.5f) / config.overlapDurationMs.coerceAtLeast(1L))
@@ -264,6 +307,7 @@ object TransitionPresets {
         val x0 = (x - halfRamp).coerceAtLeast(0.01f)
         val x1 = (x + halfRamp).coerceAtMost(0.99f)
         return config.copy(
+            transitionStyle = TransitionStyle.CUSTOM,
             bassSwapCrossoverPoint = x,
             deckABassCurve = listOf(
                 AutomationPoint(0.0f, 1.0f),
@@ -309,24 +353,34 @@ object TransitionCurveEvaluator {
         return points.last().value.coerceIn(0.0f, 1.0f)
     }
 
-    /** Evaluates all Deck A & Deck B automation curves + Mute/Solo stem matrix at `t`. */
+    /** Evaluates all Deck A & Deck B automation curves + 3-band EQ + Mute/Solo stem matrix at `t`. */
     fun sample(config: TrackTransitionConfig, t: Float, bpmA: Float? = null, bpmB: Float? = null): TransitionCurveFrame {
         val norm = if (config.deckAVolumeCurve.isEmpty()) config.normalized(bpmA, bpmB) else config
         val u = t.coerceIn(0.0f, 1.0f)
         val anySoloA = norm.stemSettings.values.any { it.deckASolo }
         val anySoloB = norm.stemSettings.values.any { it.deckBSolo }
-        val stemsA = HashMap<StemType, Float>(4)
-        val stemsB = HashMap<StemType, Float>(4)
+        val stemsA = EnumMap<StemType, Float>(StemType::class.java)
+        val stemsB = EnumMap<StemType, Float>(StemType::class.java)
         val bassA = evaluate(norm.deckABassCurve, u, 1.0f)
         val bassB = evaluate(norm.deckBBassCurve, u, 1.0f)
-        val midHighA = evaluate(norm.deckAMidHighCurve, u, 1.0f)
-        val midHighB = evaluate(norm.deckBMidHighCurve, u, 1.0f)
+        val midA = evaluate(norm.deckAMidHighCurve, u, 1.0f)
+        val midB = evaluate(norm.deckBMidHighCurve, u, 1.0f)
+        val highA = if (norm.deckAHighCurve.isEmpty()) midA else evaluate(norm.deckAHighCurve, u, midA)
+        val highB = if (norm.deckBHighCurve.isEmpty()) midB else evaluate(norm.deckBHighCurve, u, midB)
         for (type in StemType.entries) {
             val ch = norm.stemSettings[type] ?: StemChannelConfig()
             val allowedA = !ch.deckAMuted && (!anySoloA || ch.deckASolo)
             val allowedB = !ch.deckBMuted && (!anySoloB || ch.deckBSolo)
-            val laneModA = if (type == StemType.BASS) bassA else midHighA
-            val laneModB = if (type == StemType.BASS) bassB else midHighB
+            val laneModA = when (type) {
+                StemType.BASS -> bassA
+                StemType.DRUMS -> highA
+                StemType.VOCALS, StemType.MELODY -> midA
+            }
+            val laneModB = when (type) {
+                StemType.BASS -> bassB
+                StemType.DRUMS -> highB
+                StemType.VOCALS, StemType.MELODY -> midB
+            }
             stemsA[type] = if (allowedA) (ch.deckAGain * laneModA).coerceIn(0.0f, 1.25f) else 0.0f
             stemsB[type] = if (allowedB) (ch.deckBGain * laneModB).coerceIn(0.0f, 1.25f) else 0.0f
         }
@@ -338,17 +392,20 @@ object TransitionCurveEvaluator {
             deckBBass = bassB,
             deckAFilter = evaluate(norm.deckAFilterCurve, u, 0.5f),
             deckBFilter = evaluate(norm.deckBFilterCurve, u, 0.5f),
-            deckAMidHigh = midHighA,
-            deckBMidHigh = midHighB,
+            deckAMidHigh = midA,
+            deckBMidHigh = midB,
             deckAStems = stemsA,
             deckBStems = stemsB,
+            deckAHigh = highA,
+            deckBHigh = highB,
         )
     }
 }
 
 object TransitionTimingMath {
     const val BEATS_PER_BAR = 4
-    const val MAX_TEMPO_STRETCH_RATIO = 0.12f
+    const val MAX_TEMPO_STRETCH_RATIO = 0.08f
+    const val DEFAULT_TEMPO_RECOVERY_MS = 2_000L
 
     fun barsToDurationMs(bars: Int, bpm: Float): Long {
         val safeBpm = bpm.takeIf { it in 50f..200f } ?: 120f
@@ -374,7 +431,7 @@ object TransitionTimingMath {
         val barMs = (60_000.0 / bpm.coerceIn(55f, 190f).toDouble()) * BEATS_PER_BAR.toDouble()
         val rawBars = durationMs.toDouble() / barMs
         val candidates = intArrayOf(2, 4, 8, 16)
-        return candidates.minByOrNull { abs(it - rawBars) } ?: 4
+        return candidates.minByOrNull { abs(it - rawBars) } ?: 8
     }
 
     fun computeTempoSyncRatio(deckABpm: Float?, deckBBpm: Float?, syncEnabled: Boolean): Pair<Float, Boolean> {
@@ -394,9 +451,6 @@ object TransitionTimingMath {
         }
     }
 
-    fun computeTempoRecoveryDurationMs(deckBBpm: Float?): Long {
-        val safeBpm = deckBBpm?.takeIf { it in 60f..185f } ?: 120f
-        val fourBarsMs = ((60_000.0 / safeBpm.toDouble()) * 16.0).roundToLong()
-        return fourBarsMs.coerceIn(1_800L, 4_000L)
-    }
+    fun computeTempoRecoveryDurationMs(deckBBpm: Float? = null): Long =
+        if (deckBBpm != null && deckBBpm > 0f) DEFAULT_TEMPO_RECOVERY_MS else DEFAULT_TEMPO_RECOVERY_MS
 }

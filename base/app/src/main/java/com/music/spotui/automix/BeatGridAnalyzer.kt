@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.automix
 
+import com.music.spotui.data.entity.SongsModel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -14,6 +17,7 @@ import kotlin.math.roundToLong
 import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,8 +25,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Cached on-device beat grid, BPM, downbeat phase, and 64-bar normalized RMS transition waveforms
- * computed exclusively from local PCM frames (zero external audio-analysis REST calls).
+ * Compact cached on-device beat grid, BPM, Camelot harmonic key (`1A..12B`), downbeat phase,
+ * and 64-bar normalized RMS transition waveforms computed strictly asynchronously from bounded
+ * `10s` `11025 Hz` mono slices (`< 2 MB` peak RAM, zero external audio-analysis REST calls).
  */
 data class BeatGridResult(
     val trackId: String,
@@ -33,6 +38,7 @@ data class BeatGridResult(
     val outroWaveform64: FloatArray,
     val introWaveform64: FloatArray,
     val fromRealPcm: Boolean = true,
+    val camelotKey: String = CamelotWheel.fallbackForTrack(trackId),
 ) {
     fun beatInBarAtIndex(beatIndex: Int): Int {
         if (beatTimestampsMs.isEmpty()) return 0
@@ -44,14 +50,14 @@ data class BeatGridResult(
 
     fun beatsInWindow(windowStartMs: Long, windowEndMs: Long): List<BeatMarker> {
         if (windowEndMs <= windowStartMs) return emptyList()
+        val span = (windowEndMs - windowStartMs).toFloat()
         if (beatTimestampsMs.isNotEmpty()) {
             val out = ArrayList<BeatMarker>(32)
             for (i in beatTimestampsMs.indices) {
                 val ts = beatTimestampsMs[i]
                 if (ts < windowStartMs) continue
                 if (ts > windowEndMs) break
-                val norm = ((ts - windowStartMs).toFloat() / (windowEndMs - windowStartMs).toFloat())
-                    .coerceIn(0.0f, 1.0f)
+                val norm = ((ts - windowStartMs).toFloat() / span).coerceIn(0.0f, 1.0f)
                 out += BeatMarker(
                     timestampMs = ts,
                     normalizedPosition = norm,
@@ -71,8 +77,7 @@ data class BeatGridResult(
                 val mod4 = ((k % 4L) + 4L) % 4L
                 out += BeatMarker(
                     timestampMs = ts,
-                    normalizedPosition = ((ts - windowStartMs).toFloat() / (windowEndMs - windowStartMs).toFloat())
-                        .coerceIn(0.0f, 1.0f),
+                    normalizedPosition = ((ts - windowStartMs).toFloat() / span).coerceIn(0.0f, 1.0f),
                     isDownbeat = mod4 == 0L,
                 )
             }
@@ -93,70 +98,151 @@ data class BeatMarker(
     val isDownbeat: Boolean,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 object BeatGridAnalyzer {
 
-    private const val TARGET_ANALYSIS_SR = 22_050
-    private const val MAX_RING_SAMPLES = TARGET_ANALYSIS_SR * 28
+    /** Mobile-optimized 11025 Hz mono slice rate (`10s` = `110,250` floats = `441 KB`, `< 2 MB` peak RAM). */
+    const val TARGET_ANALYSIS_SR = 11_025
+    const val SLICE_SECONDS = 10
+    private const val MAX_SLICE_SAMPLES = TARGET_ANALYSIS_SR * SLICE_SECONDS
+    private const val MAX_LRU_ENTRIES = 128
 
-    private val cache = ConcurrentHashMap<String, BeatGridResult>()
-    private val ringBuffers = ConcurrentHashMap<String, PcmWindowAccumulator>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val analysisDispatcher = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + analysisDispatcher)
+
+    private val lruCache: MutableMap<String, BeatGridResult> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, BeatGridResult>(MAX_LRU_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, BeatGridResult>?): Boolean =
+                size > MAX_LRU_ENTRIES
+        },
+    )
+    private val ringBuffers = ConcurrentHashMap<String, PcmSliceCapture>()
 
     private val _analysisVersion = MutableStateFlow(0L)
     val analysisVersion: StateFlow<Long> = _analysisVersion.asStateFlow()
 
-    private class PcmWindowAccumulator {
-        val introMono = FloatArray(TARGET_ANALYSIS_SR * 18)
-        var introCount = 0
-        val outroRing = FloatArray(MAX_RING_SAMPLES)
-        var outroWritePos = 0
-        var outroFilled = 0
+    /** Bounded `10s` `11025 Hz` mono capture freed immediately once `BeatGridResult` is computed. */
+    private class PcmSliceCapture {
+        val sliceMono = FloatArray(MAX_SLICE_SAMPLES)
+        var writeCount = 0
         var lastDurationMs = 0L
-        var lastAnalyzedSamples = 0
         var analyzing = false
+    }
+
+    fun hasRealAnalysis(trackUriOrId: String): Boolean {
+        val id = TrackTransitionConfig.normalizeTrackKey(trackUriOrId)
+        if (id.isEmpty()) return false
+        return lruCache[id]?.fromRealPcm == true
     }
 
     fun primeFromDisk(result: BeatGridResult) {
         val id = TrackTransitionConfig.normalizeTrackKey(result.trackId)
         if (id.isEmpty()) return
-        cache[id] = result.copy(trackId = id)
+        lruCache[id] = result.copy(trackId = id)
         _analysisVersion.value = _analysisVersion.value + 1L
     }
 
+    /** Fast non-blocking memory/cache lookup (never performs I/O or decoding on caller thread). */
     fun getOrEstimate(trackUriOrId: String, durationMs: Long = 180_000L): BeatGridResult {
         val id = TrackTransitionConfig.normalizeTrackKey(trackUriOrId)
-        cache[id]?.let { existing ->
+        lruCache[id]?.let { existing ->
             if (existing.fromRealPcm || durationMs <= 0L || existing.durationMs == durationMs) {
                 return existing
             }
         }
-        val spotifyUri = if (trackUriOrId.startsWith("spotify:track:")) trackUriOrId else "spotify:track:$id"
-        val existingAutoMix = runCatching {
-            android.net.Uri.parse(spotifyUri)?.let(AutoMix::analysis)
-        }.getOrNull()
-        if (existingAutoMix != null && existingAutoMix.bpm > 0.0) {
-            val clampedBpm = foldBpmIntoRange(existingAutoMix.bpm.toFloat())
-            val beatsMs = existingAutoMix.beats.map { (it * 1000.0).roundToLong() }
-            val downSec = existingAutoMix.headDown.takeIf { !it.isNaN() && it >= 0.0 }
-                ?: existingAutoMix.barStarts.firstOrNull()
-                ?: existingAutoMix.beats.firstOrNull()
-                ?: 0.0
-            val firstDownbeat = (downSec * 1000.0).roundToLong().coerceAtLeast(0L)
-            val durMs = (existingAutoMix.duration * 1000.0).roundToLong().coerceAtLeast(durationMs)
-            val bridged = BeatGridResult(
-                trackId = id,
-                bpm = clampedBpm,
-                firstDownbeatMs = firstDownbeat,
-                durationMs = durMs,
-                beatTimestampsMs = beatsMs,
-                outroWaveform64 = synthesizeMusicalEnvelope64(id, outro = true),
-                introWaveform64 = synthesizeMusicalEnvelope64(id, outro = false),
-                fromRealPcm = true,
-            )
-            cache[id] = bridged
+        val bridged = tryBridgeFromAutoMixCache(id, trackUriOrId, durationMs)
+        if (bridged != null) {
+            lruCache[id] = bridged
             return bridged
         }
         return buildFallbackPreview(id, durationMs.coerceAtLeast(30_000L))
+    }
+
+    /**
+     * Lazily schedules bounded single-lane background metadata resolution (`limitedParallelism(1)`)
+     * when `TransitionEditorSheet` opens or Mix Mode is enabled, with zero main/playback thread impact.
+     */
+    fun requestLazyAnalysis(songs: List<SongsModel>) {
+        if (songs.isEmpty()) return
+        scope.launch {
+            var updated = false
+            for (song in songs.take(24)) {
+                val id = song.spotifyTrackId.ifEmpty { song.id.toString() }
+                val norm = TrackTransitionConfig.normalizeTrackKey(id)
+                if (norm.isEmpty() || lruCache[norm]?.fromRealPcm == true) continue
+                val dur = song.durationMs.toLong().coerceAtLeast(30_000L)
+                val bridged = tryBridgeFromAutoMixCache(norm, "spotify:track:$norm", dur)
+                if (bridged != null) {
+                    lruCache[norm] = bridged
+                    PlaylistMixRepository.persistBeatGrid(bridged)
+                    updated = true
+                }
+            }
+            if (updated) {
+                _analysisVersion.value = _analysisVersion.value + 1L
+            }
+        }
+    }
+
+    private fun tryBridgeFromAutoMixCache(
+        id: String,
+        rawUriOrId: String,
+        durationMs: Long,
+    ): BeatGridResult? {
+        val spotifyUri = if (rawUriOrId.startsWith("spotify:track:")) rawUriOrId else "spotify:track:$id"
+        val existingAutoMix = runCatching {
+            android.net.Uri.parse(spotifyUri)?.let(AutoMix::analysis)
+        }.getOrNull() ?: return null
+        if (existingAutoMix.bpm <= 0.0) return null
+        val clampedBpm = foldBpmIntoRange(existingAutoMix.bpm.toFloat())
+        val beatsMs = existingAutoMix.beats.map { (it * 1000.0).roundToLong() }
+        val downSec = existingAutoMix.headDown.takeIf { !it.isNaN() && it >= 0.0 }
+            ?: existingAutoMix.barStarts.firstOrNull()
+            ?: existingAutoMix.beats.firstOrNull()
+            ?: 0.0
+        val firstDownbeat = (downSec * 1000.0).roundToLong().coerceAtLeast(0L)
+        val durMs = (existingAutoMix.duration * 1000.0).roundToLong().coerceAtLeast(durationMs)
+        val camelot = CamelotWheel.fromAutoMixKeyIndex(existingAutoMix.key)
+            ?: CamelotWheel.fallbackForTrack(id)
+        val outroEnv = extractBarEnvelope64(existingAutoMix.barDb, fromEnd = true)
+            ?: synthesizeMusicalEnvelope64(id, outro = true)
+        val introEnv = extractBarEnvelope64(existingAutoMix.barDb, fromEnd = false)
+            ?: synthesizeMusicalEnvelope64(id, outro = false)
+        return BeatGridResult(
+            trackId = id,
+            bpm = clampedBpm,
+            firstDownbeatMs = firstDownbeat,
+            durationMs = durMs,
+            beatTimestampsMs = beatsMs,
+            outroWaveform64 = outroEnv,
+            introWaveform64 = introEnv,
+            fromRealPcm = true,
+            camelotKey = camelot,
+        )
+    }
+
+    private fun extractBarEnvelope64(barDb: FloatArray, fromEnd: Boolean): FloatArray? {
+        if (barDb.size < 4) return null
+        val windowBars = min(barDb.size, 16)
+        val startIdx = if (fromEnd) (barDb.size - windowBars).coerceAtLeast(0) else 0
+        var minDb = 0f
+        var maxDb = -80f
+        for (i in startIdx until startIdx + windowBars) {
+            val v = barDb[i]
+            if (v < minDb) minDb = v
+            if (v > maxDb) maxDb = v
+        }
+        val span = (maxDb - minDb).coerceAtLeast(6.0f)
+        return FloatArray(BeatGridResult.WAVEFORM_BARS) { b ->
+            val pos = startIdx + (b.toFloat() / (BeatGridResult.WAVEFORM_BARS - 1).toFloat()) * (windowBars - 1)
+            val i0 = pos.toInt().coerceIn(0, barDb.lastIndex)
+            val i1 = (i0 + 1).coerceAtMost(barDb.lastIndex)
+            val frac = pos - i0.toFloat()
+            val db = barDb[i0] * (1f - frac) + barDb[i1] * frac
+            val norm = ((db - minDb) / span).coerceIn(0.08f, 1.0f)
+            val pulse = if (b % 4 == 0) 1.08f else 0.94f
+            (norm * pulse).coerceIn(0.08f, 0.98f)
+        }
     }
 
     fun analyzePcmMono(
@@ -187,6 +273,7 @@ object BeatGridAnalyzer {
             bpm = estimatedBpm,
             totalDurationMs = durationMs.coerceAtLeast(1_000L),
         )
+        val detectedCamelot = BeatSpectralMath.estimateCamelotKey(monoSamples, sr, normId)
         val introSrc = introMonoSamples?.takeIf { it.isNotEmpty() } ?: monoSamples
         val outroSrc = outroMonoSamples?.takeIf { it.isNotEmpty() } ?: monoSamples
         val result = BeatGridResult(
@@ -198,8 +285,9 @@ object BeatGridAnalyzer {
             outroWaveform64 = computeRmsBars64(outroSrc),
             introWaveform64 = computeRmsBars64(introSrc),
             fromRealPcm = true,
+            camelotKey = detectedCamelot,
         )
-        cache[normId] = result
+        lruCache[normId] = result
         PlaylistMixRepository.persistBeatGrid(result)
         _analysisVersion.value = _analysisVersion.value + 1L
         return result
@@ -263,6 +351,11 @@ object BeatGridAnalyzer {
         return if (candidate >= 0L) candidate else max(0L, nextBar)
     }
 
+    /**
+     * Captures at most ONE `10s` `11025 Hz` mono slice (`441 KB`) strictly AFTER playback startup
+     * has settled (`positionMs >= 5_000L`), dispatches analysis on `limitedParallelism(1)`, and
+     * immediately frees the capture buffer from `ringBuffers` upon completion.
+     */
     fun observePcmChunk(
         trackUriOrId: String,
         positionMs: Long,
@@ -272,78 +365,54 @@ object BeatGridAnalyzer {
         channelCount: Int,
         pcmEncoding: Int,
     ) {
+        if (positionMs < 5_000L || sampleRate <= 0 || channelCount <= 0 || !pcmBuffer.hasRemaining()) return
         val id = TrackTransitionConfig.normalizeTrackKey(trackUriOrId)
-        if (id.isEmpty() || sampleRate <= 0 || channelCount <= 0 || !pcmBuffer.hasRemaining()) return
-        val acc = ringBuffers.getOrPut(id) { PcmWindowAccumulator() }
-        if (durationMs > 0L) acc.lastDurationMs = durationMs
-        val dup = pcmBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        if (id.isEmpty() || lruCache[id]?.fromRealPcm == true) return
+        val cap = ringBuffers.getOrPut(id) { PcmSliceCapture() }
+        if (cap.analyzing) return
         val decimateStep = max(1, (sampleRate.toFloat() / TARGET_ANALYSIS_SR.toFloat()).roundToInt())
-        var frameIdx = 0
-        var writtenThisCall = 0
-        synchronized(acc) {
-            while (dup.hasRemaining()) {
-                val mono = readMonoFrame(dup, channelCount, pcmEncoding) ?: break
-                if (frameIdx % decimateStep == 0) {
-                    if (positionMs < 20_000L && acc.introCount < acc.introMono.size) {
-                        acc.introMono[acc.introCount++] = mono
+        val bytesPerSample = if (pcmEncoding == 4) 4 else if (pcmEncoding == 2) 2 else return
+        val bytesPerFrame = bytesPerSample * channelCount
+        val totalFrames = pcmBuffer.remaining() / bytesPerFrame
+        if (totalFrames <= 0) return
+
+        var readySnapshot: FloatArray? = null
+        var analysisSr = TARGET_ANALYSIS_SR
+        var effectiveDur = durationMs
+        val basePos = pcmBuffer.position()
+        pcmBuffer.order(ByteOrder.LITTLE_ENDIAN)
+        synchronized(cap) {
+            if (cap.analyzing) return
+            if (durationMs > 0L) cap.lastDurationMs = durationMs
+            var frame = 0
+            while (frame < totalFrames && cap.writeCount < cap.sliceMono.size) {
+                val byteOffset = basePos + frame * bytesPerFrame
+                var sum = 0.0f
+                if (pcmEncoding == 4) {
+                    for (c in 0 until channelCount) {
+                        sum += pcmBuffer.getFloat(byteOffset + c * 4)
                     }
-                    acc.outroRing[acc.outroWritePos] = mono
-                    acc.outroWritePos = (acc.outroWritePos + 1) % acc.outroRing.size
-                    if (acc.outroFilled < acc.outroRing.size) acc.outroFilled++
-                    writtenThisCall++
-                }
-                frameIdx++
-            }
-            val totalAvailable = max(acc.introCount, acc.outroFilled)
-            val enoughNewSamples = totalAvailable >= TARGET_ANALYSIS_SR * 6 &&
-                (totalAvailable - acc.lastAnalyzedSamples >= TARGET_ANALYSIS_SR * 4 || cache[id]?.fromRealPcm != true)
-            if (!acc.analyzing && writtenThisCall > 0 && enoughNewSamples) {
-                acc.analyzing = true
-                acc.lastAnalyzedSamples = totalAvailable
-                val analysisRate = sampleRate / decimateStep
-                val ringSnapshot = snapshotRing(acc)
-                val introSnapshot = if (acc.introCount > 512) acc.introMono.copyOf(acc.introCount) else ringSnapshot
-                val dur = acc.lastDurationMs.coerceAtLeast(positionMs + 8_000L)
-                scope.launch {
-                    try {
-                        analyzePcmMono(id, ringSnapshot, analysisRate, dur, introSnapshot, ringSnapshot)
-                    } finally {
-                        synchronized(acc) { acc.analyzing = false }
+                } else {
+                    for (c in 0 until channelCount) {
+                        sum += pcmBuffer.getShort(byteOffset + c * 2).toFloat() * (1.0f / 32768.0f)
                     }
                 }
+                cap.sliceMono[cap.writeCount++] = (sum / channelCount.toFloat()).coerceIn(-1.0f, 1.0f)
+                frame += decimateStep
+            }
+            if (cap.writeCount >= cap.sliceMono.size) {
+                cap.analyzing = true
+                analysisSr = (sampleRate / decimateStep).coerceAtLeast(8_000)
+                effectiveDur = cap.lastDurationMs.coerceAtLeast(positionMs + 10_000L)
+                readySnapshot = cap.sliceMono.copyOf(cap.writeCount)
             }
         }
-    }
-
-    private fun snapshotRing(acc: PcmWindowAccumulator): FloatArray {
-        val n = acc.outroFilled
-        val out = FloatArray(n)
-        if (n < acc.outroRing.size) {
-            System.arraycopy(acc.outroRing, 0, out, 0, n)
-        } else {
-            val tail = acc.outroRing.size - acc.outroWritePos
-            System.arraycopy(acc.outroRing, acc.outroWritePos, out, 0, tail)
-            System.arraycopy(acc.outroRing, 0, out, tail, acc.outroWritePos)
+        val snap = readySnapshot ?: return
+        // Free the capture buffer immediately so peak RAM stays well below 2 MB
+        ringBuffers.remove(id)
+        scope.launch {
+            analyzePcmMono(id, snap, analysisSr, effectiveDur, snap, snap)
         }
-        return out
-    }
-
-    private fun readMonoFrame(buf: ByteBuffer, channels: Int, encoding: Int): Float? = when (encoding) {
-        4 -> {
-            if (buf.remaining() < 4 * channels) null else {
-                var sum = 0.0f
-                for (c in 0 until channels) sum += buf.float
-                (sum / channels.toFloat()).coerceIn(-1.0f, 1.0f)
-            }
-        }
-        2 -> {
-            if (buf.remaining() < 2 * channels) null else {
-                var sum = 0.0f
-                for (c in 0 until channels) sum += buf.short.toFloat() * (1.0f / 32768.0f)
-                (sum / channels.toFloat()).coerceIn(-1.0f, 1.0f)
-            }
-        }
-        else -> null
     }
 
     private fun foldBpmIntoRange(raw: Float): Float {
@@ -368,6 +437,7 @@ object BeatGridAnalyzer {
             outroWaveform64 = synthesizeMusicalEnvelope64(trackId, outro = true),
             introWaveform64 = synthesizeMusicalEnvelope64(trackId, outro = false),
             fromRealPcm = false,
+            camelotKey = CamelotWheel.fallbackForTrack(trackId),
         )
     }
 

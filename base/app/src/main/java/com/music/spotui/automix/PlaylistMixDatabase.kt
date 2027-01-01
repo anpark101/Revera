@@ -55,6 +55,7 @@ data class PersistedBeatGridPayload(
     val beatTimestampsMs: List<Long>,
     val outroBars64: List<Float>,
     val introBars64: List<Float>,
+    val camelotKey: String = "",
 )
 
 @Dao
@@ -194,6 +195,9 @@ object PlaylistMixRepository {
                                 outroWaveform64 = payload.outroBars64.toFloatArray(),
                                 introWaveform64 = payload.introBars64.toFloatArray(),
                                 fromRealPcm = true,
+                                camelotKey = payload.camelotKey.ifBlank {
+                                    CamelotWheel.fallbackForTrack(entry.trackId)
+                                },
                             ),
                         )
                     }
@@ -208,12 +212,26 @@ object PlaylistMixRepository {
         return enabledSet.contains(id)
     }
 
+    fun isMixActiveNow(): Boolean {
+        val activeId = activePlaylistId
+        return (activeId != null && enabledSet.contains(activeId)) ||
+            BassSwapTransitionEngine.isAnyTransitionActive()
+    }
+
+    fun shouldEngageNativeAudio(): Boolean = isMixActiveNow()
+
     fun setMixEnabled(context: Context?, playlistUriOrId: String, enabled: Boolean) {
         ensureInitialized(context)
         val id = TrackTransitionConfig.normalizePlaylistKey(playlistUriOrId)
         if (id.isEmpty()) return
-        if (enabled) enabledSet.add(id) else enabledSet.remove(id)
+        if (enabled) {
+            enabledSet.add(id)
+            activePlaylistId = id
+        } else {
+            enabledSet.remove(id)
+        }
         _enabledPlaylists.value = enabledSet.toSet()
+        BassSwapTransitionEngine.onMixConfigChanged()
         val ctx = context?.applicationContext ?: appContext ?: return
         scope.launch {
             runCatching {
@@ -297,6 +315,7 @@ object PlaylistMixRepository {
         val key = TrackTransitionConfig.pairKey(pId, fId, tId)
         transitionMap[key] = normalized
         _transitions.value = transitionMap.toMap()
+        BassSwapTransitionEngine.onMixConfigChanged()
         val ctx = context?.applicationContext ?: appContext ?: return
         val encoded = json.encodeToString(TrackTransitionConfig.serializer(), normalized)
         scope.launch {
@@ -322,6 +341,7 @@ object PlaylistMixRepository {
         val key = TrackTransitionConfig.pairKey(pId, fId, tId)
         transitionMap.remove(key)
         _transitions.value = transitionMap.toMap()
+        BassSwapTransitionEngine.onMixConfigChanged()
         val ctx = context?.applicationContext ?: appContext ?: return
         scope.launch {
             runCatching {
@@ -358,6 +378,80 @@ object PlaylistMixRepository {
             )
         }
         _transitions.value = transitionMap.toMap()
+        BassSwapTransitionEngine.onMixConfigChanged()
+        val ctx = context?.applicationContext ?: appContext ?: return
+        if (entities.isNotEmpty()) {
+            scope.launch {
+                runCatching { PlaylistMixDatabase.get(ctx).dao().saveTransitions(entities) }
+            }
+        }
+    }
+
+    /** Computes harmonic + BPM-aware beat-aligned transitions across all pairs in `songs`. */
+    fun autoMixAllPairs(
+        context: Context?,
+        playlistUriOrId: String,
+        songs: List<com.music.spotui.data.entity.SongsModel>,
+    ) {
+        ensureInitialized(context)
+        val pId = TrackTransitionConfig.normalizePlaylistKey(playlistUriOrId)
+        if (pId.isEmpty() || songs.size < 2) return
+        val now = System.currentTimeMillis()
+        val entities = ArrayList<TrackTransitionEntity>(songs.size - 1)
+        for (i in 0 until songs.size - 1) {
+            val sA = songs[i]
+            val sB = songs[i + 1]
+            val fId = TrackTransitionConfig.normalizeTrackKey(sA.spotifyTrackId.ifEmpty { sA.id.toString() })
+            val tId = TrackTransitionConfig.normalizeTrackKey(sB.spotifyTrackId.ifEmpty { sB.id.toString() })
+            if (fId.isEmpty() || tId.isEmpty() || fId == tId) continue
+            val durA = sA.durationMs.toLong().coerceAtLeast(30_000L)
+            val durB = sB.durationMs.toLong().coerceAtLeast(30_000L)
+            val gridA = BeatGridAnalyzer.getOrEstimate(fId, durA)
+            val gridB = BeatGridAnalyzer.getOrEstimate(tId, durB)
+            val smartStyle = TransitionPresets.recommendSmartStyle(
+                gridA.bpm,
+                gridB.bpm,
+                gridA.camelotKey,
+                gridB.camelotKey,
+            )
+            val bars = if (smartStyle == TransitionStyle.BASS_SWAP) 8 else 4
+            val overlapMs = TransitionTimingMath.barsToDurationMs(bars, gridA.bpm)
+            val cueInMs = BeatGridAnalyzer.alignCueInToDownbeat(
+                requestedCueInMs = gridB.firstDownbeatMs,
+                trackADurationMs = durA,
+                deckACueOutMs = overlapMs,
+                gridA = gridA,
+                gridB = gridB,
+            )
+            val cfg = TransitionPresets.applyStyle(
+                base = TrackTransitionConfig(
+                    playlistId = pId,
+                    fromTrackId = fId,
+                    toTrackId = tId,
+                    transitionStyle = smartStyle,
+                    overlapDurationMs = overlapMs,
+                    overlapBars = bars,
+                    deckACueOutMs = overlapMs,
+                    deckBCueInMs = cueInMs,
+                    bpmSyncEnabled = true,
+                    bassSwapCrossoverPoint = 0.5f,
+                    customEdited = true,
+                ),
+                style = smartStyle,
+                bpmA = gridA.bpm,
+                bpmB = gridB.bpm,
+            )
+            transitionMap[TrackTransitionConfig.pairKey(pId, fId, tId)] = cfg
+            entities += TrackTransitionEntity(
+                playlistId = pId,
+                fromTrackId = fId,
+                toTrackId = tId,
+                configJson = json.encodeToString(TrackTransitionConfig.serializer(), cfg),
+                updatedAtMs = now,
+            )
+        }
+        _transitions.value = transitionMap.toMap()
+        BassSwapTransitionEngine.onMixConfigChanged()
         val ctx = context?.applicationContext ?: appContext ?: return
         if (entities.isNotEmpty()) {
             scope.launch {
@@ -372,6 +466,7 @@ object PlaylistMixRepository {
             beatTimestampsMs = result.beatTimestampsMs,
             outroBars64 = result.outroWaveform64.toList(),
             introBars64 = result.introWaveform64.toList(),
+            camelotKey = result.camelotKey,
         )
         val encoded = json.encodeToString(PersistedBeatGridPayload.serializer(), payload)
         scope.launch {

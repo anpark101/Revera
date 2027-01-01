@@ -435,6 +435,8 @@ class Media3DrmPlayer(
 
     private fun releaseOnPlayback(s: DrmSession) { playbackHandler.post { s.release(null) } }
 
+    fun refreshDualDeckPlan() = onPlayer { dualDeck.invalidatePlan(sources) { ++mediaGeneration } }
+
     override fun pause() = onPlayer {
         wantsPlay = false; dualDeck.onPause()
         // Already paused (by itself, or before the engine's command came back): confirm it.

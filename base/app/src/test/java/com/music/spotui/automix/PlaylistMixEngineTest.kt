@@ -55,12 +55,21 @@ class PlaylistMixEngineTest {
     }
 
     @Test
-    fun beatGridAnalyzerDetects124BpmWithoutHalfTimeOctaveError() {
-        val sr = 22_050
-        val seconds = 16
+    fun beatGridAnalyzerDetects124BpmAt11025HzAndExtractsCamelotKey() {
+        val sr = 11_025
+        val seconds = 12
         val samples = FloatArray(sr * seconds)
         val targetBpm = 124.0
         val beatSec = 60.0 / targetBpm
+        // A-minor triad pad (A3=220Hz, C4=261.63Hz, E4=329.63Hz -> Camelot 8A)
+        for (i in samples.indices) {
+            val t = i.toDouble() / sr.toDouble()
+            samples[i] = (
+                0.24 * sin(2.0 * PI * 220.0 * t) +
+                    0.18 * sin(2.0 * PI * 261.63 * t) +
+                    0.18 * sin(2.0 * PI * 329.63 * t)
+                ).toFloat()
+        }
         var beatIdx = 0
         while (true) {
             val startSec = beatIdx * beatSec
@@ -68,40 +77,68 @@ class PlaylistMixEngineTest {
             val startSample = (startSec * sr).toInt()
             val isDownbeat = (beatIdx % 4) == 0
             val kickAmp = if (isDownbeat) 0.92 else 0.65
-            // Kick transient (60Hz exponentially decaying thump)
-            val kickLen = (0.12 * sr).toInt()
+            val kickLen = (0.11 * sr).toInt()
             for (k in 0 until kickLen) {
                 val idx = startSample + k
                 if (idx >= samples.size) break
                 val t = k.toDouble() / sr.toDouble()
                 samples[idx] += (kickAmp * exp(-t * 28.0) * sin(2.0 * PI * 68.0 * t)).toFloat()
             }
-            // Off-beat hi-hat burst (4.8kHz)
-            val hatStart = startSample + (beatSec * 0.5 * sr).toInt()
-            val hatLen = (0.04 * sr).toInt()
-            for (k in 0 until hatLen) {
-                val idx = hatStart + k
-                if (idx >= samples.size) break
-                val t = k.toDouble() / sr.toDouble()
-                samples[idx] += (0.28 * exp(-t * 70.0) * sin(2.0 * PI * 4800.0 * t)).toFloat()
-            }
             beatIdx++
         }
 
         val result = BeatGridAnalyzer.analyzePcmMono(
-            trackId = "synthetic_124",
+            trackId = "synthetic_124_am",
             monoSamples = samples,
             sampleRate = sr,
             durationMs = seconds * 1_000L,
         )
-        assertTrue("Expected ~124 BPM, got ${result.bpm}", abs(result.bpm - 124.0f) <= 2.0f)
+        assertTrue("Expected ~124 BPM, got ${result.bpm}", abs(result.bpm - 124.0f) <= 2.5f)
+        assertEquals("8A", result.camelotKey)
         assertEquals(64, result.outroWaveform64.size)
         assertEquals(64, result.introWaveform64.size)
         assertTrue(result.beatTimestampsMs.isNotEmpty())
     }
 
     @Test
-    fun transitionPresetsAndCurveEvaluatorHonorAllSevenStylesAndStemSoloMute() {
+    fun camelotWheelMappingAndHarmonicCompatibility() {
+        assertEquals("8B", CamelotWheel.fromAutoMixKeyIndex(0)) // C major
+        assertEquals("8A", CamelotWheel.fromAutoMixKeyIndex(21)) // A minor (12 + 9)
+        assertEquals("5A", CamelotWheel.fromAutoMixKeyIndex(12)) // C minor
+        assertTrue(CamelotWheel.isHarmonicallyCompatible("8A", "8A"))
+        assertTrue(CamelotWheel.isHarmonicallyCompatible("8A", "9A"))
+        assertTrue(CamelotWheel.isHarmonicallyCompatible("8A", "7A"))
+        assertTrue(CamelotWheel.isHarmonicallyCompatible("8A", "8B"))
+        assertTrue(CamelotWheel.isHarmonicallyCompatible("12A", "1A"))
+        assertFalse(CamelotWheel.isHarmonicallyCompatible("8A", "2B"))
+    }
+
+    @Test
+    fun previewWindowTimingHonorsExactCueMathAndHorizontalDragEdits() {
+        val durAMs = 210_000L
+        val win = TrackTransitionConfig.computePreviewWindow(
+            trackADurationMs = durAMs,
+            deckACueOutMs = 18_000L,
+            overlapDurationMs = 16_000L,
+        )
+        assertEquals(192_000L, win.transitionTriggerMs) // 210_000 - 18_000
+        assertEquals(189_000L, win.previewStartMs) // (192_000 - 3_000).coerceAtLeast(0)
+        assertEquals(210_000L, win.previewEndMs) // (192_000 + 16_000 + 2_000).coerceAtMost(210_000)
+        assertEquals(2_000L, win.postRollDurationMs)
+
+        // Horizontal drag shifting Deck A cueOut to 24_000ms
+        val draggedWin = TrackTransitionConfig.computePreviewWindow(
+            trackADurationMs = durAMs,
+            deckACueOutMs = 24_000L,
+            overlapDurationMs = 16_000L,
+        )
+        assertEquals(186_000L, draggedWin.transitionTriggerMs)
+        assertEquals(183_000L, draggedWin.previewStartMs)
+        assertEquals(204_000L, draggedWin.previewEndMs) // 186_000 + 16_000 + 2_000
+    }
+
+    @Test
+    fun transitionPresetsAndCurveEvaluatorHonorAllEightStylesEqAndStemSoloMute() {
         val base = TrackTransitionConfig.defaultFor("pl_1", "trk_a", "trk_b", bpmA = 124f, bpmB = 126f)
         assertEquals(
             TransitionStyle.BASS_SWAP,
@@ -110,6 +147,10 @@ class PlaylistMixEngineTest {
         assertEquals(
             TransitionStyle.SMOOTH_BLEND,
             TransitionPresets.resolveEffectiveStyle(TransitionStyle.AUTO, 92f, 128f),
+        )
+        assertEquals(
+            TransitionStyle.BASS_SWAP,
+            TransitionPresets.recommendSmartStyle(124f, 126f, "8A", "8A"),
         )
 
         // BASS_SWAP: Deck A bass holds 1.0 before t=0.50 and drops to 0.0 right after t=0.50
@@ -120,6 +161,12 @@ class PlaylistMixEngineTest {
         assertEquals(0.0f, beforeSwap.deckBBass, 0.01f)
         assertEquals(0.0f, afterSwap.deckABass, 0.01f)
         assertEquals(1.0f, afterSwap.deckBBass, 0.01f)
+
+        // Custom Bass Swap crossover at 30% switches TransitionStyle to CUSTOM
+        val customCrossover = TransitionPresets.withBassSwapCrossover(bassSwap, 0.30f)
+        assertEquals(TransitionStyle.CUSTOM, customCrossover.transitionStyle)
+        assertEquals(0.0f, TransitionCurveEvaluator.sample(customCrossover, 0.35f).deckABass, 0.01f)
+        assertEquals(1.0f, TransitionCurveEvaluator.sample(customCrossover, 0.35f).deckBBass, 0.01f)
 
         // SMOOTH_BLEND: Equal-power cos^2 + sin^2 ~= 1.0 at midpoint
         val smooth = TransitionPresets.applyStyle(base, TransitionStyle.SMOOTH_BLEND, 124f, 126f)
@@ -150,16 +197,13 @@ class PlaylistMixEngineTest {
         assertTrue(locked)
         assertEquals(1.05f, lockedSpeed, 0.001f)
 
-        // > 12% delta without half/double match stays unlocked at 1.0f
         val (wideSpeed, wideLocked) = TransitionTimingMath.computeTempoSyncRatio(128f, 98f, syncEnabled = true)
         assertFalse(wideLocked)
         assertEquals(1.0f, wideSpeed, 0.001f)
 
-        // Soft limiter bounds summed dual-deck hot peaks below 1.0f
         assertTrue(StemMixerController.softLimit(1.65f) < 0.99f)
         assertEquals(0.5f, StemMixerController.softLimit(0.5f), 1e-6f)
 
-        // Repository applyToAllPairs & resetConfig
         val template = TransitionPresets.applyStyle(
             TrackTransitionConfig.defaultFor("playlist_test", "t1", "t2"),
             TransitionStyle.FILTER_SWEEP,

@@ -35,19 +35,19 @@ enum class AutomixPerformanceMode(
     EFFICIENT(
         id = "efficient",
         label = "Efficient",
-        description = "1 thread · yields during track start to save battery & thermals",
+        description = "1 thread - yields during track start to save battery & thermals",
         onnxThreads = 1,
     ),
     BALANCED(
         id = "balanced",
         label = "Balanced",
-        description = "2 threads · recommended balance of DJ preparation speed and battery",
+        description = "2 threads - recommended balance of DJ preparation speed and battery",
         onnxThreads = 2,
     ),
     PERFORMANCE(
         id = "performance",
         label = "Performance",
-        description = "4 threads · prepares beat grids & neural stems as fast as possible",
+        description = "4 threads - prepares beat grids & neural stems as fast as possible",
         onnxThreads = 4,
     );
 

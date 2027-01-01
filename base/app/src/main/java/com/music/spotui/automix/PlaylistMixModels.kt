@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.automix
 
+import kotlin.math.abs
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -12,6 +13,7 @@ enum class TransitionStyle {
     FADE,
     FILTER_SWEEP,
     HARD_CUT,
+    CUSTOM,
 }
 
 @Serializable
@@ -43,6 +45,72 @@ data class StemChannelConfig(
     val deckBSolo: Boolean = false,
 )
 
+/** Exact preview window & cue-trigger timestamps on Track A and Track B. */
+data class PreviewWindowTiming(
+    val previewStartMs: Long,
+    val transitionTriggerMs: Long,
+    val previewEndMs: Long,
+    val prerollDurationMs: Long,
+    val overlapDurationMs: Long,
+    val postRollDurationMs: Long,
+    val totalLoopDurationMs: Long,
+)
+
+/** Standard DJ Camelot Wheel (`1A..12A` minor, `1B..12B` major) mapping & harmonic compatibility. */
+object CamelotWheel {
+    // 0..11 Major (C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B)
+    private val majorByPitchClass = arrayOf(
+        "8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B",
+    )
+
+    // 0..11 Minor (Cm, C#m, Dm, Ebm, Em, Fm, F#m, Gm, Abm, Am, Bbm, Bm)
+    private val minorByPitchClass = arrayOf(
+        "5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A",
+    )
+
+    /** Converts `:automix` `TrackAnalysis.key` (`0..11` major, `12..23` minor) to Camelot notation. */
+    fun fromAutoMixKeyIndex(keyIndex: Int): String? = when (keyIndex) {
+        in 0..11 -> majorByPitchClass[keyIndex]
+        in 12..23 -> minorByPitchClass[keyIndex - 12]
+        else -> null
+    }
+
+    fun fromPitchClass(pitchClass: Int, isMinor: Boolean): String {
+        val idx = ((pitchClass % 12) + 12) % 12
+        return if (isMinor) minorByPitchClass[idx] else majorByPitchClass[idx]
+    }
+
+    fun fallbackForTrack(trackId: String): String {
+        val h = trackId.hashCode() and 0x7FFFFFFF
+        val num = (h % 12) + 1
+        val ring = if (((h ushr 4) and 1) == 0) "A" else "B"
+        return "$num$ring"
+    }
+
+    fun parse(camelot: String): Pair<Int, Char>? {
+        val clean = camelot.trim().uppercase()
+        if (clean.length !in 2..3) return null
+        val ring = clean.last()
+        if (ring != 'A' && ring != 'B') return null
+        val num = clean.dropLast(1).toIntOrNull() ?: return null
+        if (num !in 1..12) return null
+        return num to ring
+    }
+
+    fun wheelDistance(numA: Int, numB: Int): Int {
+        val raw = abs(numA - numB)
+        return minOf(raw, 12 - raw)
+    }
+
+    /** True when two Camelot keys mix harmonically (same key, +-1 fifth step, or relative major/minor). */
+    fun isHarmonicallyCompatible(keyA: String, keyB: String): Boolean {
+        val a = parse(keyA) ?: return false
+        val b = parse(keyB) ?: return false
+        if (a.first == b.first) return true
+        return a.second == b.second && wheelDistance(a.first, b.first) <= 1
+    }
+}
+
 @Serializable
 data class TrackTransitionConfig(
     val playlistId: String,
@@ -63,6 +131,8 @@ data class TrackTransitionConfig(
     val deckBFilterCurve: List<AutomationPoint> = emptyList(),
     val deckAMidHighCurve: List<AutomationPoint> = emptyList(),
     val deckBMidHighCurve: List<AutomationPoint> = emptyList(),
+    val deckAHighCurve: List<AutomationPoint> = emptyList(),
+    val deckBHighCurve: List<AutomationPoint> = emptyList(),
     val stemSettings: Map<StemType, StemChannelConfig> = defaultStemSettings(),
     val customEdited: Boolean = false,
 ) {
@@ -82,11 +152,13 @@ data class TrackTransitionConfig(
                     overlapBars = clampedBars,
                     bassSwapCrossoverPoint = clampedCrossover,
                 ),
-                style = transitionStyle,
+                style = if (transitionStyle == TransitionStyle.CUSTOM) TransitionStyle.BASS_SWAP else transitionStyle,
                 bpmA = bpmA,
                 bpmB = bpmB,
             )
         } else {
+            val midA = sanitizeCurve(deckAMidHighCurve, 1.0f, 0.0f)
+            val midB = sanitizeCurve(deckBMidHighCurve, 0.0f, 1.0f)
             copy(
                 overlapDurationMs = clampedDuration,
                 overlapBars = clampedBars,
@@ -99,8 +171,10 @@ data class TrackTransitionConfig(
                 deckBBassCurve = sanitizeCurve(deckBBassCurve, 0.0f, 1.0f),
                 deckAFilterCurve = sanitizeCurve(deckAFilterCurve, 0.5f, 0.5f),
                 deckBFilterCurve = sanitizeCurve(deckBFilterCurve, 0.5f, 0.5f),
-                deckAMidHighCurve = sanitizeCurve(deckAMidHighCurve, 1.0f, 0.0f),
-                deckBMidHighCurve = sanitizeCurve(deckBMidHighCurve, 0.0f, 1.0f),
+                deckAMidHighCurve = midA,
+                deckBMidHighCurve = midB,
+                deckAHighCurve = if (deckAHighCurve.isEmpty()) midA else sanitizeCurve(deckAHighCurve, 1.0f, 0.0f),
+                deckBHighCurve = if (deckBHighCurve.isEmpty()) midB else sanitizeCurve(deckBHighCurve, 0.0f, 1.0f),
                 stemSettings = ensureAllStems(stemSettings),
             )
         }
@@ -108,10 +182,38 @@ data class TrackTransitionConfig(
 
     companion object {
         const val MIN_OVERLAP_MS = 2_000L
-        const val MAX_OVERLAP_MS = 16_000L
+        const val MAX_OVERLAP_MS = 32_000L
         const val DEFAULT_OVERLAP_MS = 8_000L
-        const val DEFAULT_OVERLAP_BARS = 4
-        const val DEZIPPER_RAMP_MS = 40.0f
+        const val DEFAULT_OVERLAP_BARS = 8
+        const val DEZIPPER_RAMP_MS = 20.0f
+        const val PREVIEW_PREROLL_MS = 3_000L
+        const val PREVIEW_POSTROLL_MS = 2_000L
+        const val PREARM_LEAD_MS = 16_000L
+        const val DRIFT_CLOCK_LEAD_MS = 2_500L
+
+        fun computePreviewWindow(
+            trackADurationMs: Long,
+            deckACueOutMs: Long,
+            overlapDurationMs: Long,
+        ): PreviewWindowTiming {
+            val safeDurA = trackADurationMs.coerceAtLeast(4_000L)
+            val safeOverlap = overlapDurationMs.coerceIn(MIN_OVERLAP_MS, MAX_OVERLAP_MS)
+            val safeCueOut = deckACueOutMs.coerceIn(safeOverlap, (safeDurA - 500L).coerceAtLeast(safeOverlap))
+            val triggerMs = (safeDurA - safeCueOut).coerceAtLeast(0L)
+            val startMs = (triggerMs - PREVIEW_PREROLL_MS).coerceAtLeast(0L)
+            val endMs = (triggerMs + safeOverlap + PREVIEW_POSTROLL_MS).coerceAtMost(safeDurA)
+            val actualPreroll = (triggerMs - startMs).coerceAtLeast(0L)
+            val totalLoopMs = actualPreroll + safeOverlap + PREVIEW_POSTROLL_MS
+            return PreviewWindowTiming(
+                previewStartMs = startMs,
+                transitionTriggerMs = triggerMs,
+                previewEndMs = endMs,
+                prerollDurationMs = actualPreroll,
+                overlapDurationMs = safeOverlap,
+                postRollDurationMs = PREVIEW_POSTROLL_MS,
+                totalLoopDurationMs = totalLoopMs,
+            )
+        }
 
         fun pairKey(playlistId: String, fromTrackId: String, toTrackId: String): String =
             "${normalizePlaylistKey(playlistId)}|${normalizeTrackKey(fromTrackId)}|${normalizeTrackKey(toTrackId)}"
@@ -204,4 +306,6 @@ data class TransitionCurveFrame(
     val deckBMidHigh: Float,
     val deckAStems: Map<StemType, Float>,
     val deckBStems: Map<StemType, Float>,
+    val deckAHigh: Float = deckAMidHigh,
+    val deckBHigh: Float = deckBMidHigh,
 )

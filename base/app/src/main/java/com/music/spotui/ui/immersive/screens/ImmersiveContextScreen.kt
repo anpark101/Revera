@@ -437,9 +437,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
         }
     }
     val rows = shown.first
-    editingMixPair?.let { pair ->
-        com.music.spotui.ui.mix.TransitionEditorSheet(p.uri, pair.fromSong, pair.toSong, rows.map { it.spotifyTrackId.ifEmpty { it.id.toString() } }, ::playGenreSong) { editingMixPair = null }
-    }
+    editingMixPair?.let { pair -> com.music.spotui.ui.mix.TransitionEditorSheet(p.uri, pair.fromSong, pair.toSong, rows) { editingMixPair = null } }
 
     // What the Play pill does: pause / resume this list, else start it (smart shuffle if it is on).
     fun onPlay() = when {
@@ -593,6 +591,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                     modifier = Modifier.padding(horizontal = Immersive.Gutter, vertical = 6.dp),
                 )
             }
+            if (mixModeEnabled && rows.size >= 2) item(key = "mix-active-bar") { com.music.spotui.ui.mix.PlaylistMixActiveBar(p.uri, rows) }
             val numbered = p.type == "album"
             // While a song is moved: the rows in the order under the finger.
             val (listed, keys) = drag.order?.takeIf { reordering }?.let { o -> o to o.map(PlaylistReorder::key) } ?: shown

@@ -268,6 +268,74 @@ internal object BeatSpectralMath {
         return arr[i0] * (1.0f - f) + arr[i0 + 1] * f
     }
 
+    // Krumhansl-Kessler major and minor pitch-class profiles (C..B)
+    private val majorProfile = floatArrayOf(6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f, 2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f)
+    private val minorProfile = floatArrayOf(6.33f, 2.68f, 3.52f, 5.38f, 2.60f, 3.53f, 2.54f, 4.75f, 3.98f, 2.69f, 3.34f, 3.17f)
+
+    /** Lightweight 12-bin chroma Krumhansl-Kessler key detector mapping directly to Camelot `1A..12B`. */
+    fun estimateCamelotKey(samples: FloatArray, sampleRate: Int, fallbackId: String): String {
+        val nFft = 2048
+        if (samples.size < nFft || sampleRate <= 0) return CamelotWheel.fallbackForTrack(fallbackId)
+        val chroma = FloatArray(12)
+        val re = FloatArray(nFft)
+        val im = FloatArray(nFft)
+        val win = FloatArray(nFft) { i ->
+            (0.5 - 0.5 * cos(2.0 * PI * i.toDouble() / nFft.toDouble())).toFloat()
+        }
+        val hop = 2048
+        val hzPerBin = sampleRate.toFloat() / nFft.toFloat()
+        val kMin = max(2, (65.0f / hzPerBin).roundToInt())
+        val kMax = min(nFft / 2 - 1, (2_100.0f / hzPerBin).roundToInt())
+        if (kMax <= kMin) return CamelotWheel.fallbackForTrack(fallbackId)
+        val invLn2 = (1.0 / ln(2.0)).toFloat()
+        var pos = 0
+        while (pos + nFft <= samples.size) {
+            for (i in 0 until nFft) {
+                re[i] = samples[pos + i] * win[i]
+                im[i] = 0.0f
+            }
+            fftInPlace(re, im)
+            for (k in kMin..kMax) {
+                val mag = sqrt(re[k] * re[k] + im[k] * im[k])
+                if (mag > 1e-6f) {
+                    val hz = k * hzPerBin
+                    val midi = (12.0f * ln(hz / 440.0f) * invLn2 + 69.0f).roundToInt()
+                    val pc = ((midi % 12) + 12) % 12
+                    chroma[pc] += mag
+                }
+            }
+            pos += hop
+        }
+        var total = 0.0f
+        for (v in chroma) total += v
+        if (total <= 1e-5f) return CamelotWheel.fallbackForTrack(fallbackId)
+        for (i in 0 until 12) chroma[i] /= total
+
+        var bestScore = Float.NEGATIVE_INFINITY
+        var bestPc = 0
+        var bestMinor = true
+        for (root in 0 until 12) {
+            var majSum = 0.0f
+            var minSum = 0.0f
+            for (interval in 0 until 12) {
+                val c = chroma[(root + interval) % 12]
+                majSum += c * majorProfile[interval]
+                minSum += c * minorProfile[interval]
+            }
+            if (majSum > bestScore) {
+                bestScore = majSum
+                bestPc = root
+                bestMinor = false
+            }
+            if (minSum > bestScore) {
+                bestScore = minSum
+                bestPc = root
+                bestMinor = true
+            }
+        }
+        return CamelotWheel.fromPitchClass(bestPc, bestMinor)
+    }
+
     fun fftInPlace(re: FloatArray, im: FloatArray) {
         val n = re.size
         var j = 0

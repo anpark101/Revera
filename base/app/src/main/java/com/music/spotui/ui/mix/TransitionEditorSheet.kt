@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,12 +33,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -45,93 +46,106 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
-import com.bumptech.glide.integration.compose.GlideImage
-import com.bumptech.glide.integration.compose.placeholder
 import app.myspoti.engine.R
 import com.music.spotui.automix.BassSwapTransitionEngine
 import com.music.spotui.automix.BeatGridAnalyzer
 import com.music.spotui.automix.PlaylistMixRepository
+import com.music.spotui.automix.StemChannelConfig
+import com.music.spotui.automix.StemType
 import com.music.spotui.automix.TrackTransitionConfig
 import com.music.spotui.automix.TransitionPresets
+import com.music.spotui.automix.TransitionPreviewPlayer
 import com.music.spotui.automix.TransitionStyle
 import com.music.spotui.automix.TransitionTimingMath
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.Haptics
-import java.util.Locale
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalGlideComposeApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransitionEditorSheet(
     playlistUri: String,
     fromSong: SongsModel,
     toSong: SongsModel,
-    allPlaylistTrackIds: List<String>,
-    onTriggerPreviewPlay: (SongsModel) -> Unit,
+    allPlaylistSongs: List<SongsModel>,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val transitions by PlaylistMixRepository.transitions.collectAsState()
     val analysisTick by BeatGridAnalyzer.analysisVersion.collectAsState()
-    val previewState by BassSwapTransitionEngine.previewState.collectAsState()
+    val activePreviewPair by TransitionPreviewPlayer.activePairKey.collectAsState()
+    val isPlayingPreviewGlobal by TransitionPreviewPlayer.isPlayingPreview.collectAsState()
     val liveOverlap by BassSwapTransitionEngine.liveOverlap.collectAsState()
 
     val fromId = fromSong.spotifyTrackId.ifEmpty { fromSong.id.toString() }
     val toId = toSong.spotifyTrackId.ifEmpty { toSong.id.toString() }
-    val durAMs = fromSong.durationMs.toLong().takeIf { it > 8_000L } ?: 180_000L
-    val durBMs = toSong.durationMs.toLong().takeIf { it > 8_000L } ?: 180_000L
-
-    val gridA = remember(fromId, durAMs, analysisTick) { BeatGridAnalyzer.getOrEstimate(fromId, durAMs) }
-    val gridB = remember(toId, durBMs, analysisTick) { BeatGridAnalyzer.getOrEstimate(toId, durBMs) }
-
-    var workingConfig by remember(playlistUri, fromId, toId) {
-        mutableStateOf(
-            PlaylistMixRepository.getOrDefaultConfig(playlistUri, fromId, toId, gridA.bpm, gridB.bpm),
-        )
-    }
-    var selectedTab by remember { mutableStateOf(EditorCurveTab.BASS) }
-
-    fun commitConfig(next: TrackTransitionConfig) {
-        val normalized = next.normalized(gridA.bpm, gridB.bpm)
-        workingConfig = normalized
-        PlaylistMixRepository.saveConfig(context, normalized)
-        BassSwapTransitionEngine.updateLiveEditorConfig(normalized)
-    }
-
-    LaunchedEffect(workingConfig) {
-        BassSwapTransitionEngine.updateLiveEditorConfig(workingConfig)
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            BassSwapTransitionEngine.stopPreview(pauseAudio = false)
-        }
-    }
-
     val pairKey = remember(playlistUri, fromId, toId) {
         TrackTransitionConfig.pairKey(playlistUri, fromId, toId)
     }
-    val isPreviewingThisPair = previewState.active && previewState.pairKey == pairKey
-    val activePlayhead: Float? = when {
-        isPreviewingThisPair -> previewState.normalizedProgress.coerceIn(0.0f, 1.0f)
-        liveOverlap != null &&
-            liveOverlap?.fromTrackId == TrackTransitionConfig.normalizeTrackKey(fromId) &&
-            liveOverlap?.toTrackId == TrackTransitionConfig.normalizeTrackKey(toId) -> liveOverlap?.progress
-        else -> null
+
+    val durationAMs = fromSong.durationMs.toLong().takeIf { it > 6_000L } ?: 180_000L
+    val durationBMs = toSong.durationMs.toLong().takeIf { it > 6_000L } ?: 180_000L
+    val gridA = remember(fromId, durationAMs, analysisTick) { BeatGridAnalyzer.getOrEstimate(fromId, durationAMs) }
+    val gridB = remember(toId, durationBMs, analysisTick) { BeatGridAnalyzer.getOrEstimate(toId, durationBMs) }
+
+    val persistedConfig = remember(transitions, pairKey, gridA.bpm, gridB.bpm) {
+        PlaylistMixRepository.getOrDefaultConfig(playlistUri, fromId, toId, gridA.bpm, gridB.bpm)
     }
+
+    var draftConfig by remember(pairKey) { mutableStateOf(persistedConfig) }
+    var hasDirtyEdits by remember(pairKey) { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf(EditorCurveTab.VOLUME) }
+
+    LaunchedEffect(persistedConfig) {
+        if (!hasDirtyEdits) {
+            draftConfig = persistedConfig
+            TransitionPreviewPlayer.updateDraftConfig(persistedConfig, cueShifted = false)
+        }
+    }
+
+    LaunchedEffect(pairKey) {
+        TransitionPreviewPlayer.preArmOnEditorOpen(
+            playlistUri = playlistUri,
+            fromSong = fromSong,
+            toSong = toSong,
+            initialConfig = draftConfig,
+        )
+    }
+
+    DisposableEffect(pairKey) {
+        onDispose { TransitionPreviewPlayer.releaseAll() }
+    }
+
+    fun updateDraft(next: TrackTransitionConfig, cueShifted: Boolean = false) {
+        val norm = next.normalized(gridA.bpm, gridB.bpm)
+        draftConfig = norm
+        hasDirtyEdits = norm != persistedConfig
+        TransitionPreviewPlayer.updateDraftConfig(norm, cueShifted = cueShifted)
+    }
+
+    fun persistDraft(cfg: TrackTransitionConfig) {
+        PlaylistMixRepository.saveConfig(context, cfg)
+        hasDirtyEdits = false
+    }
+
+    val isPreviewPlaying = isPlayingPreviewGlobal && activePreviewPair == pairKey
+    val isLiveOverlapActive = liveOverlap != null
 
     ModalBottomSheet(
         onDismissRequest = {
-            BassSwapTransitionEngine.stopPreview(pauseAudio = false)
+            TransitionPreviewPlayer.releaseAll()
             onDismiss()
         },
         sheetState = sheetState,
-        containerColor = MixPalette.CanvasBg,
+        containerColor = MixPalette.SheetBackground,
+        contentColor = MixPalette.TextPrimary,
         dragHandle = {
             Box(
                 modifier = Modifier
                     .padding(top = 10.dp, bottom = 4.dp)
-                    .width(36.dp)
-                    .height(4.dp)
+                    .size(width = 36.dp, height = 4.dp)
                     .clip(RoundedCornerShape(50))
                     .background(MixPalette.HairlineBorder),
             )
@@ -140,347 +154,296 @@ fun TransitionEditorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = stringResource(R.string.playlist_mix_editor_title),
-                    color = MixPalette.TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    MixPillChip(
-                        label = stringResource(R.string.playlist_mix_bpm_sync),
-                        iconRes = R.drawable.ic_mix_bpm_sync,
-                        selected = workingConfig.bpmSyncEnabled,
-                        accentColor = MixPalette.DeckAGreen,
-                        onClick = {
-                            Haptics.toggle(!workingConfig.bpmSyncEnabled)
-                            commitConfig(workingConfig.copy(bpmSyncEnabled = !workingConfig.bpmSyncEnabled, customEdited = true))
-                        },
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(MixPalette.ControlTrack)
-                            .clickable { onDismiss() },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_mix_close),
-                            contentDescription = stringResource(R.string.playlist_mix_close),
-                            tint = MixPalette.TextSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
+            EditorSheetHeaderBar(
+                fromTitle = fromSong.title,
+                toTitle = toSong.title,
+                hasUnsavedChanges = hasDirtyEdits,
+                onSave = {
+                    Haptics.confirm()
+                    persistDraft(draftConfig)
+                    Toast.makeText(context, R.string.playlist_mix_saved, Toast.LENGTH_SHORT).show()
+                    scope.launch {
+                        TransitionPreviewPlayer.releaseAll()
+                        sheetState.hide()
+                        onDismiss()
                     }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            val (speedRatio, syncedLock) = TransitionTimingMath.computeTempoSyncRatio(
-                gridA.bpm,
-                gridB.bpm,
-                workingConfig.bpmSyncEnabled,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                DeckHeaderCard(
-                    song = fromSong,
-                    deckTag = "DECK A",
-                    bpmText = String.format(Locale.US, "%.1f BPM", gridA.bpm),
-                    accent = MixPalette.DeckAGreen,
-                    modifier = Modifier.weight(1f),
-                )
-                DeckHeaderCard(
-                    song = toSong,
-                    deckTag = "DECK B",
-                    bpmText = if (syncedLock) {
-                        String.format(Locale.US, "%.1f BPM (%.2fx)", gridB.bpm * speedRatio, speedRatio)
-                    } else {
-                        String.format(Locale.US, "%.1f BPM", gridB.bpm)
-                    },
-                    accent = MixPalette.DeckBCyan,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            DualWaveformOverlapCanvas(
-                config = workingConfig,
-                gridA = gridA,
-                gridB = gridB,
-                durationAMs = durAMs,
-                durationBMs = durBMs,
-                playheadProgress = activePlayhead,
-                onCuePointsChanged = { newCueOut, newCueIn ->
-                    commitConfig(
-                        workingConfig.copy(
-                            deckACueOutMs = newCueOut,
-                            deckBCueInMs = newCueIn,
-                            customEdited = true,
-                        ),
-                    )
+                },
+                onClose = {
+                    TransitionPreviewPlayer.releaseAll()
+                    onDismiss()
                 },
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
+
+            DualWaveformOverlapCard(
+                fromSong = fromSong,
+                toSong = toSong,
+                config = draftConfig,
+                gridA = gridA,
+                gridB = gridB,
+                durationAMs = durationAMs,
+                durationBMs = durationBMs,
+                selectedTab = selectedTab,
+                isPreviewPlaying = isPreviewPlaying,
+                isLivePlaybackActive = isLiveOverlapActive,
+                playheadSecProvider = {
+                    if (isPreviewPlaying) TransitionPreviewPlayer.currentTimelineSec
+                    else BassSwapTransitionEngine.liveOverlapTimelineSec
+                },
+                onTogglePreview = {
+                    Haptics.tap()
+                    TransitionPreviewPlayer.togglePreview(playlistUri, fromSong, toSong, draftConfig)
+                },
+                onCuePointsChanged = { newCueOutMs, newCueInMs ->
+                    updateDraft(
+                        draftConfig.copy(deckACueOutMs = newCueOutMs, deckBCueInMs = newCueInMs, customEdited = true),
+                        cueShifted = true,
+                    )
+                },
+                onConfigCurveUpdated = { updated -> updateDraft(updated, cueShifted = false) },
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            PresetCarouselRow(
+                selectedStyle = draftConfig.transitionStyle,
+                bpmA = gridA.bpm,
+                bpmB = gridB.bpm,
+                onSelectStyle = { style ->
+                    Haptics.tap()
+                    val styled = TransitionPresets.applyStyle(
+                        base = draftConfig.copy(transitionStyle = style, customEdited = true),
+                        style = style,
+                        bpmA = gridA.bpm,
+                        bpmB = gridB.bpm,
+                    )
+                    updateDraft(styled, cueShifted = false)
+                },
+            )
+
+            Spacer(Modifier.height(12.dp))
 
             OverlapDurationBarRow(
-                config = workingConfig,
+                config = draftConfig,
                 bpmA = gridA.bpm,
+                bpmB = gridB.bpm,
                 onSelectBars = { bars ->
                     Haptics.tap()
-                    val newMs = TransitionTimingMath.barsToDurationMs(bars, gridA.bpm)
-                    val newCueOut = workingConfig.deckACueOutMs.coerceAtLeast(newMs)
-                    commitConfig(
-                        workingConfig.copy(
-                            overlapBars = bars,
-                            overlapDurationMs = newMs,
-                            deckACueOutMs = newCueOut,
-                            customEdited = true,
-                        ),
+                    val newOverlapMs = TransitionTimingMath.barsToDurationMs(bars, gridA.bpm)
+                    val deltaMs = newOverlapMs - draftConfig.overlapDurationMs
+                    val adjustedCueOut = (draftConfig.deckACueOutMs + deltaMs).coerceIn(
+                        newOverlapMs,
+                        (durationAMs - 500L).coerceAtLeast(newOverlapMs),
+                    )
+                    updateDraft(
+                        draftConfig.copy(overlapBars = bars, overlapDurationMs = newOverlapMs, deckACueOutMs = adjustedCueOut, customEdited = true),
+                        cueShifted = true,
                     )
                 },
                 onFineDurationMs = { ms ->
                     val clamped = ms.coerceIn(TrackTransitionConfig.MIN_OVERLAP_MS, TrackTransitionConfig.MAX_OVERLAP_MS)
                     val bars = TransitionTimingMath.nearestStandardBars(clamped, gridA.bpm)
-                    commitConfig(
-                        workingConfig.copy(
-                            overlapDurationMs = clamped,
-                            overlapBars = bars,
-                            deckACueOutMs = workingConfig.deckACueOutMs.coerceAtLeast(clamped),
-                            customEdited = true,
-                        ),
+                    updateDraft(
+                        draftConfig.copy(overlapBars = bars, overlapDurationMs = clamped, deckACueOutMs = draftConfig.deckACueOutMs.coerceAtLeast(clamped), customEdited = true),
+                        cueShifted = true,
                     )
+                },
+                onToggleBpmSync = {
+                    Haptics.tap()
+                    updateDraft(draftConfig.copy(bpmSyncEnabled = !draftConfig.bpmSyncEnabled, customEdited = true), cueShifted = true)
                 },
             )
 
-            Spacer(Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (preset in TransitionStyle.entries) {
-                    val label = styleDisplayResource(preset, gridA.bpm, gridB.bpm)
-                    MixPillChip(
-                        label = label,
-                        iconRes = if (preset == TransitionStyle.BASS_SWAP) R.drawable.ic_mix_bass_swap else null,
-                        selected = workingConfig.transitionStyle == preset,
-                        accentColor = MixPalette.DeckAGreen,
-                        onClick = {
-                            Haptics.tap()
-                            val updated = TransitionPresets.applyStyle(workingConfig, preset, gridA.bpm, gridB.bpm)
-                                .copy(customEdited = true)
-                            commitConfig(updated)
-                        },
-                    )
-                }
-            }
-
             Spacer(Modifier.height(14.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                MixPillChip(
-                    label = stringResource(R.string.playlist_mix_tab_volume),
-                    iconRes = R.drawable.ic_mix_curve_volume,
-                    selected = selectedTab == EditorCurveTab.VOLUME,
-                    accentColor = MixPalette.DeckBCyan,
-                    onClick = { Haptics.tap(); selectedTab = EditorCurveTab.VOLUME },
-                )
-                MixPillChip(
-                    label = stringResource(R.string.playlist_mix_tab_bass),
-                    iconRes = R.drawable.ic_mix_curve_bass,
-                    selected = selectedTab == EditorCurveTab.BASS,
-                    accentColor = MixPalette.FilterAmber,
-                    onClick = { Haptics.tap(); selectedTab = EditorCurveTab.BASS },
-                )
-                MixPillChip(
-                    label = stringResource(R.string.playlist_mix_tab_filter),
-                    iconRes = R.drawable.ic_mix_curve_filter,
-                    selected = selectedTab == EditorCurveTab.FILTER,
-                    accentColor = MixPalette.FilterAmber,
-                    onClick = { Haptics.tap(); selectedTab = EditorCurveTab.FILTER },
-                )
-                MixPillChip(
-                    label = stringResource(R.string.playlist_mix_tab_stems),
-                    iconRes = R.drawable.ic_mix_stem_melody,
-                    selected = selectedTab == EditorCurveTab.STEMS,
-                    accentColor = MixPalette.DeckAGreen,
-                    onClick = { Haptics.tap(); selectedTab = EditorCurveTab.STEMS },
-                )
-            }
+            EditorCurveTabRow(selectedTab = selectedTab, onSelectTab = { Haptics.tap(); selectedTab = it })
 
             Spacer(Modifier.height(10.dp))
 
-            if (selectedTab == EditorCurveTab.STEMS) {
-                FourStemMixerGrid(
-                    stemSettings = workingConfig.stemSettings,
-                    onStemUpdated = { type, updatedChannel ->
-                        val nextMap = workingConfig.stemSettings.toMutableMap()
-                        nextMap[type] = updatedChannel
-                        commitConfig(workingConfig.copy(stemSettings = nextMap, customEdited = true))
-                    },
-                )
-            } else {
-                InteractiveAutomationCurveCanvas(
-                    tab = selectedTab,
-                    config = workingConfig,
-                    onConfigEdited = ::commitConfig,
-                )
+            when (selectedTab) {
+                EditorCurveTab.VOLUME -> {
+                    Text(
+                        text = "Drag green/cyan curve handles inside the overlap box, double-tap to add a point, or drag the top/bottom waveforms horizontally to shift cue points.",
+                        color = MixPalette.TextSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+                EditorCurveTab.BASS -> ThreeBandEqPanel(config = draftConfig) { updateDraft(it, cueShifted = false) }
+                EditorCurveTab.FILTER -> FilterEffectsPanel(config = draftConfig) { updateDraft(it, cueShifted = false) }
+                EditorCurveTab.STEMS -> FourStemMixerGrid(stemSettings = draftConfig.stemSettings) { stemType: StemType, ch: StemChannelConfig ->
+                    val updatedMap = draftConfig.stemSettings.toMutableMap().apply { put(stemType, ch) }
+                    updateDraft(draftConfig.copy(stemSettings = updatedMap, customEdited = true), cueShifted = false)
+                }
             }
 
             Spacer(Modifier.height(16.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (isPreviewingThisPair) MixPalette.DeckBCyan else MixPalette.DeckAGreen)
-                        .clickable {
-                            Haptics.confirm()
-                            BassSwapTransitionEngine.togglePreview(
-                                fromSong = fromSong,
-                                toSong = toSong,
-                                config = workingConfig,
-                                onTriggerPlaylistPairPlay = { onTriggerPreviewPlay(fromSong) },
-                            )
-                        }
-                        .padding(horizontal = 14.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            if (isPreviewingThisPair) R.drawable.ic_mix_preview_pause else R.drawable.ic_mix_preview_play,
-                        ),
-                        contentDescription = null,
-                        tint = Color.Black,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(
-                            if (isPreviewingThisPair) R.string.playlist_mix_preview_stop else R.string.playlist_mix_preview,
-                        ),
-                        color = Color.Black,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                }
-
-                FooterIconActionButton(
-                    label = stringResource(R.string.playlist_mix_reset),
-                    iconRes = R.drawable.ic_mix_reset,
-                    onClick = {
-                        Haptics.tap()
-                        PlaylistMixRepository.resetConfig(context, playlistUri, fromId, toId)
-                        workingConfig = TrackTransitionConfig.defaultFor(playlistUri, fromId, toId, gridA.bpm, gridB.bpm)
-                        Toast.makeText(context, R.string.playlist_mix_reset_done, Toast.LENGTH_SHORT).show()
-                    },
-                )
-
-                FooterIconActionButton(
-                    label = stringResource(R.string.playlist_mix_apply_all),
-                    iconRes = R.drawable.ic_mix_apply_all,
-                    onClick = {
-                        Haptics.confirm()
-                        PlaylistMixRepository.applyToAllPairs(context, playlistUri, allPlaylistTrackIds, workingConfig)
-                        Toast.makeText(context, R.string.playlist_mix_applied_all, Toast.LENGTH_SHORT).show()
-                    },
-                )
-            }
+            EditorFooterActionRow(
+                isPreviewPlaying = isPreviewPlaying,
+                onPreviewClick = {
+                    Haptics.tap()
+                    TransitionPreviewPlayer.togglePreview(playlistUri, fromSong, toSong, draftConfig)
+                },
+                onResetClick = {
+                    Haptics.tap()
+                    PlaylistMixRepository.resetConfig(context, playlistUri, fromId, toId)
+                    val freshDefault = TrackTransitionConfig.defaultFor(playlistUri, fromId, toId, gridA.bpm, gridB.bpm)
+                    draftConfig = freshDefault
+                    hasDirtyEdits = false
+                    TransitionPreviewPlayer.updateDraftConfig(freshDefault, cueShifted = true)
+                    Toast.makeText(context, R.string.playlist_mix_reset_done, Toast.LENGTH_SHORT).show()
+                },
+                onApplyAllClick = {
+                    Haptics.confirm()
+                    persistDraft(draftConfig)
+                    val ids = allPlaylistSongs.map { it.spotifyTrackId.ifEmpty { it.id.toString() } }
+                    PlaylistMixRepository.applyToAllPairs(context, playlistUri, ids, draftConfig)
+                    Toast.makeText(context, R.string.playlist_mix_applied_all, Toast.LENGTH_SHORT).show()
+                },
+            )
 
             Spacer(Modifier.height(12.dp))
         }
     }
 }
 
-@OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-private fun DeckHeaderCard(
-    song: SongsModel,
-    deckTag: String,
-    bpmText: String,
-    accent: Color,
-    modifier: Modifier = Modifier,
+private fun EditorSheetHeaderBar(
+    fromTitle: String,
+    toTitle: String,
+    hasUnsavedChanges: Boolean,
+    onSave: () -> Unit,
+    onClose: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
     Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .clip(shape)
-            .background(MixPalette.ElevatedSurface)
-            .border(1.dp, accent.copy(alpha = 0.40f), shape)
-            .padding(8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        GlideImage(
-            model = song.coverUri,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            failure = placeholder(R.drawable.placeholder),
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(8.dp)),
-        )
-        Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = deckTag,
-                color = accent,
-                fontSize = 10.sp,
+                text = stringResource(R.string.playlist_mix_editor_title),
+                color = MixPalette.TextPrimary,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
+                softWrap = false,
             )
-            Text(
-                text = song.title,
-                color = MixPalette.TextPrimary,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = song.singer,
-                color = MixPalette.TextSecondary,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = bpmText,
-                color = accent,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(fromTitle, color = MixPalette.DeckAGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Icon(painterResource(R.drawable.ic_mix_chevron_right), contentDescription = null, tint = MixPalette.TextMuted, modifier = Modifier.padding(horizontal = 3.dp).size(13.dp))
+                Text(toTitle, color = MixPalette.DeckBCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val saveBg = if (hasUnsavedChanges) MixPalette.DeckAGreen else MixPalette.ControlTrack
+            val saveText = if (hasUnsavedChanges) Color.Black else MixPalette.TextPrimary
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(saveBg)
+                    .border(1.dp, if (hasUnsavedChanges) MixPalette.DeckAGreen else MixPalette.HairlineBorder, RoundedCornerShape(50))
+                    .clickable(onClick = onSave)
+                    .padding(horizontal = 16.dp),
+            ) {
+                Text(stringResource(R.string.playlist_mix_save), color = saveText, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(34.dp).clip(CircleShape).background(MixPalette.ControlTrack).clickable(onClick = onClose),
+            ) {
+                Icon(painterResource(R.drawable.ic_mix_close), contentDescription = stringResource(R.string.playlist_mix_close), tint = MixPalette.TextPrimary, modifier = Modifier.size(17.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetCarouselRow(
+    selectedStyle: TransitionStyle,
+    bpmA: Float,
+    bpmB: Float,
+    onSelectStyle: (TransitionStyle) -> Unit,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    ) {
+        for (style in TransitionStyle.entries) {
+            MixPillChip(
+                label = styleDisplayResource(style, bpmA, bpmB),
+                iconRes = transitionStyleIconRes(style),
+                selected = style == selectedStyle,
+                accentColor = if (style == TransitionStyle.BASS_SWAP) MixPalette.BassSwapCoral else MixPalette.DeckAGreen,
+                onClick = { onSelectStyle(style) },
             )
         }
+    }
+}
+
+@Composable
+private fun EditorCurveTabRow(selectedTab: EditorCurveTab, onSelectTab: (EditorCurveTab) -> Unit) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    ) {
+        MixPillChip(stringResource(R.string.playlist_mix_tab_volume), R.drawable.ic_mix_curve_volume, selectedTab == EditorCurveTab.VOLUME, MixPalette.DeckAGreen) { onSelectTab(EditorCurveTab.VOLUME) }
+        MixPillChip(stringResource(R.string.playlist_mix_tab_bass), R.drawable.ic_mix_bass_swap, selectedTab == EditorCurveTab.BASS, MixPalette.BassSwapCoral) { onSelectTab(EditorCurveTab.BASS) }
+        MixPillChip(stringResource(R.string.playlist_mix_tab_filter), R.drawable.ic_mix_curve_filter, selectedTab == EditorCurveTab.FILTER, MixPalette.FilterAmber) { onSelectTab(EditorCurveTab.FILTER) }
+        MixPillChip(stringResource(R.string.playlist_mix_tab_stems), R.drawable.ic_mix_stem_drums, selectedTab == EditorCurveTab.STEMS, MixPalette.DeckBCyan) { onSelectTab(EditorCurveTab.STEMS) }
+    }
+}
+
+@Composable
+private fun EditorFooterActionRow(
+    isPreviewPlaying: Boolean,
+    onPreviewClick: () -> Unit,
+    onResetClick: () -> Unit,
+    onApplyAllClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .weight(1f)
+                .height(42.dp)
+                .clip(RoundedCornerShape(50))
+                .background(if (isPreviewPlaying) MixPalette.DeckBCyan else MixPalette.DeckAGreen)
+                .clickable(onClick = onPreviewClick)
+                .padding(horizontal = 14.dp),
+        ) {
+            Icon(
+                painter = painterResource(if (isPreviewPlaying) R.drawable.ic_mix_preview_pause else R.drawable.ic_mix_preview_play),
+                contentDescription = null,
+                tint = Color.Black,
+                modifier = Modifier.size(17.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = stringResource(if (isPreviewPlaying) R.string.playlist_mix_preview_stop else R.string.playlist_mix_preview),
+                color = Color.Black,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        FooterIconActionButton(stringResource(R.string.playlist_mix_reset), R.drawable.ic_mix_reset, onResetClick)
+        FooterIconActionButton(stringResource(R.string.playlist_mix_apply_all), R.drawable.ic_mix_apply_all, onApplyAllClick)
     }
 }

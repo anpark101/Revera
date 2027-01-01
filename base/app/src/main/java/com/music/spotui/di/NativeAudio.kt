@@ -153,7 +153,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     /** Until when the engine is left aside after it could not play: the page plays meanwhile. */
     @Volatile private var asideUntil = 0L
 
-    override val on: Boolean get() = enabled && System.currentTimeMillis() >= asideUntil
+    override val on: Boolean get() =
+        (enabled || com.music.spotui.automix.PlaylistMixRepository.shouldEngageNativeAudio()) &&
+            System.currentTimeMillis() >= asideUntil
+
+    fun refreshMixPlan() { player?.refreshDualDeckPlan() }
 
     /** The engine could not play ([why]): the page is the player for [ASIDE_MS], then the engine is tried again. */
     private fun setAside(why: String) {

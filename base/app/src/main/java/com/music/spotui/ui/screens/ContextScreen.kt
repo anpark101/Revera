@@ -820,9 +820,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         }
     }
     val rows = shown.first
-    editingMixPair?.let { pair ->
-        com.music.spotui.ui.mix.TransitionEditorSheet(p.uri, pair.fromSong, pair.toSong, rows.map { it.spotifyTrackId.ifEmpty { it.id.toString() } }, ::playGenreSong) { editingMixPair = null }
-    }
+    editingMixPair?.let { pair -> com.music.spotui.ui.mix.TransitionEditorSheet(p.uri, pair.fromSong, pair.toSong, rows) { editingMixPair = null } }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val drag = rememberPlaylistDrag(listState)
@@ -1245,6 +1243,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
             Text(stringResource(R.string.playlist_reorder_hint), color = AppMuted, fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         }
+        if (mixModeEnabled && rows.size >= 2) item(key = "mix-active-bar") { com.music.spotui.ui.mix.PlaylistMixActiveBar(p.uri, rows) }
         // While a song is moved: the rows in the order under the finger.
         val (listed, keys) = drag.order?.takeIf { reordering }?.let { o -> o to o.map(PlaylistReorder::key) } ?: shown
         itemsIndexed(listed, key = { i, _ -> keys[i] }, contentType = { _, _ -> "track_row" }) { index, song ->
