@@ -308,7 +308,7 @@ private fun SharedHorizontalOverlapWell(
     progress: Float,
     bassSwapFraction: Float?,
     activeNow: Boolean,
-    durationSeconds: Float,
+    durationSeconds: Double,
     bars: Int?,
 ) {
     Box(
