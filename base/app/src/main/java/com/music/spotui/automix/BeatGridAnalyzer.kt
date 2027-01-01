@@ -131,12 +131,17 @@ object BeatGridAnalyzer {
             }
         }
         val spotifyUri = if (trackUriOrId.startsWith("spotify:track:")) trackUriOrId else "spotify:track:$id"
-        val existingAutoMix = runCatching { AutoMix.analysis(spotifyUri) }.getOrNull()
+        val existingAutoMix = runCatching {
+            android.net.Uri.parse(spotifyUri)?.let(AutoMix::analysis)
+        }.getOrNull()
         if (existingAutoMix != null && existingAutoMix.bpm > 0.0) {
             val clampedBpm = foldBpmIntoRange(existingAutoMix.bpm.toFloat())
             val beatsMs = existingAutoMix.beats.map { (it * 1000.0).roundToLong() }
-            val downbeatIdx = existingAutoMix.downbeat.coerceIn(0, max(0, beatsMs.size - 1))
-            val firstDownbeat = beatsMs.getOrNull(downbeatIdx) ?: 0L
+            val downSec = existingAutoMix.headDown.takeIf { !it.isNaN() && it >= 0.0 }
+                ?: existingAutoMix.barStarts.firstOrNull()
+                ?: existingAutoMix.beats.firstOrNull()
+                ?: 0.0
+            val firstDownbeat = (downSec * 1000.0).roundToLong().coerceAtLeast(0L)
             val durMs = (existingAutoMix.duration * 1000.0).roundToLong().coerceAtLeast(durationMs)
             val bridged = BeatGridResult(
                 trackId = id,

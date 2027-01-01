@@ -3,6 +3,7 @@ package com.music.spotui.automix
 
 import android.content.Context
 import com.music.spotui.karaoke.KaraokeDevice
+import com.music.spotui.karaoke.StemCut
 import com.music.spotui.karaoke.StemSeparator
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -405,6 +406,7 @@ class StemSeparationEngine(
         /** Resolves a local quantized 4-stem `.onnx` model from app storage or bundled assets if present. */
         fun resolveLocalOnnxModel(context: Context): File? {
             val candidates = listOf(
+                File(context.filesDir, "karaoke_models/stems_scnet_q8.onnx"),
                 File(context.filesDir, "models/stems_scnet_q8.onnx"),
                 File(context.filesDir, "stems_scnet_q8.onnx"),
             )
@@ -447,8 +449,12 @@ class StemSeparationEngine(
                         leftIn[f] = stereoInterleaved44k[f * 2]
                         rightIn[f] = stereoInterleaved44k[f * 2 + 1]
                     }
-                    StemSeparator(modelFile, KaraokeDevice.CPU).use { separator ->
-                        val chunk = StemSeparator.CHUNK
+                    val separator = StemSeparator(
+                        modelPath = { modelFile.absolutePath },
+                        threads = { KaraokeDevice.stemThreads },
+                    )
+                    try {
+                        val chunk = StemSeparator.SEGMENT_SAMPLES
                         val drumsS = FloatArray(frames * 2)
                         val bassS = FloatArray(frames * 2)
                         val melodyS = FloatArray(frames * 2)
@@ -456,42 +462,89 @@ class StemSeparationEngine(
                         var offset = 0
                         while (offset < frames) {
                             val len = min(chunk, frames - offset)
-                            val cL = FloatArray(chunk)
-                            val cR = FloatArray(chunk)
-                            System.arraycopy(leftIn, offset, cL, 0, len)
-                            System.arraycopy(rightIn, offset, cR, 0, len)
-                            // StemSeparator returns [drums, bass, other, vocals] as [4][2 * chunk]
-                            val stems = separator.separate(cL, cR)
+                            val cL = leftIn.copyOfRange(offset, offset + len)
+                            val cR = rightIn.copyOfRange(offset, offset + len)
+                            val result = separator.separate(cL, cR) ?: break
+                            val stems = result.stems
+                            val dSeg = renderIsolatedStemStereo(cL, cR, stems, StemSeparator.DRUMS)
+                            val bSeg = renderIsolatedStemStereo(cL, cR, stems, StemSeparator.BASS)
+                            val vSeg = renderIsolatedStemStereo(cL, cR, stems, StemSeparator.VOCALS)
                             for (i in 0 until len) {
                                 val dst = (offset + i) * 2
-                                drumsS[dst] = stems[0][i]
-                                drumsS[dst + 1] = stems[0][chunk + i]
-                                bassS[dst] = stems[1][i]
-                                bassS[dst + 1] = stems[1][chunk + i]
-                                vocalsS[dst] = stems[3][i]
-                                vocalsS[dst + 1] = stems[3][chunk + i]
-                                // Residual-locked melody preserves bit-identical unity sum even on quantized ONNX
-                                melodyS[dst] = leftIn[offset + i] - (drumsS[dst] + bassS[dst] + vocalsS[dst])
-                                melodyS[dst + 1] = rightIn[offset + i] - (drumsS[dst + 1] + bassS[dst + 1] + vocalsS[dst + 1])
+                                val dL = dSeg[i * 2]
+                                val dR = dSeg[i * 2 + 1]
+                                val bL = bSeg[i * 2]
+                                val bR = bSeg[i * 2 + 1]
+                                val vL = vSeg[i * 2]
+                                val vR = vSeg[i * 2 + 1]
+                                drumsS[dst] = dL
+                                drumsS[dst + 1] = dR
+                                bassS[dst] = bL
+                                bassS[dst + 1] = bR
+                                vocalsS[dst] = vL
+                                vocalsS[dst + 1] = vR
+                                melodyS[dst] = leftIn[offset + i] - (dL + bL + vL)
+                                melodyS[dst + 1] = rightIn[offset + i] - (dR + bR + vR)
                             }
                             offset += len
                         }
-                        if (prebufferedCache.size >= MAX_CACHED_WINDOWS) {
-                            prebufferedCache.keys.firstOrNull()?.let(prebufferedCache::remove)
+                        if (offset > 0) {
+                            if (prebufferedCache.size >= MAX_CACHED_WINDOWS) {
+                                prebufferedCache.keys.firstOrNull()?.let(prebufferedCache::remove)
+                            }
+                            prebufferedCache[cacheKey] = PrebufferedStemWindow(
+                                trackId = id,
+                                startMs = startMs,
+                                sampleRate = StemSeparator.RATE.toInt(),
+                                frameCount = offset,
+                                bassStereo = bassS,
+                                vocalsStereo = vocalsS,
+                                drumsStereo = drumsS,
+                                melodyStereo = melodyS,
+                            )
                         }
-                        prebufferedCache[cacheKey] = PrebufferedStemWindow(
-                            trackId = id,
-                            startMs = startMs,
-                            sampleRate = StemSeparator.SAMPLE_RATE,
-                            frameCount = frames,
-                            bassStereo = bassS,
-                            vocalsStereo = vocalsS,
-                            drumsStereo = drumsS,
-                            melodyStereo = melodyS,
-                        )
+                    } finally {
+                        separator.close()
                     }
                 }
             }
+        }
+
+        private fun renderIsolatedStemStereo(
+            left: FloatArray,
+            right: FloatArray,
+            stems: StemSeparator.Stems,
+            targetStem: Int,
+        ): FloatArray {
+            val len = left.size
+            val totalFrames = len + StemCut.LATENCY
+            val interleavedIn = FloatArray(totalFrames * 2)
+            for (i in 0 until len) {
+                interleavedIn[i * 2] = left[i]
+                interleavedIn[i * 2 + 1] = right[i]
+            }
+            val interleavedOut = FloatArray(totalFrames * 2)
+            val cut = StemCut(channels = 2)
+            for (s in 0 until StemSeparator.STEMS) {
+                cut.levels[s] = if (s == targetStem) 1.0f else 0.0f
+            }
+            cut.reset(0L)
+            cut.process(interleavedIn, totalFrames, interleavedOut) { centreSample, channel, into ->
+                if (centreSample < 0L || stems.frames <= 0) {
+                    false
+                } else {
+                    val fIdx = (centreSample / StemSeparator.HOP.toLong()).toInt()
+                        .coerceIn(0, stems.frames - 1)
+                    for (s in 0 until StemSeparator.STEMS) {
+                        val base = s * StemSeparator.BINS
+                        for (bin in 0 until StemSeparator.BINS) {
+                            into[base + bin] = stems.share(s, channel, bin, fIdx) / 255.0f
+                        }
+                    }
+                    true
+                }
+            }
+            return interleavedOut.copyOfRange(StemCut.LATENCY * 2, (StemCut.LATENCY + len) * 2)
         }
     }
 }
