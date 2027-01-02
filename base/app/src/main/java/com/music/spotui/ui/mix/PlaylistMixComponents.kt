@@ -90,6 +90,7 @@ fun rememberPlaylistMixEnabled(playlistUri: String): Boolean {
     remember(context) {
         PlaylistMixRepository.ensureInitialized(context)
         PreloadModePref.init(context)
+        true
     }
     val enabledSet by PlaylistMixRepository.enabledPlaylists.collectAsState()
     val normId = remember(playlistUri) { TrackTransitionConfig.normalizePlaylistKey(playlistUri) }
@@ -175,8 +176,8 @@ fun PlaylistMixActiveBar(
 ) {
     if (songs.size < 2) return
     val context = LocalContext.current
-    remember(context) { PreloadModePref.init(context) }
-    val preloadMode by PreloadModePref.flow.collectAsState()
+    remember(context) { PreloadModePref.init(context); true }
+    val preloadMode by PreloadModePref.modeFlow.collectAsState()
 
     LaunchedEffect(playlistUri, songs.size, preloadMode) {
         if (preloadMode.allowsBackgroundAnalysis) {
@@ -280,22 +281,22 @@ fun PlaylistMixActiveBar(
                 modifier = Modifier.size(14.dp),
             )
             PreloadModeChip(
-                label = stringResource(R.string.preload_mode_late_30s),
+                label = stringResource(R.string.preload_mode_late_30s_short),
                 selected = preloadMode == PreloadMode.LATE_30S_STANDARD,
                 accent = MixPalette.BassGoldB,
-                onClick = { Haptics.tap(); PreloadModePref.set(context, PreloadMode.LATE_30S_STANDARD) },
+                onClick = { Haptics.tap(); PreloadModePref.setMode(context, PreloadMode.LATE_30S_STANDARD) },
             )
             PreloadModeChip(
-                label = stringResource(R.string.preload_mode_instant),
+                label = stringResource(R.string.preload_mode_instant_short),
                 selected = preloadMode == PreloadMode.INSTANT_NO_PRELOAD,
                 accent = MixPalette.DeckBCyan,
-                onClick = { Haptics.tap(); PreloadModePref.set(context, PreloadMode.INSTANT_NO_PRELOAD) },
+                onClick = { Haptics.tap(); PreloadModePref.setMode(context, PreloadMode.INSTANT_NO_PRELOAD) },
             )
             PreloadModeChip(
-                label = stringResource(R.string.preload_mode_pre_armed),
+                label = stringResource(R.string.preload_mode_pre_armed_short),
                 selected = preloadMode == PreloadMode.PRE_ARMED_MIX,
                 accent = MixPalette.DeckAGreen,
-                onClick = { Haptics.tap(); PreloadModePref.set(context, PreloadMode.PRE_ARMED_MIX) },
+                onClick = { Haptics.tap(); PreloadModePref.setMode(context, PreloadMode.PRE_ARMED_MIX) },
             )
         }
 
@@ -311,7 +312,7 @@ fun PlaylistMixActiveBar(
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = stringResource(R.string.preload_mode_30s_mix_disabled_notice),
+                    text = stringResource(R.string.playlist_mix_disabled_in_30s_notice),
                     color = MixPalette.BassGoldB,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
@@ -329,12 +330,12 @@ fun PlaylistMixActiveBar(
                         .background(MixPalette.DeckAGreen)
                         .clickable {
                             Haptics.confirm()
-                            PreloadModePref.set(context, PreloadMode.PRE_ARMED_MIX)
+                            PreloadModePref.setMode(context, PreloadMode.PRE_ARMED_MIX)
                         }
                         .padding(horizontal = 9.dp),
                 ) {
                     Text(
-                        text = stringResource(R.string.preload_mode_switch_to_pre_armed),
+                        text = stringResource(R.string.playlist_mix_switch_to_pre_armed),
                         color = Color.Black,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,

@@ -214,9 +214,9 @@ fun DualWaveformOverlapCard(
                                     latestOnCurveUpdated(nextCfg)
                                     val isDeckA = activeCurveDeck == 0
                                     when (latestTab) {
-                                        EditorCurveTab.VOLUME -> BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA, vol = v, bass = 1f, filter = 0.5f)
-                                        EditorCurveTab.BASS -> if (activeCurveDeck <= 1) BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA, vol = null, bass = v, filter = 0.5f)
-                                        EditorCurveTab.FILTER -> BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA, vol = null, bass = 1f, filter = v)
+                                        EditorCurveTab.VOLUME -> BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA, volume = v, bassCurveValue = 1f, filterValue = 0.5f)
+                                        EditorCurveTab.BASS -> if (activeCurveDeck <= 1) BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA, volume = null, bassCurveValue = v, filterValue = 0.5f)
+                                        EditorCurveTab.FILTER -> BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA, volume = null, bassCurveValue = 1f, filterValue = v)
                                         EditorCurveTab.FULL_PREVIEW -> Unit
                                     }
                                 }

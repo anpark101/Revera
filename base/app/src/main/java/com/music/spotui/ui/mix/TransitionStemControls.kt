@@ -223,7 +223,7 @@ internal fun VolumeFaderPanel(
             accent = MixPalette.DeckAGreen,
             onDragActiveChanged = onDragActiveChanged,
             onChanged = { v ->
-                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = true, vol = v, bass = 1f, filter = 0.5f)
+                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = true, volume = v, bassCurveValue = 1f, filterValue = 0.5f)
                 onConfigChanged(
                     config.copy(
                         transitionStyle = TransitionStyle.CUSTOM,
@@ -240,7 +240,7 @@ internal fun VolumeFaderPanel(
             accent = MixPalette.DeckBCyan,
             onDragActiveChanged = onDragActiveChanged,
             onChanged = { v ->
-                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = false, vol = v, bass = 1f, filter = 0.5f)
+                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = false, volume = v, bassCurveValue = 1f, filterValue = 0.5f)
                 onConfigChanged(
                     config.copy(
                         transitionStyle = TransitionStyle.CUSTOM,
@@ -293,7 +293,7 @@ internal fun BassSwapPanel(
             accent = MixPalette.BassOrangeA,
             onDragActiveChanged = onDragActiveChanged,
             onChanged = { v ->
-                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = true, vol = null, bass = v, filter = 0.5f)
+                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = true, volume = null, bassCurveValue = v, filterValue = 0.5f)
                 onConfigChanged(
                     config.copy(
                         transitionStyle = TransitionStyle.CUSTOM,
@@ -310,7 +310,7 @@ internal fun BassSwapPanel(
             accent = MixPalette.BassGoldB,
             onDragActiveChanged = onDragActiveChanged,
             onChanged = { v ->
-                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = false, vol = null, bass = v, filter = 0.5f)
+                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = false, volume = null, bassCurveValue = v, filterValue = 0.5f)
                 onConfigChanged(
                     config.copy(
                         transitionStyle = TransitionStyle.CUSTOM,
@@ -357,7 +357,7 @@ internal fun FilterEffectsPanel(
             accent = MixPalette.FilterPurpleA,
             onDragActiveChanged = onDragActiveChanged,
             onChanged = { v ->
-                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = true, vol = null, bass = 1f, filter = v)
+                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = true, volume = null, bassCurveValue = 1f, filterValue = v)
                 onConfigChanged(
                     config.copy(
                         transitionStyle = TransitionStyle.CUSTOM,
@@ -374,7 +374,7 @@ internal fun FilterEffectsPanel(
             accent = MixPalette.FilterPinkB,
             onDragActiveChanged = onDragActiveChanged,
             onChanged = { v ->
-                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = false, vol = null, bass = 1f, filter = v)
+                BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA = false, volume = null, bassCurveValue = 1f, filterValue = v)
                 onConfigChanged(
                     config.copy(
                         transitionStyle = TransitionStyle.CUSTOM,

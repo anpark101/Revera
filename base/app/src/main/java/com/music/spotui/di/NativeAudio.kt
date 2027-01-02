@@ -164,7 +164,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         if (!on || holdsPlayback || mirrors || LocalPlayer.active.value || !MyspotiRuntime.isStarted) return
         val sp = MyspotiRuntime.spotify
         if (sp.player.remoteControl || sp.player.pageState.value?.isPaused != false) return
-        scope.launch { runCatching { sp.devices.pullToOwnDevice() } }
+        scope.launch { runCatching { sp.devices.pullToOwnDevice?.invoke() } }
     }
 
     /** The engine could not play ([why]): the page is the player for [ASIDE_MS], then the engine is tried again. */

@@ -45,6 +45,9 @@ enum class PreloadMode(val key: String) {
     val allowsMixTransitions: Boolean
         get() = this != LATE_30S_STANDARD
 
+    val allowsPlaylistMixTransitions: Boolean
+        get() = allowsMixTransitions
+
     val allowsEarlyStandbyPreArm: Boolean
         get() = this == PRE_ARMED_MIX
 
@@ -79,6 +82,20 @@ object PreloadModePref {
 
     val current: PreloadMode
         get() = _modeFlow.value
+
+    fun init(context: Context?) {
+        val ctx = context ?: return
+        val loaded = PreloadMode.parse(
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PRELOAD_MODE, null),
+        )
+        _modeFlow.value = loaded
+        mode = loaded
+    }
+
+    fun setForTesting(value: PreloadMode) {
+        _modeFlow.value = value
+        mode = value
+    }
 
     fun setMode(context: Context?, value: PreloadMode) {
         if (_modeFlow.value == value) return

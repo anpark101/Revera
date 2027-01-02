@@ -1025,7 +1025,7 @@ object LocalPlayer {
         if (run == null) {
             val plan = planFor(p, next, nextId) ?: return true
             val exitMs = (plan.exitA * 1000).toLong()
-            if (plan.why.startsWith("playlist mix:")) {
+            if (plan.note.startsWith("playlist mix:")) {
                 if (com.music.spotui.automix.BassSwapTransitionEngine.shouldPrepareLocalDeckNow(pos, exitMs)) prepareDeck(p, next, nextId, plan)
             } else if (preparationFailures < 3 && android.os.SystemClock.uptimeMillis() >= retryDeckAt && pos >= exitMs - RUN_UP_MS - PREPARE_LEAD_MS && pos < exitMs - MixPreparation.MIN_LEAD_MS) {
                 prepareDeck(p, next, nextId, plan)
@@ -1033,7 +1033,7 @@ object LocalPlayer {
             return true
         }
         val exitMs = (run.plan.exitA * 1000).toLong()
-        if (run.plan.why.startsWith("playlist mix:")) {
+        if (run.plan.note.startsWith("playlist mix:")) {
             if (pos >= exitMs && run.state >= MixState.READY) { run.deck.play(); takeOver(run, p) }
             return true
         }
@@ -1400,7 +1400,7 @@ object LocalPlayer {
         deck.mixVolume = 0f
         deck.skipSilenceEnabled = false
         deck.playbackParameters = mixParameters(plan, (plan.speedBStart * rate()).toFloat())
-        val plMix = plan.why.startsWith("playlist mix:")
+        val plMix = plan.note.startsWith("playlist mix:")
         val runUpB = if (plMix) 0.0 else minOf(plan.entryB * 1000, (if (skip) SKIP_RUN_UP_MS else RUN_UP_MS) * plan.speedB)
         val start = (plan.entryB * 1000 - runUpB).toLong().coerceAtLeast(0L)
         // A data plan's lanes play in the audio chain, on no effect of the player's session.

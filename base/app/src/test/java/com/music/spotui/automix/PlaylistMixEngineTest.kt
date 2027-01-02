@@ -244,18 +244,15 @@ class PlaylistMixEngineTest {
             // 1. LATE_30S_STANDARD: disables Mix transitions and waits until <= 30_000ms remaining
             PreloadModePref.setForTesting(PreloadMode.LATE_30S_STANDARD)
             assertFalse(PreloadMode.LATE_30S_STANDARD.allowsPlaylistMixTransitions)
-            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(10_000L, 180_000L, "tA", "tB"))
-            assertTrue(BassSwapTransitionEngine.shouldPreloadNativeTrack(152_000L, 180_000L, "tA", "tB"))
+            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(msPlayed = 10_000L, positionMs = 10_000L, durationMs = 180_000L))
+            assertTrue(BassSwapTransitionEngine.shouldPreloadNativeTrack(msPlayed = 152_000L, positionMs = 152_000L, durationMs = 180_000L))
             assertFalse(BassSwapTransitionEngine.shouldPrepareLocalDeckNow(160_000L, 165_000L))
             assertNull(
-                BassSwapTransitionEngine.resolveLocalPlayerMixPlan(
-                    contextUri = "spotify:playlist:pm_test",
+                BassSwapTransitionEngine.playlistMixPlanForLocal(
+                    durationAMs = 180_000L,
                     fromTrackId = "tA",
                     toTrackId = "tB",
-                    durationAMs = 180_000L,
-                    durationBMs = 180_000L,
-                    bpmA = 124f,
-                    bpmB = 124f,
+                    localListUri = "spotify:playlist:pm_test",
                 ),
             )
 
@@ -263,23 +260,20 @@ class PlaylistMixEngineTest {
             PreloadModePref.setForTesting(PreloadMode.INSTANT_NO_PRELOAD)
             assertTrue(PreloadMode.INSTANT_NO_PRELOAD.allowsPlaylistMixTransitions)
             assertFalse(PreloadMode.INSTANT_NO_PRELOAD.allowsBackgroundAnalysis)
-            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(1_000L, 180_000L, "tA", "tB"))
-            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(50_000L, 180_000L, "tA", "tB"))
-            assertTrue(BassSwapTransitionEngine.shouldPreloadNativeTrack(162_000L, 180_000L, "tA", "tB"))
+            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(msPlayed = 1_000L, positionMs = 1_000L, durationMs = 180_000L))
+            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(msPlayed = 50_000L, positionMs = 50_000L, durationMs = 180_000L))
+            assertTrue(BassSwapTransitionEngine.shouldPreloadNativeTrack(msPlayed = 170_000L, positionMs = 170_000L, durationMs = 180_000L))
 
             // 3. PRE_ARMED_MIX: waits 3 seconds after song start before pre-arming standby deck
             PreloadModePref.setForTesting(PreloadMode.PRE_ARMED_MIX)
-            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(1_500L, 180_000L, "tA", "tB"))
-            assertTrue(BassSwapTransitionEngine.shouldPreloadNativeTrack(3_200L, 180_000L, "tA", "tB"))
+            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(msPlayed = 1_500L, positionMs = 1_500L, durationMs = 180_000L))
+            assertTrue(BassSwapTransitionEngine.shouldPreloadNativeTrack(msPlayed = 3_200L, positionMs = 3_200L, durationMs = 180_000L))
             assertNotNull(
-                BassSwapTransitionEngine.resolveLocalPlayerMixPlan(
-                    contextUri = "spotify:playlist:pm_test",
+                BassSwapTransitionEngine.playlistMixPlanForLocal(
+                    durationAMs = 180_000L,
                     fromTrackId = "tA",
                     toTrackId = "tB",
-                    durationAMs = 180_000L,
-                    durationBMs = 180_000L,
-                    bpmA = 124f,
-                    bpmB = 124f,
+                    localListUri = "spotify:playlist:pm_test",
                 ),
             )
         } finally {
@@ -292,15 +286,14 @@ class PlaylistMixEngineTest {
     @Test
     fun deckHardwareDspAndStemMixerOrthogonalAudioMath() {
         // Bass Swap hardware dB curve: 0.0 -> -30 dB, 0.5 -> -15 dB, 1.0 -> 0 dB
-        assertEquals(-30.0f, DeckHardwareDsp.bassCutDbFor(0.0f), 1e-4f)
-        assertEquals(-15.0f, DeckHardwareDsp.bassCutDbFor(0.5f), 1e-4f)
-        assertEquals(0.0f, DeckHardwareDsp.bassCutDbFor(1.0f), 1e-4f)
+        assertEquals(-30.0f, DeckHardwareDsp.curveToBassDb(0.0f), 1e-4f)
+        assertEquals(-15.0f, DeckHardwareDsp.curveToBassDb(0.5f), 1e-4f)
+        assertEquals(0.0f, DeckHardwareDsp.curveToBassDb(1.0f), 1e-4f)
 
-        // Filter Sweep cutoff curve: 0.0 -> 400 Hz LP, 0.5 -> null (Flat), 1.0 -> 2,500 Hz HP
-        assertEquals(400.0f, DeckHardwareDsp.lowPassCutoffHz(0.0f) ?: 0f, 1.0f)
-        assertNull(DeckHardwareDsp.lowPassCutoffHz(0.5f))
-        assertNull(DeckHardwareDsp.highPassCutoffHz(0.5f))
-        assertEquals(2_500.0f, DeckHardwareDsp.highPassCutoffHz(1.0f) ?: 0f, 1.0f)
+        // Filter Sweep cutoff curve: 0.0 -> 400 Hz LP, 0.5 -> 20,000 Hz (Flat), 1.0 -> 2,500 Hz HP
+        assertEquals(400.0f, DeckHardwareDsp.filterValueToCutoffHz(0.0f), 1.0f)
+        assertEquals(0.0f, DeckHardwareDsp.computeFilterGainDb(1_000.0f, 0.5f), 1e-4f)
+        assertEquals(2_500.0f, DeckHardwareDsp.filterValueToCutoffHz(1.0f), 1.0f)
 
         // Idle bit-exact pass-through in PCM fallback processor
         val controller = StemMixerController("TestDeck")
