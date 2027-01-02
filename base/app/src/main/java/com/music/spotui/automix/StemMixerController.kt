@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.automix
 
-import android.media.audiofx.DynamicsProcessing
-import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
@@ -16,27 +14,25 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 
 /**
- * Mobile-optimized, zero-allocation DJ 3-Band EQ, Bass-Swap, Resonant LP/HP Filter, and Lazy 4-Stem
- * `AudioProcessor` (`< 0.5%` CPU in 3-band EQ mode, lazy STFT/ONNX stem engagement only when stems diverge).
+ * Real-time per-deck DJ DSP stage combining:
+ * 1. Hardware `DynamicsProcessing` / `Equalizer` on `ExoPlayer.audioSessionId` ([DeckHardwareDsp])
+ *    for `< 10ms` zero-buffer-lag Bass Swap (`20–180 Hz`, `0 dB <-> -30 dB`) and Filter Sweep
+ *    (`400 Hz LP <-> 20 kHz Flat <-> 2,500 Hz HP`).
+ * 2. Sample-accurate PCM fallback (4th-order Linkwitz-Riley `180 Hz` isolator + Cytomic SVF +
+ *    optional lazy 4-Stem engine) when a device refuses hardware session effects.
  */
 @OptIn(UnstableApi::class)
 class StemMixerController(
     val deckName: String = "Deck",
-    private val bypassPipelineWhenIdle: Boolean = false,
 ) : BaseAudioProcessor() {
 
-    @Volatile
-    private var pipelineActive: Boolean = false
-
-    @Volatile
-    private var refreshPending: Boolean = false
+    private val hardwareDsp = DeckHardwareDsp(deckName)
 
     @Volatile
     var trackUri: String = ""
@@ -87,15 +83,12 @@ class StemMixerController(
     private var curDrumsStem: Float = 1.0f
     private var curMelodyStem: Float = 1.0f
 
-    // 20ms de-zippering (`tau = 6.7ms` -> 95% settled in 20ms) for < 20ms click-free Mute/Solo/Curve response
     private var dezipperCoeff: Float = 0.003f
     private var processedFramesSinceAnchor: Long = 0L
 
     @Volatile
     private var stemEngine: StemSeparationEngine? = null
-    private var hardwareLimiter: DynamicsProcessing? = null
 
-    // Pre-allocated 4th-order Linkwitz-Riley 3-band crossover biquads (< 180Hz Low, 180-4500Hz Mid, > 4500Hz High)
     private val lrLow1L = LinkwitzBiquad()
     private val lrLow2L = LinkwitzBiquad()
     private val lrLow1R = LinkwitzBiquad()
@@ -122,62 +115,77 @@ class StemMixerController(
         processedFramesSinceAnchor = 0L
     }
 
-    /** Optional Android API 28+ hardware DynamicsProcessing headroom stage on the AudioTrack session. */
+    /** Attaches real Android `DynamicsProcessing` (API 28+) or `Equalizer` to `audioSessionId`. */
     fun attachHardwareSession(audioSessionId: Int) {
-        if (audioSessionId <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
-        if (hardwareLimiter != null) return
-        hardwareLimiter = runCatching {
-            val cfg = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                2,
-                false,
-                0,
-                false,
-                0,
-                false,
-                0,
-                true,
-            ).build()
-            DynamicsProcessing(0, audioSessionId, cfg).apply { enabled = true }
-        }.getOrNull()
+        hardwareDsp.attach(audioSessionId)
     }
 
-    /** Releases heavy STFT stem buffers & hardware session effects once a transition finishes. */
     fun releaseResources() {
         stemEngine = null
-        runCatching { hardwareLimiter?.release() }
-        hardwareLimiter = null
+        hardwareDsp.release()
     }
 
-    /** Applies evaluated `TransitionCurveFrame` targets for either Deck A (`isDeckA = true`) or Deck B. */
-    fun applyFrame(frame: TransitionCurveFrame, isDeckA: Boolean) {
+    /**
+     * Applies evaluated `TransitionCurveFrame` targets for Deck A or Deck B.
+     * When [externalHardwareVolume] is `true`, Deck volume (`0.0f..1.0f`) is driven directly on
+     * `ExoPlayer.volume` (`AudioTrack` gain) so volume changes have `0ms` latency without double-scaling.
+     */
+    fun applyFrame(
+        frame: TransitionCurveFrame,
+        isDeckA: Boolean,
+        externalHardwareVolume: Boolean = true,
+    ) {
         activeMixing = true
+        val bassCurve = if (isDeckA) frame.deckABass else frame.deckBBass
+        val filterCurve = if (isDeckA) frame.deckAFilter else frame.deckBFilter
+        hardwareDsp.updateFromCurves(bassCurve, filterCurve)
+        val hwHandled = hardwareDsp.isAttached
+        val bassLinear = if (hwHandled) 1.0f else DeckHardwareDsp.bassCurveToLinearGain(bassCurve)
+        val pcmFilter = if (hwHandled) 0.5f else filterCurve.coerceIn(0.0f, 1.0f)
+
         if (isDeckA) {
-            targetVolume = frame.deckAVolume.coerceIn(0.0f, 1.25f)
-            targetFilter = frame.deckAFilter.coerceIn(0.0f, 1.0f)
-            targetLowEq = frame.deckABass.coerceIn(0.0f, 1.25f)
+            targetVolume = if (externalHardwareVolume) 1.0f else frame.deckAVolume.coerceIn(0.0f, 1.25f)
+            targetFilter = pcmFilter
+            targetLowEq = bassLinear
             targetMidEq = frame.deckAMidHigh.coerceIn(0.0f, 1.25f)
             targetHighEq = frame.deckAHigh.coerceIn(0.0f, 1.25f)
-            targetBassStem = (frame.deckAStems[StemType.BASS] ?: frame.deckABass).coerceIn(0.0f, 1.25f)
+            targetBassStem = if (hwHandled) 1.0f else bassLinear
             targetVocalsStem = (frame.deckAStems[StemType.VOCALS] ?: frame.deckAMidHigh).coerceIn(0.0f, 1.25f)
             targetDrumsStem = (frame.deckAStems[StemType.DRUMS] ?: frame.deckAHigh).coerceIn(0.0f, 1.25f)
             targetMelodyStem = (frame.deckAStems[StemType.MELODY] ?: frame.deckAMidHigh).coerceIn(0.0f, 1.25f)
         } else {
-            targetVolume = frame.deckBVolume.coerceIn(0.0f, 1.25f)
-            targetFilter = frame.deckBFilter.coerceIn(0.0f, 1.0f)
-            targetLowEq = frame.deckBBass.coerceIn(0.0f, 1.25f)
+            targetVolume = if (externalHardwareVolume) 1.0f else frame.deckBVolume.coerceIn(0.0f, 1.25f)
+            targetFilter = pcmFilter
+            targetLowEq = bassLinear
             targetMidEq = frame.deckBMidHigh.coerceIn(0.0f, 1.25f)
             targetHighEq = frame.deckBHigh.coerceIn(0.0f, 1.25f)
-            targetBassStem = (frame.deckBStems[StemType.BASS] ?: frame.deckBBass).coerceIn(0.0f, 1.25f)
+            targetBassStem = if (hwHandled) 1.0f else bassLinear
             targetVocalsStem = (frame.deckBStems[StemType.VOCALS] ?: frame.deckBMidHigh).coerceIn(0.0f, 1.25f)
             targetDrumsStem = (frame.deckBStems[StemType.DRUMS] ?: frame.deckBHigh).coerceIn(0.0f, 1.25f)
             targetMelodyStem = (frame.deckBStems[StemType.MELODY] ?: frame.deckBMidHigh).coerceIn(0.0f, 1.25f)
         }
     }
 
-    /** Resets all stem, EQ, filter, and volume targets to transparent bypass (`1.0f` / `0.5f`). */
+    /** Immediately applies live slider/curve Bass (`0..1`) and Filter (`0..1`) to hardware & PCM fallback. */
+    fun applyDirectLiveDsp(bassCurveValue: Float, filterValue: Float) {
+        activeMixing = true
+        hardwareDsp.updateFromCurves(bassCurveValue, filterValue)
+        val hwHandled = hardwareDsp.isAttached
+        val bassLinear = if (hwHandled) 1.0f else DeckHardwareDsp.bassCurveToLinearGain(bassCurveValue)
+        targetVolume = 1.0f
+        targetFilter = if (hwHandled) 0.5f else filterValue.coerceIn(0.0f, 1.0f)
+        targetLowEq = bassLinear
+        targetMidEq = 1.0f
+        targetHighEq = 1.0f
+        targetBassStem = bassLinear
+        targetVocalsStem = 1.0f
+        targetDrumsStem = 1.0f
+        targetMelodyStem = 1.0f
+    }
+
     fun resetToUnity(snapImmediately: Boolean = false) {
         activeMixing = false
+        hardwareDsp.resetFlat()
         targetVolume = 1.0f
         targetFilter = 0.5f
         targetLowEq = 1.0f
@@ -214,7 +222,6 @@ class StemMixerController(
             return AudioProcessor.AudioFormat.NOT_SET
         }
         val sr = inputAudioFormat.sampleRate.coerceAtLeast(8_000)
-        // 20ms de-zippering (`tau = 6.7ms` -> 95% settled in 20ms)
         dezipperCoeff = (1.0 - exp(-1.0 / (0.0067 * sr.toDouble()))).toFloat().coerceIn(0.0002f, 0.08f)
         configureCrossoverBiquads(sr)
         stemEngine?.let { existing ->
@@ -224,10 +231,10 @@ class StemMixerController(
     }
 
     private fun configureCrossoverBiquads(sr: Int) {
-        lrLow1L.configureButterworth(180.0f, sr, highPass = false)
-        lrLow2L.configureButterworth(180.0f, sr, highPass = false)
-        lrLow1R.configureButterworth(180.0f, sr, highPass = false)
-        lrLow2R.configureButterworth(180.0f, sr, highPass = false)
+        lrLow1L.configureButterworth(DeckHardwareDsp.BASS_CROSSOVER_HZ, sr, highPass = false)
+        lrLow2L.configureButterworth(DeckHardwareDsp.BASS_CROSSOVER_HZ, sr, highPass = false)
+        lrLow1R.configureButterworth(DeckHardwareDsp.BASS_CROSSOVER_HZ, sr, highPass = false)
+        lrLow2R.configureButterworth(DeckHardwareDsp.BASS_CROSSOVER_HZ, sr, highPass = false)
         val hpCutoff = min(4_500.0f, sr * 0.40f)
         lrHigh1L.configureButterworth(hpCutoff, sr, highPass = true)
         lrHigh2L.configureButterworth(hpCutoff, sr, highPass = true)
@@ -246,7 +253,6 @@ class StemMixerController(
         val approxPosMs = trackPositionAnchorMs + (processedFramesSinceAnchor * 1_000L) / max(1, sr)
         processedFramesSinceAnchor += frameCount.toLong()
 
-        // Strictly zero startup overhead: capture 10s 11025Hz slice ONLY after 5s of settled playback when Mix is on
         val uri = trackUri
         if (uri.isNotEmpty() && approxPosMs >= 5_000L && PlaylistMixRepository.isMixActiveNow()) {
             BeatGridAnalyzer.observePcmChunk(
@@ -260,7 +266,7 @@ class StemMixerController(
             )
         }
 
-        // Fast O(1) zero-allocation pass-through when completely at unity outside transitions
+        // Bit-exact pass-through when idle (preserves EqualizerAudioSinkTest while staying in Media3's active pipeline)
         if (!activeMixing && isSettledAtUnity()) {
             val out = replaceOutputBuffer(inputBuffer.remaining())
             out.put(inputBuffer)
@@ -332,7 +338,6 @@ class StemMixerController(
                 procL = inL
                 procR = inR
             } else {
-                // Lightweight (<0.4% CPU) 4th-order Linkwitz-Riley 3-band DJ Isolator (Low <180Hz, Mid, High >4.5kHz)
                 val lowL = lrLow2L.process(lrLow1L.process(inL))
                 val highL = lrHigh2L.process(lrHigh1L.process(inL))
                 val midL = inL - lowL - highL
@@ -348,7 +353,6 @@ class StemMixerController(
                 }
             }
 
-            // Resonant DJ Low-Pass (<0.5) / High-Pass (>0.5) State-Variable Filter (0.5 = zero-CPU bypass)
             if (abs(curFilter - 0.5f) > 0.012f) {
                 if (f == 0 || (f and 31) == 0) {
                     updateSvfCoefficients(curFilter, sr)
@@ -380,22 +384,9 @@ class StemMixerController(
         out.flip()
     }
 
-    private fun wantsProcessing(): Boolean =
-        !bypassPipelineWhenIdle || activeMixing || !isSettledAtUnity() || PlaylistMixRepository.isMixActiveNow()
-
-    override fun isActive(): Boolean = super.isActive() && wantsProcessing()
-
-    internal fun consumePipelineRefreshRequest(): Boolean {
-        if (!bypassPipelineWhenIdle || !super.isActive() || pipelineActive || refreshPending || !wantsProcessing()) {
-            return false
-        }
-        refreshPending = true
-        return true
-    }
+    internal fun consumePipelineRefreshRequest(): Boolean = false
 
     override fun onFlush() {
-        refreshPending = false
-        pipelineActive = outputAudioFormat != AudioProcessor.AudioFormat.NOT_SET && wantsProcessing()
         if (!activeMixing) {
             stemEngine?.reset()
             resetFilters()
@@ -403,8 +394,6 @@ class StemMixerController(
     }
 
     override fun onReset() {
-        pipelineActive = false
-        refreshPending = false
         resetToUnity(snapImmediately = true)
         releaseResources()
     }
@@ -433,13 +422,7 @@ class StemMixerController(
             isBandsUnity()
 
     private fun updateSvfCoefficients(filterPos: Float, sr: Int) {
-        val cutoffHz = if (filterPos < 0.5f) {
-            val norm = (filterPos / 0.5f).coerceIn(0.0f, 1.0f)
-            (200.0 * (18_000.0 / 200.0).pow(norm.toDouble())).toFloat()
-        } else {
-            val norm = ((filterPos - 0.5f) / 0.5f).coerceIn(0.0f, 1.0f)
-            (20.0 * (4_000.0 / 20.0).pow(norm.toDouble())).toFloat()
-        }
+        val cutoffHz = DeckHardwareDsp.filterValueToCutoffHz(filterPos)
         svfLeft.setCutoff(cutoffHz, 0.85f, sr)
         svfRight.setCutoff(cutoffHz, 0.85f, sr)
     }

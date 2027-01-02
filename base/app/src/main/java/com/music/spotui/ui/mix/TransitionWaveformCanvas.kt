@@ -51,6 +51,7 @@ import app.myspoti.engine.R
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
+import com.music.spotui.automix.BassSwapTransitionEngine
 import com.music.spotui.automix.BeatGridResult
 import com.music.spotui.automix.TrackTransitionConfig
 import com.music.spotui.automix.TransitionCurveEvaluator
@@ -77,12 +78,14 @@ fun DualWaveformOverlapCard(
     onTogglePreview: () -> Unit,
     onCuePointsChanged: (newCueOutMs: Long, newCueInMs: Long) -> Unit,
     onConfigCurveUpdated: (TrackTransitionConfig) -> Unit,
+    onInteractionActiveChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val latestConfig by rememberUpdatedState(config)
     val latestTab by rememberUpdatedState(selectedTab)
     val latestOnCueChanged by rememberUpdatedState(onCuePointsChanged)
     val latestOnCurveUpdated by rememberUpdatedState(onConfigCurveUpdated)
+    val latestOnInteract by rememberUpdatedState(onInteractionActiveChanged)
 
     var zoomFactor by remember { mutableFloatStateOf(1.0f) }
     var gestureMode by remember { mutableIntStateOf(0) }
@@ -155,13 +158,14 @@ fun DualWaveformOverlapCard(
                 .pointerInput(durationAMs, durationBMs, gridA.bpm, gridB.bpm, zoomFactor) {
                     detectTapGestures(
                         onDoubleTap = { offset ->
+                            if (latestTab == EditorCurveTab.FULL_PREVIEW) return@detectTapGestures
                             val cfg = latestConfig
                             val ovSec = cfg.overlapDurationMs / 1_000.0f
                             val pSec = max(4.0f, ovSec * 0.28f) / zoomFactor
                             val totSec = ovSec + 2.0f * pSec
                             val x0 = (pSec / totSec) * size.width
                             val x1 = ((pSec + ovSec) / totSec) * size.width
-                            if (offset.x in x0..x1 && (latestTab == EditorCurveTab.VOLUME || latestTab == EditorCurveTab.FILTER)) {
+                            if (offset.x in x0..x1) {
                                 val u = ((offset.x - x0) / (x1 - x0).coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
                                 val v = (1.0f - (offset.y / size.height.coerceAtLeast(1).toFloat())).coerceIn(0.0f, 1.0f)
                                 latestOnCurveUpdated(insertCurveControlPoint(cfg, latestTab, offset.y < size.height * 0.5f, u, v))
@@ -172,6 +176,7 @@ fun DualWaveformOverlapCard(
                 .pointerInput(durationAMs, durationBMs, gridA.bpm, gridB.bpm, zoomFactor) {
                     detectDragGestures(
                         onDragStart = { startOffset ->
+                            latestOnInteract(true)
                             val cfg = latestConfig
                             val w = size.width.coerceAtLeast(1).toFloat()
                             val h = size.height.coerceAtLeast(1).toFloat()
@@ -189,6 +194,8 @@ fun DualWaveformOverlapCard(
                                 gestureMode = if (startOffset.y < h * 0.5f) 0 else 1
                             }
                         },
+                        onDragEnd = { latestOnInteract(false) },
+                        onDragCancel = { latestOnInteract(false) },
                         onDrag = { change, dragAmount ->
                             change.consume()
                             val cfg = latestConfig
@@ -203,7 +210,15 @@ fun DualWaveformOverlapCard(
                                 2 -> {
                                     val u = ((change.position.x - x0) / (x1 - x0).coerceAtLeast(1f)).coerceIn(0.0f, 1.0f)
                                     val v = (1.0f - (change.position.y / h)).coerceIn(0.0f, 1.0f)
-                                    latestOnCurveUpdated(dragCurveHandle(cfg, latestTab, activeCurveDeck, activePointIdx, u, v))
+                                    val nextCfg = dragCurveHandle(cfg, latestTab, activeCurveDeck, activePointIdx, u, v)
+                                    latestOnCurveUpdated(nextCfg)
+                                    val isDeckA = activeCurveDeck == 0
+                                    when (latestTab) {
+                                        EditorCurveTab.VOLUME -> BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA, vol = v, bass = 1f, filter = 0.5f)
+                                        EditorCurveTab.BASS -> if (activeCurveDeck <= 1) BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA, vol = null, bass = v, filter = 0.5f)
+                                        EditorCurveTab.FILTER -> BassSwapTransitionEngine.pushImmediateSliderAudition(isDeckA, vol = null, bass = 1f, filter = v)
+                                        EditorCurveTab.FULL_PREVIEW -> Unit
+                                    }
                                 }
                                 0 -> {
                                     val msPerPx = (totSec * 1_000.0f) / w
@@ -262,12 +277,12 @@ fun DualWaveformOverlapCard(
                     val x = ((bm.timestampMs - startTimeBMs).toFloat() / totalWindowMs) * w
                     if (x in 0f..w) {
                         drawLine(
-                            color = if (bm.isDownbeat) MixPalette.DeckAGreen.copy(alpha = 0.55f) else MixPalette.HairlineBorder.copy(alpha = 0.45f),
+                            color = if (bm.isDownbeat) MixPalette.DeckBCyan.copy(alpha = 0.55f) else MixPalette.HairlineBorder.copy(alpha = 0.45f),
                             start = Offset(x, midY),
                             end = Offset(x, h),
                             strokeWidth = if (bm.isDownbeat) 1.4.dp.toPx() else 0.75.dp.toPx(),
                         )
-                        if (bm.isDownbeat) drawCircle(MixPalette.DeckAGreen, radius = 2.4.dp.toPx(), center = Offset(x, h - 4.dp.toPx()))
+                        if (bm.isDownbeat) drawCircle(MixPalette.DeckBCyan, radius = 2.4.dp.toPx(), center = Offset(x, h - 4.dp.toPx()))
                     }
                 }
 

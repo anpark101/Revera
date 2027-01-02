@@ -21,11 +21,18 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+/**
+ * Strictly isolated editor tabs:
+ * - [FULL_PREVIEW]: Read-only multi-curve composite view (Volume + Bass + Filter, zero node handles).
+ * - [VOLUME]: Renders & edits ONLY Volume curves (`#1DB954` / `#2DE2E6`).
+ * - [BASS]: Renders & edits ONLY Bass curves (`#FF6B35` / `#FFB703`) + Bass Swap crossover.
+ * - [FILTER]: Renders & edits ONLY Filter curves (`#A855F7` / `#EC4899`).
+ */
 enum class EditorCurveTab {
+    FULL_PREVIEW,
     VOLUME,
     BASS,
     FILTER,
-    STEMS,
 }
 
 internal fun DrawScope.drawActiveTabCurves(
@@ -36,7 +43,7 @@ internal fun DrawScope.drawActiveTabCurves(
     canvasH: Float,
 ) {
     val spanW = (x1 - x0).coerceAtLeast(1f)
-    fun drawPointsCurve(points: List<AutomationPoint>, color: Color, showHandles: Boolean) {
+    fun drawPointsCurve(points: List<AutomationPoint>, color: Color, showHandles: Boolean, strokeDp: Float = 2.4f) {
         if (points.isEmpty()) return
         val path = Path()
         points.forEachIndexed { idx, pt ->
@@ -47,46 +54,58 @@ internal fun DrawScope.drawActiveTabCurves(
         drawPath(
             path = path,
             color = color,
-            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = Stroke(width = strokeDp.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
         if (showHandles) {
             for (pt in points) {
                 val px = x0 + pt.t.coerceIn(0f, 1f) * spanW
                 val py = (1.0f - pt.value.coerceIn(0f, 1f)) * canvasH
-                drawCircle(color = MixPalette.CanvasBg, radius = 5.5.dp.toPx(), center = Offset(px, py))
-                drawCircle(color = color, radius = 4.dp.toPx(), center = Offset(px, py))
+                drawCircle(color = MixPalette.CanvasBg, radius = 6.dp.toPx(), center = Offset(px, py))
+                drawCircle(color = color, radius = 4.4.dp.toPx(), center = Offset(px, py))
             }
         }
     }
 
     when (tab) {
+        EditorCurveTab.FULL_PREVIEW -> {
+            // Read-only composite overlay of all 3 curve families (zero draggable handles)
+            drawPointsCurve(cfg.deckAFilterCurve, MixPalette.FilterPurpleA.copy(alpha = 0.72f), showHandles = false, strokeDp = 1.7f)
+            drawPointsCurve(cfg.deckBFilterCurve, MixPalette.FilterPinkB.copy(alpha = 0.72f), showHandles = false, strokeDp = 1.7f)
+            drawPointsCurve(cfg.deckABassCurve, MixPalette.BassOrangeA.copy(alpha = 0.80f), showHandles = false, strokeDp = 1.9f)
+            drawPointsCurve(cfg.deckBBassCurve, MixPalette.BassGoldB.copy(alpha = 0.80f), showHandles = false, strokeDp = 1.9f)
+            drawPointsCurve(cfg.deckAVolumeCurve, MixPalette.DeckAGreen, showHandles = false, strokeDp = 2.5f)
+            drawPointsCurve(cfg.deckBVolumeCurve, MixPalette.DeckBCyan, showHandles = false, strokeDp = 2.5f)
+        }
         EditorCurveTab.VOLUME -> {
             drawPointsCurve(cfg.deckAVolumeCurve, MixPalette.DeckAGreen, showHandles = true)
             drawPointsCurve(cfg.deckBVolumeCurve, MixPalette.DeckBCyan, showHandles = true)
         }
         EditorCurveTab.BASS -> {
-            drawPointsCurve(cfg.deckABassCurve, MixPalette.DeckAGreen.copy(alpha = 0.85f), showHandles = false)
-            drawPointsCurve(cfg.deckBBassCurve, MixPalette.DeckBCyan.copy(alpha = 0.85f), showHandles = false)
+            drawPointsCurve(cfg.deckABassCurve, MixPalette.BassOrangeA, showHandles = true)
+            drawPointsCurve(cfg.deckBBassCurve, MixPalette.BassGoldB, showHandles = true)
             val cx = x0 + cfg.bassSwapCrossoverPoint.coerceIn(0.05f, 0.95f) * spanW
             drawLine(
-                color = MixPalette.BassSwapCoral,
+                color = MixPalette.BassOrangeA.copy(alpha = 0.55f),
                 start = Offset(cx, 0f),
                 end = Offset(cx, canvasH),
-                strokeWidth = 2.dp.toPx(),
+                strokeWidth = 1.5.dp.toPx(),
             )
             drawCircle(
-                color = MixPalette.BassSwapCoral,
-                radius = 6.dp.toPx(),
+                color = MixPalette.BassOrangeA,
+                radius = 5.5.dp.toPx(),
                 center = Offset(cx, canvasH * 0.5f),
             )
         }
         EditorCurveTab.FILTER -> {
-            drawPointsCurve(cfg.deckAFilterCurve, MixPalette.FilterAmber, showHandles = true)
-            drawPointsCurve(cfg.deckBFilterCurve, MixPalette.DeckBCyan, showHandles = true)
-        }
-        EditorCurveTab.STEMS -> {
-            drawPointsCurve(cfg.deckAMidHighCurve, MixPalette.DeckAGreen.copy(alpha = 0.75f), showHandles = false)
-            drawPointsCurve(cfg.deckBMidHighCurve, MixPalette.DeckBCyan.copy(alpha = 0.75f), showHandles = false)
+            val midY = canvasH * 0.5f
+            drawLine(
+                color = MixPalette.HairlineBorder.copy(alpha = 0.7f),
+                start = Offset(x0, midY),
+                end = Offset(x1, midY),
+                strokeWidth = 1.dp.toPx(),
+            )
+            drawPointsCurve(cfg.deckAFilterCurve, MixPalette.FilterPurpleA, showHandles = true)
+            drawPointsCurve(cfg.deckBFilterCurve, MixPalette.FilterPinkB, showHandles = true)
         }
     }
 }
@@ -125,6 +144,12 @@ internal fun snapNearBeat(rawMs: Long, grid: BeatGridResult, durationMs: Long, f
     }
 }
 
+/**
+ * Strictly hit-tests ONLY the active tab's curve nodes:
+ * - [EditorCurveTab.FULL_PREVIEW]: returns `null` (read-only curves, zero node handles).
+ * - [EditorCurveTab.BASS]: hit-tests `deckABassCurve` (`0`), `deckBBassCurve` (`1`), and crossover (`2 to 0`).
+ * - [EditorCurveTab.VOLUME] / [EditorCurveTab.FILTER]: hit-tests ONLY that tab's Deck A / Deck B curves.
+ */
 internal fun hitTestCurveHandle(
     pos: Offset,
     x0: Float,
@@ -134,17 +159,15 @@ internal fun hitTestCurveHandle(
     tab: EditorCurveTab,
     hitRadiusPx: Float,
 ): Pair<Int, Int>? {
+    if (tab == EditorCurveTab.FULL_PREVIEW) return null
     if (pos.x < x0 - hitRadiusPx || pos.x > x1 + hitRadiusPx) return null
     val spanW = (x1 - x0).coerceAtLeast(1f)
-    if (tab == EditorCurveTab.BASS) {
-        val cx = x0 + cfg.bassSwapCrossoverPoint * spanW
-        if (abs(pos.x - cx) <= hitRadiusPx) return 0 to 0
-        return null
-    }
+
     val (curveA, curveB) = when (tab) {
         EditorCurveTab.VOLUME -> cfg.deckAVolumeCurve to cfg.deckBVolumeCurve
+        EditorCurveTab.BASS -> cfg.deckABassCurve to cfg.deckBBassCurve
         EditorCurveTab.FILTER -> cfg.deckAFilterCurve to cfg.deckBFilterCurve
-        else -> return null
+        EditorCurveTab.FULL_PREVIEW -> return null
     }
     var bestDeck = -1
     var bestIdx = -1
@@ -157,7 +180,15 @@ internal fun hitTestCurveHandle(
         val d = hypot(pos.x - (x0 + pt.t * spanW), pos.y - (1f - pt.value) * canvasH)
         if (d <= bestDist) { bestDist = d; bestDeck = 1; bestIdx = idx }
     }
-    return if (bestDeck >= 0) bestDeck to bestIdx else null
+    if (bestDeck >= 0) return bestDeck to bestIdx
+
+    if (tab == EditorCurveTab.BASS) {
+        val cx = x0 + cfg.bassSwapCrossoverPoint * spanW
+        if (abs(pos.x - cx) <= hitRadiusPx && abs(pos.y - canvasH * 0.5f) <= hitRadiusPx * 1.4f) {
+            return 2 to 0
+        }
+    }
+    return null
 }
 
 internal fun dragCurveHandle(
@@ -168,7 +199,8 @@ internal fun dragCurveHandle(
     u: Float,
     v: Float,
 ): TrackTransitionConfig {
-    if (tab == EditorCurveTab.BASS) {
+    if (tab == EditorCurveTab.FULL_PREVIEW) return cfg
+    if (tab == EditorCurveTab.BASS && deck == 2) {
         return TransitionPresets.withBassSwapCrossover(cfg, u)
     }
     fun mutate(list: List<AutomationPoint>): List<AutomationPoint> {
@@ -188,12 +220,17 @@ internal fun dragCurveHandle(
         } else {
             cfg.copy(transitionStyle = TransitionStyle.CUSTOM, deckBVolumeCurve = mutate(cfg.deckBVolumeCurve), customEdited = true)
         }
+        EditorCurveTab.BASS -> if (deck == 0) {
+            cfg.copy(transitionStyle = TransitionStyle.CUSTOM, deckABassCurve = mutate(cfg.deckABassCurve), customEdited = true)
+        } else {
+            cfg.copy(transitionStyle = TransitionStyle.CUSTOM, deckBBassCurve = mutate(cfg.deckBBassCurve), customEdited = true)
+        }
         EditorCurveTab.FILTER -> if (deck == 0) {
             cfg.copy(transitionStyle = TransitionStyle.CUSTOM, deckAFilterCurve = mutate(cfg.deckAFilterCurve), customEdited = true)
         } else {
             cfg.copy(transitionStyle = TransitionStyle.CUSTOM, deckBFilterCurve = mutate(cfg.deckBFilterCurve), customEdited = true)
         }
-        else -> cfg
+        EditorCurveTab.FULL_PREVIEW -> cfg
     }
 }
 
@@ -214,12 +251,17 @@ internal fun insertCurveControlPoint(
         } else {
             cfg.copy(transitionStyle = TransitionStyle.CUSTOM, deckBVolumeCurve = addPt(cfg.deckBVolumeCurve), customEdited = true)
         }
+        EditorCurveTab.BASS -> if (isTopDeck) {
+            cfg.copy(transitionStyle = TransitionStyle.CUSTOM, deckABassCurve = addPt(cfg.deckABassCurve), customEdited = true)
+        } else {
+            cfg.copy(transitionStyle = TransitionStyle.CUSTOM, deckBBassCurve = addPt(cfg.deckBBassCurve), customEdited = true)
+        }
         EditorCurveTab.FILTER -> if (isTopDeck) {
             cfg.copy(transitionStyle = TransitionStyle.CUSTOM, deckAFilterCurve = addPt(cfg.deckAFilterCurve), customEdited = true)
         } else {
             cfg.copy(transitionStyle = TransitionStyle.CUSTOM, deckBFilterCurve = addPt(cfg.deckBFilterCurve), customEdited = true)
         }
-        else -> cfg
+        EditorCurveTab.FULL_PREVIEW -> cfg
     }
 }
 

@@ -566,6 +566,7 @@ class ContextViewModel(
             sort.apply(p.tracks).map { it.spotifyTrackId }, song.spotifyTrackId, p.complete,
             offline = !store.isOnline(app), dataSaver = com.music.spotui.data.DataSaver.active, isDownloaded = store::isDownloaded,
         )
+        com.music.spotui.automix.PlaylistMixRepository.onPlaybackContextChanged(p.uri)
         if (ids != null) {
             val local = ids.mapNotNull { store.tracks[it] }
             val at = local.indexOfFirst { it.trackId == song.spotifyTrackId }.coerceAtLeast(0)
@@ -599,7 +600,7 @@ class ContextViewModel(
         if (p.type == "liked" || p.type == "liked-artist") SongPlayer.registerLikedSongs(p.tracks.map { it.url })
         // Sorted by the user: Spotify plays the list in that order, not the playlist's. An
         // artist's liked songs are a part of Liked Songs: always given, so only they play.
-        val order = if (sort.isCustom && p.type != "liked-artist" && !forceOrder) null
+        val order = if (sort.isCustom && p.type != "liked-artist" && !forceOrder && !com.music.spotui.automix.PlaylistMixRepository.isMixEnabled(p.uri)) null
             else sort.apply(p.tracks).filter { it.spotifyTrackId.isNotBlank() }.map { "spotify:track:${it.spotifyTrackId}" }
         // Myspoti's shuffle (an option): with shuffle on, every song of the list once, in an order of its own.
         if (com.music.spotui.di.AppShuffle.play(p, song, order)) {

@@ -242,6 +242,15 @@ object PlaylistMixRepository {
 
     fun shouldEngageNativeAudio(): Boolean = isMixActiveNow()
 
+    fun onPlaybackContextChanged(contextUri: String?) {
+        if (contextUri.isNullOrBlank()) return
+        if (contextUri.contains("playlist") || contextUri.contains("collection") || contextUri.contains("liked")) {
+            activePlaylistId = TrackTransitionConfig.normalizePlaylistKey(contextUri)
+        } else if (contextUri.startsWith("spotify:album:") || contextUri.startsWith("spotify:artist:") || contextUri.startsWith("spotify:show:")) {
+            activePlaylistId = null
+        }
+    }
+
     fun setMixEnabled(context: Context?, playlistUriOrId: String, enabled: Boolean) {
         ensureInitialized(context)
         val id = TrackTransitionConfig.normalizePlaylistKey(playlistUriOrId)
@@ -254,6 +263,9 @@ object PlaylistMixRepository {
         }
         _enabledPlaylists.value = enabledSet.toSet()
         notifyEngineIfAttached(context)
+        if (enabled && (context != null || appContext != null)) {
+            runCatching { com.music.spotui.di.NativeAudio.adoptActiveWebSessionIfNeeded() }
+        }
         val ctx = context?.applicationContext ?: appContext ?: return
         scope.launch {
             runCatching {

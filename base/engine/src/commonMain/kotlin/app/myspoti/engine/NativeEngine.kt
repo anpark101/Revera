@@ -1118,7 +1118,12 @@ class NativeEngine(
                     // The timeline went out right after the next track's first audio following a
                     // natural end, and 120 s after that (end-of-track: +0.45 s, then +120 s).
                     if (flushOnFirstPlay) { flushOnFirstPlay = false; flushTimeline() }
-                    if (config.preloadBeforeEndMs == null) preloadNext(p)
+                    val gate = config.shouldPreloadNow
+                    if (gate != null) {
+                        if (gate(p.msPlayed, e.positionMs, p.durationMs)) preloadNext(p)
+                    } else if (config.preloadBeforeEndMs == null) {
+                        preloadNext(p)
+                    }
                 }
                 if (p.pending == Playback.Pending.Resume) {
                     p.pending = null
@@ -1179,20 +1184,30 @@ class NativeEngine(
         else if (nowMs - timeline.lastFlushMs >= 120_000) flushTimeline()
     }
 
+    /** Explicitly requests next-track preload immediately (e.g. when Transition Editor Preview opens). */
+    fun requestImmediatePreload() {
+        scope.launch { lock.withLock { current?.let(::preloadNext) } }
+    }
+
     /** `started_playing` after ~1 s of real audio, `played_threshold_reached` at `ms_played_until_update`. */
     private suspend fun progress(p: Playback, position: Long) {
         if (p.playing) timeline.tick(p, position)
+        val gate = config.shouldPreloadNow
         if (!p.started && p.msPlayed >= STARTED_AFTER_MS) {
             p.started = true
             putState(p, "started_playing", position, position)
-            if (config.preloadBeforeEndMs == null) preloadNext(p)
+            if (gate == null && config.preloadBeforeEndMs == null) preloadNext(p)
         }
         if (p.started && !p.thresholdSent && p.msPlayed >= p.track.msPlayedUntilUpdate) {
             p.thresholdSent = true
             putState(p, "played_threshold_reached", position, position)
         }
-        val lead = config.preloadBeforeEndMs
-        if (lead != null && p.started && p.durationMs - position <= maxOf(lead, 48_000L)) preloadNext(p)
+        if (gate != null) {
+            if (gate(p.msPlayed, position, p.durationMs)) preloadNext(p)
+        } else {
+            val lead = config.preloadBeforeEndMs
+            if (lead != null && p.started && p.durationMs - position <= maxOf(lead, 48_000L)) preloadNext(p)
+        }
     }
 
     private fun stateFor(sm: StateMachine, stateId: String): SmState? =

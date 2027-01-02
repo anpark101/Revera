@@ -202,9 +202,10 @@
     <string name="playlist_mix_style_filter_sweep">Filter Sweep</string>
     <string name="playlist_mix_style_hard_cut">Hard Cut</string>
     <string name="playlist_mix_style_custom">Custom</string>
+    <string name="playlist_mix_tab_full_preview">Full Preview</string>
     <string name="playlist_mix_tab_volume">Volume</string>
-    <string name="playlist_mix_tab_bass">EQ</string>
-    <string name="playlist_mix_tab_filter">Effects</string>
+    <string name="playlist_mix_tab_bass">Bass</string>
+    <string name="playlist_mix_tab_filter">Filter</string>
     <string name="playlist_mix_tab_stems">4-Stem Mixer</string>
     <string name="playlist_mix_stem_bass">Bass</string>
     <string name="playlist_mix_stem_vocals">Vocals</string>
@@ -217,4 +218,17 @@
     <string name="playlist_mix_close">Close</string>
     <string name="playlist_mix_applied_all">Transition preset applied to all pairs in this playlist</string>
     <string name="playlist_mix_reset_done">Transition reset to default</string>
+    <string name="settings_preload_mode_title">Song Preloading Mode</string>
+    <string name="settings_preload_mode_detail">Choose how Revera prepares the next song so playback starts with zero buffer wait.</string>
+    <string name="preload_mode_late_30s_short">30s Preload</string>
+    <string name="preload_mode_late_30s_title">30s Background Preload - Standard Playback Only</string>
+    <string name="preload_mode_late_30s_detail">Starts every song immediately. Quietly preloads the next track at 30s remaining for standard gapless playback. Disables custom DJ mix transitions.</string>
+    <string name="preload_mode_instant_short">Instant Load</string>
+    <string name="preload_mode_instant_title">Instant Load - No Preloading</string>
+    <string name="preload_mode_instant_detail">Disables standby pre-buffering and background BPM scanning while playing so every song gets 100% network priority. Prepares Track B only on Preview or at trigger.</string>
+    <string name="preload_mode_pre_armed_short">Pre-Armed Mix</string>
+    <string name="preload_mode_pre_armed_title">Pre-Armed Mix Mode</string>
+    <string name="preload_mode_pre_armed_detail">Waits until Track A plays smoothly for over 3 seconds before quietly pre-arming Track B at its Cue-In for sub-20ms DJ transitions.</string>
+    <string name="playlist_mix_disabled_in_30s_notice">Mix transitions disabled in 30s Preload mode</string>
+    <string name="playlist_mix_switch_to_pre_armed">Switch to Pre-Armed Mix</string>
 </resources>

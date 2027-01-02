@@ -157,7 +157,15 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         (enabled || com.music.spotui.automix.PlaylistMixRepository.shouldEngageNativeAudio()) &&
             System.currentTimeMillis() >= asideUntil
 
-    fun refreshMixPlan() { player?.refreshDualDeckPlan() }
+    fun refreshMixPlan() { player?.refreshDualDeckPlan(); if (com.music.spotui.automix.TransitionPreviewPlayer.nativeLoopPairKey.isNotEmpty()) engine?.requestImmediatePreload() }
+    fun applyLiveMixAudition(isDeckA: Boolean, volume: Float?, bass: Float, filter: Float) { player?.applyLiveMixAudition(isDeckA, volume, bass, filter) }
+    fun clearLiveMixAudition() { player?.clearLiveMixAudition() }
+    fun adoptActiveWebSessionIfNeeded() {
+        if (!on || holdsPlayback || mirrors || LocalPlayer.active.value || !MyspotiRuntime.isStarted) return
+        val sp = MyspotiRuntime.spotify
+        if (sp.player.remoteControl || sp.player.pageState.value?.isPaused != false) return
+        scope.launch { runCatching { sp.devices.pullToOwnDevice() } }
+    }
 
     /** The engine could not play ([why]): the page is the player for [ASIDE_MS], then the engine is tried again. */
     private fun setAside(why: String) {
@@ -736,7 +744,9 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         val startedAt = android.os.SystemClock.elapsedRealtime()
         fun stage(name: String) = log("native init $name: ${android.os.SystemClock.elapsedRealtime() - startedAt} ms")
         val spotify = MyspotiRuntime.spotify
-        val config = NativeTokens.config(spotify.http)
+        val config = NativeTokens.config(spotify.http).copy(
+            shouldPreloadNow = com.music.spotui.automix.BassSwapTransitionEngine::shouldPreloadNativeTrack,
+        )
         stage("configuration")
         val existingHttp = http
         val chromium = if (existingHttp != null && !existingHttp.status.startsWith("unavailable")) {

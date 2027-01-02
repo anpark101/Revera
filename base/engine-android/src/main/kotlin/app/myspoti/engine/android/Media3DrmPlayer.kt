@@ -264,7 +264,7 @@ class Media3DrmPlayer(
             .build()
         playbackHandler = Handler(exo.playbackLooper)
         playbackDispatcher = playbackHandler.asCoroutineDispatcher()
-        exo.addListener(events)
+        exo.addListener(events); dualDeck.attachPrimaryPlayer(exo)
         dualDeck.primaryPosProvider = ::position
         dualDeck.activePrimaryExoProvider = { if (::exo.isInitialized) exo else null }
         dualDeck.baseSpeedProvider = { playbackSpeed }
@@ -412,6 +412,7 @@ class Media3DrmPlayer(
                 holdDrm()
                 releasePreloadsExcept(media.fileId)
                 dualDeck.onPreloaded(media, item.uri.toString())
+                current?.let { c -> dualDeck.checkSchedule(c.media, position(), exo.duration.takeIf { it != C.TIME_UNSET } ?: c.media.durationMs, muted, sources) { ++mediaGeneration } }
                 items.keys.retainAll(dualDeck.retainItemUris(setOfNotNull(currentUri, item.uri.toString())))
                 val session = withContext(playbackDispatcher) { drm.acquireSession(null, format) }
                 if (session != null) {
@@ -436,6 +437,8 @@ class Media3DrmPlayer(
     private fun releaseOnPlayback(s: DrmSession) { playbackHandler.post { s.release(null) } }
 
     fun refreshDualDeckPlan() = onPlayer { dualDeck.invalidatePlan(sources) { ++mediaGeneration } }
+    fun applyLiveMixAudition(isDeckA: Boolean, volume: Float?, bass: Float, filter: Float) = dualDeck.applyLiveAudition(isDeckA, volume, bass, filter)
+    fun clearLiveMixAudition() = dualDeck.clearLiveAudition()
 
     override fun pause() = onPlayer {
         wantsPlay = false; dualDeck.onPause()
@@ -463,7 +466,7 @@ class Media3DrmPlayer(
     }
 
     override fun seekTo(positionMs: Long) = onPlayer {
-        dualDeck.abortAndReset(); seekPending = true
+        dualDeck.onPrimarySeek(positionMs); seekPending = true
         seekStartMs = System.currentTimeMillis()
         endedSent = false
         publishLiveSnapshot(posMs = positionMs, bumpDiscontinuity = true, overridePlaying = false, overrideBuffering = true)

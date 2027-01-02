@@ -40,6 +40,8 @@ data class EngineConfig(
     val playbackStrategy: String = "MSE",
     /** Preload the next track's media and licence this long before the end; null = as soon as playing. */
     val preloadBeforeEndMs: Long? = null,
+    /** Dynamic preload gate `(msPlayed, positionMs, durationMs) -> allowPreload`; null uses [preloadBeforeEndMs]. */
+    val shouldPreloadNow: ((Long, Long, Long) -> Boolean)? = null,
     /** Retries after a 429 before the error reaches the caller. */
     val maxRateLimitRetries: Int = 3,
 ) {

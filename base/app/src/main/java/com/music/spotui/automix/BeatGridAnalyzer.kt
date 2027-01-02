@@ -2,6 +2,7 @@
 package com.music.spotui.automix
 
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.preferences.PreloadModePref
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Collections
@@ -18,6 +19,7 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -109,6 +111,13 @@ object BeatGridAnalyzer {
 
     val analysisDispatcher = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + analysisDispatcher)
+    @Volatile private var lazyJob: Job? = null
+
+    fun cancelBackgroundQueue() {
+        lazyJob?.cancel()
+        lazyJob = null
+        ringBuffers.clear()
+    }
 
     private val lruCache: MutableMap<String, BeatGridResult> = Collections.synchronizedMap(
         object : LinkedHashMap<String, BeatGridResult>(MAX_LRU_ENTRIES, 0.75f, true) {
@@ -163,10 +172,12 @@ object BeatGridAnalyzer {
      * when `TransitionEditorSheet` opens or Mix Mode is enabled, with zero main/playback thread impact.
      */
     fun requestLazyAnalysis(songs: List<SongsModel>) {
-        if (songs.isEmpty()) return
-        scope.launch {
+        if (songs.isEmpty() || !PreloadModePref.current.allowsBackgroundAnalysis) return
+        lazyJob?.cancel()
+        lazyJob = scope.launch {
             var updated = false
             for (song in songs.take(24)) {
+                if (!PreloadModePref.current.allowsBackgroundAnalysis) break
                 val id = song.spotifyTrackId.ifEmpty { song.id.toString() }
                 val norm = TrackTransitionConfig.normalizeTrackKey(id)
                 if (norm.isEmpty() || lruCache[norm]?.fromRealPcm == true) continue
@@ -365,6 +376,7 @@ object BeatGridAnalyzer {
         channelCount: Int,
         pcmEncoding: Int,
     ) {
+        if (!PreloadModePref.current.allowsBackgroundAnalysis) return
         if (positionMs < 5_000L || sampleRate <= 0 || channelCount <= 0 || !pcmBuffer.hasRemaining()) return
         val id = TrackTransitionConfig.normalizeTrackKey(trackUriOrId)
         if (id.isEmpty() || lruCache[id]?.fromRealPcm == true) return

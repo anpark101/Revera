@@ -1738,6 +1738,7 @@ object SongPlayer {
             return
         }
         MixedPlaylistQueue.clear()
+        com.music.spotui.automix.PlaylistMixRepository.onPlaybackContextChanged(contextUri)
         val ytmKey = song.removePrefix(com.music.spotui.data.catalog.CatalogRuntime.PLAY_PREFIX).substringBefore('|')
         if (ytmKey.startsWith("ytmusic:track:")) {
             val store = com.music.spotui.data.offline.OfflineStore

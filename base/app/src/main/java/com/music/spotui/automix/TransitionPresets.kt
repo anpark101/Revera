@@ -63,21 +63,12 @@ object TransitionPresets {
         val effective = resolveEffectiveStyle(style, bpmA, bpmB)
         val halfRamp = ((TrackTransitionConfig.DEZIPPER_RAMP_MS * 0.5f) / durationMs.toFloat())
             .coerceIn(0.002f, 0.03f)
+        val unity = listOf(AutomationPoint(0.0f, 1.0f), AutomationPoint(1.0f, 1.0f))
         return when (effective) {
             TransitionStyle.BASS_SWAP -> {
                 val x = base.bassSwapCrossoverPoint.coerceIn(0.10f, 0.90f)
                 val x0 = (x - halfRamp).coerceAtLeast(0.01f)
                 val x1 = (x + halfRamp).coerceAtMost(0.99f)
-                val midA = listOf(
-                    AutomationPoint(0.0f, 1.0f),
-                    AutomationPoint(0.65f, 0.92f),
-                    AutomationPoint(1.0f, 0.0f),
-                )
-                val midB = listOf(
-                    AutomationPoint(0.0f, 0.0f),
-                    AutomationPoint(0.35f, 0.92f),
-                    AutomationPoint(1.0f, 1.0f),
-                )
                 base.copy(
                     transitionStyle = style,
                     overlapDurationMs = durationMs,
@@ -107,10 +98,10 @@ object TransitionPresets {
                     ),
                     deckAFilterCurve = flatFilterCurve(),
                     deckBFilterCurve = flatFilterCurve(),
-                    deckAMidHighCurve = midA,
-                    deckBMidHighCurve = midB,
-                    deckAHighCurve = midA,
-                    deckBHighCurve = midB,
+                    deckAMidHighCurve = unity,
+                    deckBMidHighCurve = unity,
+                    deckAHighCurve = unity,
+                    deckBHighCurve = unity,
                 )
             }
             TransitionStyle.SMOOTH_BLEND -> {
@@ -128,29 +119,19 @@ object TransitionPresets {
                     overlapDurationMs = durationMs,
                     deckAVolumeCurve = volA,
                     deckBVolumeCurve = volB,
-                    deckABassCurve = volA,
-                    deckBBassCurve = volB,
+                    deckABassCurve = unity,
+                    deckBBassCurve = unity,
                     deckAFilterCurve = flatFilterCurve(),
                     deckBFilterCurve = flatFilterCurve(),
-                    deckAMidHighCurve = volA,
-                    deckBMidHighCurve = volB,
-                    deckAHighCurve = volA,
-                    deckBHighCurve = volB,
+                    deckAMidHighCurve = unity,
+                    deckBMidHighCurve = unity,
+                    deckAHighCurve = unity,
+                    deckBHighCurve = unity,
                 )
             }
             TransitionStyle.RISE -> {
                 val swap0 = (0.75f - halfRamp).coerceAtLeast(0.01f)
                 val swap1 = (0.75f + halfRamp).coerceAtMost(0.99f)
-                val midA = listOf(
-                    AutomationPoint(0.0f, 1.0f),
-                    AutomationPoint(0.75f, 0.95f),
-                    AutomationPoint(1.0f, 0.0f),
-                )
-                val midB = listOf(
-                    AutomationPoint(0.0f, 0.25f),
-                    AutomationPoint(0.75f, 1.0f),
-                    AutomationPoint(1.0f, 1.0f),
-                )
                 base.copy(
                     transitionStyle = style,
                     overlapDurationMs = durationMs,
@@ -188,43 +169,32 @@ object TransitionPresets {
                         AutomationPoint(0.75f, 0.54f),
                         AutomationPoint(1.0f, 0.50f),
                     ),
-                    deckAMidHighCurve = midA,
-                    deckBMidHighCurve = midB,
-                    deckAHighCurve = midA,
-                    deckBHighCurve = midB,
+                    deckAMidHighCurve = unity,
+                    deckBMidHighCurve = unity,
+                    deckAHighCurve = unity,
+                    deckBHighCurve = unity,
                 )
             }
             TransitionStyle.FADE -> {
                 val linOut = listOf(AutomationPoint(0.0f, 1.0f), AutomationPoint(1.0f, 0.0f))
                 val linIn = listOf(AutomationPoint(0.0f, 0.0f), AutomationPoint(1.0f, 1.0f))
-                val flatOne = listOf(AutomationPoint(0.0f, 1.0f), AutomationPoint(1.0f, 1.0f))
                 base.copy(
                     transitionStyle = style,
                     overlapDurationMs = durationMs,
                     deckAVolumeCurve = linOut,
                     deckBVolumeCurve = linIn,
-                    deckABassCurve = flatOne,
-                    deckBBassCurve = flatOne,
+                    deckABassCurve = unity,
+                    deckBBassCurve = unity,
                     deckAFilterCurve = flatFilterCurve(),
                     deckBFilterCurve = flatFilterCurve(),
-                    deckAMidHighCurve = flatOne,
-                    deckBMidHighCurve = flatOne,
-                    deckAHighCurve = flatOne,
-                    deckBHighCurve = flatOne,
+                    deckAMidHighCurve = unity,
+                    deckBMidHighCurve = unity,
+                    deckAHighCurve = unity,
+                    deckBHighCurve = unity,
                 )
             }
             TransitionStyle.FILTER_SWEEP -> {
                 val x = base.bassSwapCrossoverPoint.coerceIn(0.20f, 0.80f)
-                val midA = listOf(
-                    AutomationPoint(0.0f, 1.0f),
-                    AutomationPoint(0.50f, 0.45f),
-                    AutomationPoint(1.0f, 0.0f),
-                )
-                val midB = listOf(
-                    AutomationPoint(0.0f, 0.35f),
-                    AutomationPoint(0.65f, 0.90f),
-                    AutomationPoint(1.0f, 1.0f),
-                )
                 base.copy(
                     transitionStyle = style,
                     overlapDurationMs = durationMs,
@@ -258,10 +228,10 @@ object TransitionPresets {
                         AutomationPoint(0.55f, 0.66f),
                         AutomationPoint(1.0f, 0.50f),
                     ),
-                    deckAMidHighCurve = midA,
-                    deckBMidHighCurve = midB,
-                    deckAHighCurve = midA,
-                    deckBHighCurve = midB,
+                    deckAMidHighCurve = unity,
+                    deckBMidHighCurve = unity,
+                    deckAHighCurve = unity,
+                    deckBHighCurve = unity,
                 )
             }
             TransitionStyle.HARD_CUT -> {
@@ -289,10 +259,10 @@ object TransitionPresets {
                     deckBBassCurve = jumpB,
                     deckAFilterCurve = flatFilterCurve(),
                     deckBFilterCurve = flatFilterCurve(),
-                    deckAMidHighCurve = dropA,
-                    deckBMidHighCurve = jumpB,
-                    deckAHighCurve = dropA,
-                    deckBHighCurve = jumpB,
+                    deckAMidHighCurve = unity,
+                    deckBMidHighCurve = unity,
+                    deckAHighCurve = unity,
+                    deckBHighCurve = unity,
                 )
             }
             TransitionStyle.AUTO, TransitionStyle.CUSTOM -> base

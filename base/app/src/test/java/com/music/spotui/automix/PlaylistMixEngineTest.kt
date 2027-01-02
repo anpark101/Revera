@@ -1,6 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.automix
 
+import androidx.compose.ui.geometry.Offset
+import com.music.spotui.data.preferences.PreloadMode
+import com.music.spotui.data.preferences.PreloadModePref
+import com.music.spotui.ui.mix.EditorCurveTab
+import com.music.spotui.ui.mix.dragCurveHandle
+import com.music.spotui.ui.mix.hitTestCurveHandle
+import com.music.spotui.ui.mix.insertCurveControlPoint
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
@@ -222,6 +231,157 @@ class PlaylistMixEngineTest {
         } finally {
             PlaylistMixRepository.setMixEnabled(null, "spotify:playlist:playlist_test", false)
             PlaylistMixRepository.resetConfig(null, "playlist_test", "t2", "t3")
+            PlaylistMixRepository.activePlaylistId = null
+        }
+    }
+
+    @Test
+    fun preloadModeGatesStartupAndTransitionsDeterministically() {
+        val prevMode = PreloadModePref.current
+        try {
+            PlaylistMixRepository.setMixEnabled(null, "spotify:playlist:pm_test", true)
+
+            // 1. LATE_30S_STANDARD: disables Mix transitions and waits until <= 30_000ms remaining
+            PreloadModePref.setForTesting(PreloadMode.LATE_30S_STANDARD)
+            assertFalse(PreloadMode.LATE_30S_STANDARD.allowsPlaylistMixTransitions)
+            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(10_000L, 180_000L, "tA", "tB"))
+            assertTrue(BassSwapTransitionEngine.shouldPreloadNativeTrack(152_000L, 180_000L, "tA", "tB"))
+            assertFalse(BassSwapTransitionEngine.shouldPrepareLocalDeckNow(160_000L, 165_000L))
+            assertNull(
+                BassSwapTransitionEngine.resolveLocalPlayerMixPlan(
+                    contextUri = "spotify:playlist:pm_test",
+                    fromTrackId = "tA",
+                    toTrackId = "tB",
+                    durationAMs = 180_000L,
+                    durationBMs = 180_000L,
+                    bpmA = 124f,
+                    bpmB = 124f,
+                ),
+            )
+
+            // 2. INSTANT_NO_PRELOAD: zero startup preload, arms only in late transition window
+            PreloadModePref.setForTesting(PreloadMode.INSTANT_NO_PRELOAD)
+            assertTrue(PreloadMode.INSTANT_NO_PRELOAD.allowsPlaylistMixTransitions)
+            assertFalse(PreloadMode.INSTANT_NO_PRELOAD.allowsBackgroundAnalysis)
+            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(1_000L, 180_000L, "tA", "tB"))
+            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(50_000L, 180_000L, "tA", "tB"))
+            assertTrue(BassSwapTransitionEngine.shouldPreloadNativeTrack(162_000L, 180_000L, "tA", "tB"))
+
+            // 3. PRE_ARMED_MIX: waits 3 seconds after song start before pre-arming standby deck
+            PreloadModePref.setForTesting(PreloadMode.PRE_ARMED_MIX)
+            assertFalse(BassSwapTransitionEngine.shouldPreloadNativeTrack(1_500L, 180_000L, "tA", "tB"))
+            assertTrue(BassSwapTransitionEngine.shouldPreloadNativeTrack(3_200L, 180_000L, "tA", "tB"))
+            assertNotNull(
+                BassSwapTransitionEngine.resolveLocalPlayerMixPlan(
+                    contextUri = "spotify:playlist:pm_test",
+                    fromTrackId = "tA",
+                    toTrackId = "tB",
+                    durationAMs = 180_000L,
+                    durationBMs = 180_000L,
+                    bpmA = 124f,
+                    bpmB = 124f,
+                ),
+            )
+        } finally {
+            PreloadModePref.setForTesting(prevMode)
+            PlaylistMixRepository.setMixEnabled(null, "spotify:playlist:pm_test", false)
+            PlaylistMixRepository.activePlaylistId = null
+        }
+    }
+
+    @Test
+    fun deckHardwareDspAndStemMixerOrthogonalAudioMath() {
+        // Bass Swap hardware dB curve: 0.0 -> -30 dB, 0.5 -> -15 dB, 1.0 -> 0 dB
+        assertEquals(-30.0f, DeckHardwareDsp.bassCutDbFor(0.0f), 1e-4f)
+        assertEquals(-15.0f, DeckHardwareDsp.bassCutDbFor(0.5f), 1e-4f)
+        assertEquals(0.0f, DeckHardwareDsp.bassCutDbFor(1.0f), 1e-4f)
+
+        // Filter Sweep cutoff curve: 0.0 -> 400 Hz LP, 0.5 -> null (Flat), 1.0 -> 2,500 Hz HP
+        assertEquals(400.0f, DeckHardwareDsp.lowPassCutoffHz(0.0f) ?: 0f, 1.0f)
+        assertNull(DeckHardwareDsp.lowPassCutoffHz(0.5f))
+        assertNull(DeckHardwareDsp.highPassCutoffHz(0.5f))
+        assertEquals(2_500.0f, DeckHardwareDsp.highPassCutoffHz(1.0f) ?: 0f, 1.0f)
+
+        // Idle bit-exact pass-through in PCM fallback processor
+        val controller = StemMixerController("TestDeck")
+        controller.configure(androidx.media3.common.audio.AudioProcessor.AudioFormat(44_100, 2, androidx.media3.common.C.ENCODING_PCM_16BIT))
+        controller.flush()
+        val pcmIn = ByteBuffer.allocateDirect(512).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until 256) {
+            pcmIn.putShort(((i * 97) % 16_000 - 8_000).toShort())
+        }
+        pcmIn.flip()
+        val expected = ByteArray(512)
+        pcmIn.duplicate().get(expected)
+        controller.queueInput(pcmIn)
+        val out = controller.output
+        val actual = ByteArray(out.remaining())
+        out.get(actual)
+        org.junit.Assert.assertArrayEquals(expected, actual)
+    }
+
+    @Test
+    fun strictTabIsolationNeverBleedsBetweenVolumeBassAndFilter() {
+        val base = TransitionPresets.applyStyle(
+            TrackTransitionConfig.defaultFor("pl_iso", "a", "b", 124f, 124f),
+            TransitionStyle.BASS_SWAP,
+        )
+
+        // FULL_PREVIEW is strictly read-only
+        assertNull(hitTestCurveHandle(Offset(50f, 50f), 0f, 200f, 200f, base, EditorCurveTab.FULL_PREVIEW, 30f))
+        assertEquals(base, dragCurveHandle(base, EditorCurveTab.FULL_PREVIEW, 0, 1, 0.4f, 0.3f))
+        assertEquals(base, insertCurveControlPoint(base, EditorCurveTab.FULL_PREVIEW, true, 0.4f, 0.3f))
+
+        // Dragging Volume never mutates Bass or Filter curves
+        val volEdited = dragCurveHandle(base, EditorCurveTab.VOLUME, 0, 1, 0.35f, 0.62f)
+        assertEquals(base.deckABassCurve, volEdited.deckABassCurve)
+        assertEquals(base.deckBBassCurve, volEdited.deckBBassCurve)
+        assertEquals(base.deckAFilterCurve, volEdited.deckAFilterCurve)
+        assertEquals(base.deckBFilterCurve, volEdited.deckBFilterCurve)
+
+        // Dragging Bass never mutates Volume or Filter curves
+        val bassEdited = dragCurveHandle(base, EditorCurveTab.BASS, 0, 1, 0.42f, 0.15f)
+        assertEquals(base.deckAVolumeCurve, bassEdited.deckAVolumeCurve)
+        assertEquals(base.deckBVolumeCurve, bassEdited.deckBVolumeCurve)
+        assertEquals(base.deckAFilterCurve, bassEdited.deckAFilterCurve)
+        assertEquals(base.deckBFilterCurve, bassEdited.deckBFilterCurve)
+
+        // Dragging Filter never mutates Volume or Bass curves
+        val filterInserted = insertCurveControlPoint(base, EditorCurveTab.FILTER, true, 0.5f, 0.85f)
+        assertEquals(base.deckAVolumeCurve, filterInserted.deckAVolumeCurve)
+        assertEquals(base.deckBVolumeCurve, filterInserted.deckBVolumeCurve)
+        assertEquals(base.deckABassCurve, filterInserted.deckABassCurve)
+        assertEquals(base.deckBBassCurve, filterInserted.deckBBassCurve)
+    }
+
+    @Test
+    fun saveAndReloadCustomPairTransitionRoundTrip() {
+        val prevMode = PreloadModePref.current
+        try {
+            PreloadModePref.setForTesting(PreloadMode.PRE_ARMED_MIX)
+            PlaylistMixRepository.setMixEnabled(null, "spotify:playlist:save_pl", true)
+            val custom = TrackTransitionConfig.defaultFor("save_pl", "song_1", "song_2", 122f, 124f).copy(
+                transitionStyle = TransitionStyle.CUSTOM,
+                overlapBars = 4,
+                overlapDurationMs = 7_869L,
+                deckACueOutMs = 11_500L,
+                deckBCueInMs = 3_200L,
+                deckAVolumeCurve = listOf(AutomationPoint(0f, 1f), AutomationPoint(0.5f, 0.42f), AutomationPoint(1f, 0f)),
+                deckAFilterCurve = listOf(AutomationPoint(0f, 0.5f), AutomationPoint(1f, 0.92f)),
+                customEdited = true,
+            )
+            PlaylistMixRepository.saveConfig(null, custom)
+
+            val reloaded = PlaylistMixRepository.getOrDefaultConfig("spotify:playlist:save_pl", "spotify:track:song_1", "spotify:track:song_2", 122f, 124f)
+            assertEquals(TransitionStyle.CUSTOM, reloaded.transitionStyle)
+            assertEquals(11_500L, reloaded.deckACueOutMs)
+            assertEquals(3_200L, reloaded.deckBCueInMs)
+            assertEquals(0.42f, TransitionCurveEvaluator.evaluate(reloaded.deckAVolumeCurve, 0.5f, 1f), 1e-3f)
+            assertEquals(0.92f, TransitionCurveEvaluator.evaluate(reloaded.deckAFilterCurve, 1.0f, 0.5f), 1e-3f)
+        } finally {
+            PreloadModePref.setForTesting(prevMode)
+            PlaylistMixRepository.resetConfig(null, "save_pl", "song_1", "song_2")
+            PlaylistMixRepository.setMixEnabled(null, "spotify:playlist:save_pl", false)
             PlaylistMixRepository.activePlaylistId = null
         }
     }

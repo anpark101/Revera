@@ -21,6 +21,8 @@ import com.music.spotui.data.offline.StreamHead
 import com.music.spotui.data.preferences.HiddenSongs
 import com.music.spotui.data.preferences.LosslessWifiPref
 import com.music.spotui.data.preferences.PrefetchPref
+import com.music.spotui.data.preferences.PreloadMode
+import com.music.spotui.data.preferences.PreloadModePref
 import com.music.spotui.extensions.ExtensionAudio
 import com.music.spotui.extensions.Extensions
 import kotlinx.coroutines.CoroutineScope
@@ -58,7 +60,25 @@ internal object LocalQueuePrefetch {
         repeatMode: Int,
         remainingCurrentMs: Long,
         forceRestart: Boolean = false,
+        elapsedPlayingMs: Long = PreloadMode.PRE_ARM_STEADY_PLAY_MS + 1L,
     ) {
+        when (PreloadModePref.current) {
+            PreloadMode.INSTANT_NO_PRELOAD -> {
+                prefetcher.cancel()
+                return
+            }
+            PreloadMode.LATE_30S_STANDARD -> {
+                if (remainingCurrentMs <= 0L || remainingCurrentMs > PreloadMode.LATE_STANDARD_WINDOW_MS) {
+                    prefetcher.cancel()
+                    return
+                }
+            }
+            PreloadMode.PRE_ARMED_MIX -> {
+                if (elapsedPlayingMs <= PreloadMode.PRE_ARM_STEADY_PLAY_MS) {
+                    return
+                }
+            }
+        }
         val candidates = QueuePrefetcher.selectUpcoming(
             queue = tracks,
             currentIndex = currentIndex,

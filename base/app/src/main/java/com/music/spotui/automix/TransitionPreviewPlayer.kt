@@ -1,201 +1,83 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.automix
 
-import android.content.Context
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
-import androidx.annotation.OptIn
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.data.offline.ExtStreamCache
 import com.music.spotui.data.offline.OfflineSongKey
 import com.music.spotui.data.offline.OfflineStore
-import com.music.spotui.di.Graph
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.NativeAudio
-import com.music.spotui.di.SongPlayer
 import com.music.spotui.extensions.ExtensionAudio
 import com.music.spotui.extensions.Extensions
-import kotlin.math.abs
-import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Deterministic `< 15ms` jitter Dual-Deck Preview & Seamless Loop Engine for `TransitionEditorSheet`:
- * - Pre-arms Deck A (`previewStartMs`) and Deck B (`deckBCueInMs`, `STATE_READY`, `playWhenReady = false`)
- *   immediately when `TransitionEditorSheet` opens for downloaded, local, or extension streams.
- * - Bridges pure Spotify account streams through `NativeAudio` + `DrmDualDeckCoordinator` in local
- *   Preview Loop Mode with zero concurrent streaming sessions.
- * - Exposes `currentTimelineSec` (`@Volatile`) read directly in Compose `Canvas` draw phase at 60/120fps.
+ * Real-player Transition Preview coordinator:
+ * - Zero detached/ghost `ExoPlayer` or `AudioTrack` instances.
+ * - Drives Revera's actual [LocalPlayer] (`exo` + `mix.deck`) for downloaded/extension streams and
+ *   actual [NativeAudio] (`Media3DrmPlayer` `exo` + `standbyExo`) for Spotify streams.
+ * - Pushes every live draft edit directly to [BassSwapTransitionEngine.liveConfigFlow].
  */
-@OptIn(UnstableApi::class)
 object TransitionPreviewPlayer {
 
-    private val handler by lazy { Handler(Looper.getMainLooper()) }
-    private val ioScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
-    private val musicAttrs by lazy {
-        AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
-    }
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _activePairKey = MutableStateFlow("")
-    val activePairKey: StateFlow<String> = _activePairKey.asStateFlow()
-
-    private val _isPlayingPreview = MutableStateFlow(false)
-    val isPlayingPreview: StateFlow<Boolean> = _isPlayingPreview.asStateFlow()
-
-    /** Read directly inside `Canvas` draw phase (`null` when idle; `-3.0..0.0` pre-roll, `0.0..D` overlap, `D..D+2` post-roll). */
     @Volatile
     var currentTimelineSec: Float? = null
         private set
 
     @Volatile
-    private var liveDraftConfig: TrackTransitionConfig? = null
-
-    @Volatile
     var nativeLoopPairKey: String = ""
         private set
 
-    private var armedPairKey: String = ""
-    private var armedDurAMs: Long = 180_000L
-    private var armedDurBMs: Long = 180_000L
-    private var armedFromId: String = ""
-    private var armedToId: String = ""
+    private val _isPlayingPreview = MutableStateFlow(false)
+    val isPlayingPreview: StateFlow<Boolean> = _isPlayingPreview.asStateFlow()
 
-    private var deckA: ExoPlayer? = null
-    private var deckB: ExoPlayer? = null
-    private var stemA: StemMixerController? = null
-    private var stemB: StemMixerController? = null
+    private val _activePairKey = MutableStateFlow("")
+    val activePairKey: StateFlow<String> = _activePairKey.asStateFlow()
 
-    private var usingDirectDualExo: Boolean = false
-    private var overlapTriggered: Boolean = false
-    private var overlapStartElapsedMs: Long = 0L
-    private var anchorPosAMs: Long = 0L
-    private var anchorElapsedMs: Long = 0L
-    private var preparedCueInMs: Long = -1L
+    private var localWatchJob: Job? = null
+    private var previewBackendLocal: Boolean = false
 
-    fun getLiveDraftConfig(): TrackTransitionConfig? = liveDraftConfig
-
-    fun reportExternalTimelineSec(pairKey: String, timelineSec: Float?) {
-        if (_activePairKey.value == pairKey && _isPlayingPreview.value) {
-            currentTimelineSec = timelineSec
+    fun reportExternalTimelineSec(pairKey: String, sec: Float) {
+        if (_activePairKey.value == pairKey || nativeLoopPairKey == pairKey) {
+            currentTimelineSec = sec
         }
     }
 
-    /** Pre-arms standby decoders immediately when `TransitionEditorSheet` opens. */
+    /**
+     * Registers the editor's active draft in [BassSwapTransitionEngine.liveConfigFlow] and wakes
+     * the real active player so `playerB` pre-arms at `deckBCueInMs` without spawning ghost players.
+     */
     fun preArmOnEditorOpen(
         playlistUri: String,
         fromSong: SongsModel,
         toSong: SongsModel,
-        initialConfig: TrackTransitionConfig,
+        config: TrackTransitionConfig,
     ) {
         val fromId = fromSong.spotifyTrackId.ifEmpty { fromSong.id.toString() }
         val toId = toSong.spotifyTrackId.ifEmpty { toSong.id.toString() }
         val pairKey = TrackTransitionConfig.pairKey(playlistUri, fromId, toId)
-        val norm = initialConfig.normalized()
-        liveDraftConfig = norm
-        BassSwapTransitionEngine.updateLiveEditorConfig(norm)
-        BeatGridAnalyzer.requestLazyAnalysis(listOf(fromSong, toSong))
-
-        val uriA = resolveDirectPlayableUri(fromSong)
-        val uriB = resolveDirectPlayableUri(toSong)
-        if (uriA == null || uriB == null) {
-            usingDirectDualExo = false
-            return
-        }
-        handler.post {
-            if (armedPairKey == pairKey && deckA != null && deckB != null) return@post
-            releaseDirectDecks()
-            usingDirectDualExo = true
-            armedPairKey = pairKey
-            armedFromId = TrackTransitionConfig.normalizeTrackKey(fromId)
-            armedToId = TrackTransitionConfig.normalizeTrackKey(toId)
-            armedDurAMs = fromSong.durationMs.toLong().takeIf { it > 6_000L } ?: 180_000L
-            armedDurBMs = toSong.durationMs.toLong().takeIf { it > 6_000L } ?: 180_000L
-
-            val gridA = BeatGridAnalyzer.getOrEstimate(armedFromId, armedDurAMs)
-            val gridB = BeatGridAnalyzer.getOrEstimate(armedToId, armedDurBMs)
-            val window = TrackTransitionConfig.computePreviewWindow(
-                trackADurationMs = armedDurAMs,
-                deckACueOutMs = norm.deckACueOutMs,
-                overlapDurationMs = norm.overlapDurationMs,
-            )
-            val alignedCueIn = BeatGridAnalyzer.alignCueInToDownbeat(
-                requestedCueInMs = norm.deckBCueInMs,
-                trackADurationMs = armedDurAMs,
-                deckACueOutMs = norm.deckACueOutMs,
-                gridA = gridA,
-                gridB = gridB,
-            ).coerceIn(0L, max(0L, armedDurBMs - norm.overlapDurationMs - 1_000L))
-            preparedCueInMs = alignedCueIn
-
-            val ctrlA = StemMixerController("PreviewDeckA").also {
-                it.resetToUnity(snapImmediately = true)
-                it.bindTrack(armedFromId, window.previewStartMs, armedDurAMs)
-            }
-            val ctrlB = StemMixerController("PreviewDeckB").also {
-                it.snapMutedForPreroll()
-                it.bindTrack(armedToId, alignedCueIn, armedDurBMs)
-            }
-            stemA = ctrlA
-            stemB = ctrlB
-
-            val playerA = buildPreviewExo(ctrlA, manageFocus = true)
-            val playerB = buildPreviewExo(ctrlB, manageFocus = false)
-            val (speedB, _) = TransitionTimingMath.computeTempoSyncRatio(gridA.bpm, gridB.bpm, norm.bpmSyncEnabled)
-            playerB.playbackParameters = PlaybackParameters(speedB, 1.0f)
-
-            playerA.setMediaItem(MediaItem.fromUri(uriA), window.previewStartMs)
-            playerA.playWhenReady = false
-            playerA.prepare()
-
-            playerB.setMediaItem(MediaItem.fromUri(uriB), alignedCueIn)
-            playerB.playWhenReady = false
-            playerB.prepare()
-
-            deckA = playerA
-            deckB = playerB
-        }
+        _activePairKey.value = pairKey
+        BassSwapTransitionEngine.updateLiveEditorConfig(config.normalized())
     }
 
-    /** Updates draft parameters in `< 15ms` while previewing or pre-armed without saving to DB. */
+    /** Updates draft parameters in `< 20ms` on Revera's real active players without saving to DB. */
     fun updateDraftConfig(config: TrackTransitionConfig, cueShifted: Boolean = false) {
         val norm = config.normalized()
-        liveDraftConfig = norm
         BassSwapTransitionEngine.updateLiveEditorConfig(norm)
-        if (cueShifted) {
-            handler.post {
-                val b = deckB
-                if (b != null && !overlapTriggered && abs(preparedCueInMs - norm.deckBCueInMs) > 20L) {
-                    preparedCueInMs = norm.deckBCueInMs
-                    b.seekTo(norm.deckBCueInMs)
-                }
-                if (usingDirectDualExo && _isPlayingPreview.value && overlapTriggered) {
-                    // Re-anchor cleanly to new cue window when user drags waveforms mid-preview
-                    restartDirectLoopCycle(norm)
-                }
-            }
+        if (cueShifted && _isPlayingPreview.value) {
             NativeAudio.refreshMixPlan()
         }
     }
@@ -217,35 +99,58 @@ object TransitionPreviewPlayer {
 
         stopPreview(pauseExternal = false)
         val norm = config.normalized()
-        liveDraftConfig = norm
         BassSwapTransitionEngine.updateLiveEditorConfig(norm)
-        PlaylistMixRepository.activePlaylistId = TrackTransitionConfig.normalizePlaylistKey(playlistUri)
+        PlaylistMixRepository.onPlaybackContextChanged(playlistUri)
         _activePairKey.value = pairKey
+        nativeLoopPairKey = pairKey
         _isPlayingPreview.value = true
         PlaylistMixRepository.setPreviewActive(true)
 
-        val uriA = resolveDirectPlayableUri(fromSong)
-        val uriB = resolveDirectPlayableUri(toSong)
-        if (uriA != null && uriB != null) {
-            runCatching { SongPlayer.pause() }
-            preArmOnEditorOpen(playlistUri, fromSong, toSong, norm)
-            handler.post { startDirectLoop(norm) }
-        } else {
-            // Encrypted Spotify CDN dual-deck path via NativeAudio + DrmDualDeckCoordinator
-            usingDirectDualExo = false
-            nativeLoopPairKey = pairKey
-            val durAMs = fromSong.durationMs.toLong().takeIf { it > 6_000L } ?: 180_000L
-            val window = TrackTransitionConfig.computePreviewWindow(
-                trackADurationMs = durAMs,
-                deckACueOutMs = norm.deckACueOutMs,
-                overlapDurationMs = norm.overlapDurationMs,
-            )
-            currentTimelineSec = -(window.prerollDurationMs / 1_000.0f)
-            runCatching { LocalPlayer.pause() }
-            val cleanFrom = TrackTransitionConfig.normalizeTrackKey(fromId)
-            val cleanTo = TrackTransitionConfig.normalizeTrackKey(toId)
-            val ctxUri = playlistUri.takeIf { it.startsWith("spotify:") } ?: "spotify:track:$cleanFrom"
-            ioScope.launch {
+        val durAMs = fromSong.durationMs.toLong().takeIf { it > 6_000L } ?: 180_000L
+        val window = TrackTransitionConfig.computePreviewWindow(
+            trackADurationMs = durAMs,
+            deckACueOutMs = norm.deckACueOutMs,
+            overlapDurationMs = norm.overlapDurationMs,
+        )
+        currentTimelineSec = -(window.prerollDurationMs / 1_000.0f)
+
+        val cleanFrom = TrackTransitionConfig.normalizeTrackKey(fromId)
+        val cleanTo = TrackTransitionConfig.normalizeTrackKey(toId)
+        val bothDownloaded = runCatching {
+            OfflineStore.isDownloaded(OfflineSongKey.of(fromSong)) &&
+                OfflineStore.isDownloaded(OfflineSongKey.of(toSong))
+        }.getOrDefault(false)
+
+        if (bothDownloaded) {
+            previewBackendLocal = true
+            startLocalRealPlayerPreview(playlistUri, fromSong, toSong, window.previewStartMs, pairKey, durAMs)
+            return
+        }
+
+        val hasExtSource = runCatching { Extensions.hasAudioSource() }.getOrDefault(false)
+        ioScope.launch {
+            val routedLocal = if (hasExtSource && cleanFrom.isNotBlank()) {
+                runCatching {
+                    ExtensionAudio.route(
+                        trackId = cleanFrom,
+                        songs = listOf(fromSong, toSong),
+                        context = "Transition Preview",
+                        shuffle = false,
+                        contextUri = playlistUri,
+                        startMs = window.previewStartMs,
+                    )
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+
+            if (routedLocal) {
+                previewBackendLocal = true
+                startLocalLoopMonitor(playlistUri, fromSong, toSong, pairKey, durAMs)
+            } else {
+                previewBackendLocal = false
+                withContext(Dispatchers.Main) { runCatching { LocalPlayer.pause() } }
+                val ctxUri = playlistUri.takeIf { it.startsWith("spotify:") } ?: "spotify:track:$cleanFrom"
                 runCatching {
                     NativeAudio.play(
                         contextUri = ctxUri,
@@ -255,221 +160,122 @@ object TransitionPreviewPlayer {
                         order = listOf("spotify:track:$cleanFrom", "spotify:track:$cleanTo"),
                         shuffle = false,
                     )
+                    NativeAudio.refreshMixPlan()
                 }.onFailure {
-                    handler.post { stopPreview(pauseExternal = false) }
+                    postMain { stopPreview(pauseExternal = false) }
                 }
+            }
+        }
+    }
+
+    private fun startLocalRealPlayerPreview(
+        playlistUri: String,
+        fromSong: SongsModel,
+        toSong: SongsModel,
+        startMs: Long,
+        pairKey: String,
+        fallbackDurAMs: Long,
+    ) {
+        postMain {
+            val pair = listOf(ExtensionAudio.localTrack(fromSong), ExtensionAudio.localTrack(toSong))
+            LocalPlayer.play(
+                list = pair,
+                index = 0,
+                shuffle = false,
+                context = "Transition Preview",
+                contextUri = playlistUri,
+                startMs = startMs,
+            )
+            LocalPlayer.autoMixSettingsChanged()
+        }
+        startLocalLoopMonitor(playlistUri, fromSong, toSong, pairKey, fallbackDurAMs)
+    }
+
+    private fun startLocalLoopMonitor(
+        playlistUri: String,
+        fromSong: SongsModel,
+        toSong: SongsModel,
+        pairKey: String,
+        fallbackDurAMs: Long,
+    ) {
+        localWatchJob?.cancel()
+        val cleanTo = TrackTransitionConfig.normalizeTrackKey(toSong.spotifyTrackId.ifEmpty { toSong.id.toString() })
+        localWatchJob = ioScope.launch {
+            var postRollEnteredAt = 0L
+            while (isActive && _isPlayingPreview.value && nativeLoopPairKey == pairKey) {
+                val cfg = BassSwapTransitionEngine.liveConfigFlow.value
+                if (cfg != null) {
+                    val curTrack = withContext(Dispatchers.Main) { LocalPlayer.current() }
+                    val curId = withContext(Dispatchers.Main) {
+                        curTrack?.let { LocalPlayer.spotifyIdOf(it).ifEmpty { it.uri.toString() } }.orEmpty()
+                    }
+                    val pos = withContext(Dispatchers.Main) { LocalPlayer.position() }
+                    val dur = withContext(Dispatchers.Main) { LocalPlayer.duration().takeIf { it > 6_000L } ?: fallbackDurAMs }
+                    val window = TrackTransitionConfig.computePreviewWindow(dur, cfg.deckACueOutMs, cfg.overlapDurationMs)
+                    val overlapActive = BassSwapTransitionEngine.liveOverlap.value != null
+                    if (!overlapActive && TrackTransitionConfig.normalizeTrackKey(curId) != cleanTo) {
+                        postRollEnteredAt = 0L
+                        currentTimelineSec = (pos - window.transitionTriggerMs).toFloat() / 1_000.0f
+                    } else if (!overlapActive && TrackTransitionConfig.normalizeTrackKey(curId) == cleanTo) {
+                        val now = System.currentTimeMillis()
+                        if (postRollEnteredAt == 0L) postRollEnteredAt = now
+                        val postElapsed = now - postRollEnteredAt
+                        currentTimelineSec = (cfg.overlapDurationMs + postElapsed).toFloat() / 1_000.0f
+                        if (postElapsed >= window.postRollDurationMs) {
+                            postRollEnteredAt = 0L
+                            withContext(Dispatchers.Main) {
+                                val pair = listOf(ExtensionAudio.localTrack(fromSong), ExtensionAudio.localTrack(toSong))
+                                LocalPlayer.play(
+                                    list = pair,
+                                    index = 0,
+                                    shuffle = false,
+                                    context = "Transition Preview",
+                                    contextUri = playlistUri,
+                                    startMs = window.previewStartMs,
+                                )
+                                LocalPlayer.autoMixSettingsChanged()
+                            }
+                        }
+                    }
+                }
+                delay(20L)
             }
         }
     }
 
     fun stopPreview(pauseExternal: Boolean = false) {
-        val hasMainLooper = runCatching { Looper.getMainLooper() }.getOrNull() != null
-        if (hasMainLooper) {
-            handler.removeCallbacks(directClockTick)
-        }
-        val wasNative = nativeLoopPairKey.isNotEmpty()
+        localWatchJob?.cancel()
+        localWatchJob = null
+        val wasNative = nativeLoopPairKey.isNotEmpty() && !previewBackendLocal
+        val wasLocal = nativeLoopPairKey.isNotEmpty() && previewBackendLocal
         nativeLoopPairKey = ""
-        overlapTriggered = false
         currentTimelineSec = null
         val wasPlaying = _isPlayingPreview.value
         _isPlayingPreview.value = false
         PlaylistMixRepository.setPreviewActive(false)
-        _activePairKey.value = ""
 
-        if (hasMainLooper) {
-            handler.post {
-                deckA?.pause()
-                deckB?.pause()
-                stemA?.resetToUnity(snapImmediately = true)
-                stemB?.snapMutedForPreroll()
-            }
-        }
-        if (wasPlaying && wasNative) {
-            NativeAudio.refreshMixPlan()
-            if (pauseExternal) {
-                ioScope.launch { runCatching { NativeAudio.pause() } }
+        if (wasPlaying) {
+            if (wasNative) {
+                NativeAudio.refreshMixPlan()
+                if (pauseExternal) {
+                    ioScope.launch { runCatching { NativeAudio.pause() } }
+                }
+            } else if (wasLocal && pauseExternal) {
+                postMain { runCatching { LocalPlayer.pause() } }
             }
         }
     }
 
-    /** Called by `DisposableEffect` on `TransitionEditorSheet` close: frees all preview decoders & DSP. */
+    /** Called on `TransitionEditorSheet` close: clears live draft & restores unity audition state. */
     fun releaseAll() {
         stopPreview(pauseExternal = false)
-        liveDraftConfig = null
+        _activePairKey.value = ""
+        BassSwapTransitionEngine.clearImmediateSliderAudition()
         BassSwapTransitionEngine.updateLiveEditorConfig(null)
-        if (runCatching { Looper.getMainLooper() }.getOrNull() != null) {
-            handler.post { releaseDirectDecks() }
-        }
     }
 
-    private fun startDirectLoop(cfg: TrackTransitionConfig) {
-        val a = deckA ?: return
-        val b = deckB ?: return
-        val window = TrackTransitionConfig.computePreviewWindow(armedDurAMs, cfg.deckACueOutMs, cfg.overlapDurationMs)
-        val gridA = BeatGridAnalyzer.getOrEstimate(armedFromId, armedDurAMs)
-        val gridB = BeatGridAnalyzer.getOrEstimate(armedToId, armedDurBMs)
-        val alignedCueIn = BeatGridAnalyzer.alignCueInToDownbeat(
-            requestedCueInMs = cfg.deckBCueInMs,
-            trackADurationMs = armedDurAMs,
-            deckACueOutMs = cfg.deckACueOutMs,
-            gridA = gridA,
-            gridB = gridB,
-        ).coerceIn(0L, max(0L, armedDurBMs - cfg.overlapDurationMs - 1_000L))
-        preparedCueInMs = alignedCueIn
-
-        val (speedB, _) = TransitionTimingMath.computeTempoSyncRatio(gridA.bpm, gridB.bpm, cfg.bpmSyncEnabled)
-        b.pause()
-        b.playbackParameters = PlaybackParameters(speedB, 1.0f)
-        b.seekTo(alignedCueIn)
-        stemB?.snapMutedForPreroll()
-
-        stemA?.resetToUnity(snapImmediately = true)
-        if (abs(a.currentPosition - window.previewStartMs) > 80L) {
-            a.seekTo(window.previewStartMs)
-        }
-        overlapTriggered = false
-        anchorPosAMs = window.previewStartMs
-        anchorElapsedMs = SystemClock.elapsedRealtime()
-        a.playWhenReady = true
-        handler.removeCallbacks(directClockTick)
-        handler.post(directClockTick)
-    }
-
-    private fun restartDirectLoopCycle(cfg: TrackTransitionConfig) {
-        if (!_isPlayingPreview.value) return
-        startDirectLoop(cfg)
-    }
-
-    /** 10ms drift-compensated clock driving `< 15ms` Deck B trigger, real-time DSP, and seamless looping. */
-    private val directClockTick = object : Runnable {
-        override fun run() {
-            if (!_isPlayingPreview.value || !usingDirectDualExo) return
-            val a = deckA ?: return
-            val b = deckB ?: return
-            val cfg = liveDraftConfig ?: return
-            val gridA = BeatGridAnalyzer.getOrEstimate(armedFromId, armedDurAMs)
-            val gridB = BeatGridAnalyzer.getOrEstimate(armedToId, armedDurBMs)
-            val window = TrackTransitionConfig.computePreviewWindow(armedDurAMs, cfg.deckACueOutMs, cfg.overlapDurationMs)
-            val now = SystemClock.elapsedRealtime()
-
-            if (!overlapTriggered) {
-                val rawPosA = a.currentPosition.coerceAtLeast(0L)
-                if (rawPosA != anchorPosAMs) {
-                    anchorPosAMs = rawPosA
-                    anchorElapsedMs = now
-                }
-                val interpPosA = if (a.isPlaying) {
-                    anchorPosAMs + (now - anchorElapsedMs).coerceIn(0L, 50L)
-                } else {
-                    rawPosA
-                }
-                currentTimelineSec = (interpPosA - window.transitionTriggerMs).toFloat() / 1_000.0f
-
-                if (interpPosA >= window.transitionTriggerMs && b.playbackState == Player.STATE_READY) {
-                    overlapTriggered = true
-                    overlapStartElapsedMs = now
-                    val (speedB, _) = TransitionTimingMath.computeTempoSyncRatio(gridA.bpm, gridB.bpm, cfg.bpmSyncEnabled)
-                    b.playbackParameters = PlaybackParameters(speedB, 1.0f)
-                    val frame0 = TransitionCurveEvaluator.sample(cfg, 0.0f, gridA.bpm, gridB.bpm)
-                    stemA?.applyFrame(frame0, isDeckA = true)
-                    stemB?.applyFrame(frame0, isDeckA = false)
-                    b.playWhenReady = true
-                }
-                handler.postDelayed(this, 10L)
-                return
-            }
-
-            val elapsed = (now - overlapStartElapsedMs).coerceAtLeast(0L)
-            val ovMs = window.overlapDurationMs.coerceAtLeast(1L)
-            val t = (elapsed.toFloat() / ovMs.toFloat()).coerceIn(0.0f, 1.0f)
-            val frame = TransitionCurveEvaluator.sample(cfg, t, gridA.bpm, gridB.bpm)
-            stemA?.applyFrame(frame, isDeckA = true)
-            stemB?.applyFrame(frame, isDeckA = false)
-            currentTimelineSec = elapsed.toFloat() / 1_000.0f
-
-            if (elapsed >= ovMs && a.isPlaying) {
-                a.pause()
-            }
-            if (elapsed >= ovMs) {
-                val (speedB, locked) = TransitionTimingMath.computeTempoSyncRatio(gridA.bpm, gridB.bpm, cfg.bpmSyncEnabled)
-                if (locked) {
-                    val postK = ((elapsed - ovMs).toFloat() / window.postRollDurationMs.coerceAtLeast(1L).toFloat())
-                        .coerceIn(0.0f, 1.0f)
-                    val smooth = postK * postK * (3.0f - 2.0f * postK)
-                    val curSpd = speedB + (1.0f - speedB) * smooth
-                    if (abs(b.playbackParameters.speed - curSpd) > 0.001f) {
-                        b.playbackParameters = PlaybackParameters(curSpd, 1.0f)
-                    }
-                }
-            }
-            if (elapsed >= ovMs + window.postRollDurationMs) {
-                restartDirectLoopCycle(cfg)
-                return
-            }
-            handler.postDelayed(this, 10L)
-        }
-    }
-
-    private fun buildPreviewExo(controller: StemMixerController, manageFocus: Boolean): ExoPlayer {
-        val app: Context = Graph.app
-        val rf = object : DefaultRenderersFactory(app) {
-            override fun buildAudioSink(
-                context: Context,
-                enableFloatOutput: Boolean,
-                enableAudioTrackPlaybackParams: Boolean,
-            ): AudioSink = DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(false)
-                .setEnableAudioTrackPlaybackParams(true)
-                .setAudioProcessors(arrayOf(controller))
-                .build()
-        }
-        return ExoPlayer.Builder(app, rf)
-            .setLooper(Looper.getMainLooper())
-            .setAudioAttributes(musicAttrs, manageFocus)
-            .setHandleAudioBecomingNoisy(manageFocus)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .setLoadControl(
-                DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(15_000, 45_000, 150, 400)
-                    .setBackBuffer(10_000, true)
-                    .build(),
-            )
-            .setMediaSourceFactory(DefaultMediaSourceFactory(ExtStreamCache.Factory(app)))
-            .build()
-            .also { exo ->
-                exo.addListener(object : Player.Listener {
-                    override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                        controller.attachHardwareSession(audioSessionId)
-                    }
-                })
-            }
-    }
-
-    private fun resolveDirectPlayableUri(song: SongsModel): Uri? {
-        val key = OfflineSongKey.of(song)
-        if (OfflineStore.isDownloaded(key)) {
-            OfflineStore.byLocalId(OfflineStore.localIdOf(key))?.let { dl ->
-                return OfflineStore.toLocalTrack(dl).uri
-            }
-        }
-        if (song.url.startsWith("content:") || song.url.startsWith("file:")) {
-            return runCatching { Uri.parse(song.url) }.getOrNull()
-        }
-        if (Extensions.hasAudioSource(key)) {
-            return ExtensionAudio.uri(song)
-        }
-        return null
-    }
-
-    private fun releaseDirectDecks() {
-        armedPairKey = ""
-        deckA?.let { runCatching { it.release() } }
-        deckB?.let { runCatching { it.release() } }
-        deckA = null
-        deckB = null
-        stemA?.releaseResources()
-        stemB?.releaseResources()
-        stemA = null
-        stemB = null
+    private fun postMain(block: () -> Unit) {
+        val looper = runCatching { Looper.getMainLooper() }.getOrNull() ?: return
+        Handler(looper).post(block)
     }
 }
