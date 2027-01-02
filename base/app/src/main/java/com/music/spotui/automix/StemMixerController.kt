@@ -30,9 +30,16 @@ import kotlin.math.tan
 @OptIn(UnstableApi::class)
 class StemMixerController(
     val deckName: String = "Deck",
+    private val bypassPipelineWhenIdle: Boolean = false,
 ) : BaseAudioProcessor() {
 
     private val hardwareDsp = DeckHardwareDsp(deckName)
+
+    @Volatile
+    private var pipelineActive: Boolean = false
+
+    @Volatile
+    private var refreshPending: Boolean = false
 
     @Volatile
     var trackUri: String = ""
@@ -384,9 +391,20 @@ class StemMixerController(
         out.flip()
     }
 
-    internal fun consumePipelineRefreshRequest(): Boolean = false
+    private fun wantsProcessing(): Boolean =
+        !bypassPipelineWhenIdle || activeMixing || !isSettledAtUnity() || PlaylistMixRepository.isMixActiveNow()
+
+    override fun isActive(): Boolean = super.isActive() && wantsProcessing()
+
+    internal fun consumePipelineRefreshRequest(): Boolean {
+        if (!bypassPipelineWhenIdle || !super.isActive() || pipelineActive || refreshPending || !wantsProcessing()) return false
+        refreshPending = true
+        return true
+    }
 
     override fun onFlush() {
+        refreshPending = false
+        pipelineActive = outputAudioFormat != AudioProcessor.AudioFormat.NOT_SET && wantsProcessing()
         if (!activeMixing) {
             stemEngine?.reset()
             resetFilters()
@@ -394,6 +412,8 @@ class StemMixerController(
     }
 
     override fun onReset() {
+        pipelineActive = false
+        refreshPending = false
         resetToUnity(snapImmediately = true)
         releaseResources()
     }

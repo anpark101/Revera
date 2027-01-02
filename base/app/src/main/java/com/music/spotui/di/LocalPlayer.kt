@@ -166,7 +166,7 @@ object LocalPlayer {
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioTrackBufferSizeProvider(PCM_BUFFER)
             val stage = com.music.spotui.automix.SegueProcessor()
-            val stemStage = com.music.spotui.automix.StemMixerController("LocalDeck")
+            val stemStage = com.music.spotui.automix.StemMixerController("LocalDeck", bypassPipelineWhenIdle = true)
             val reverb = ReverbProcessor()
             lastSegueStage = stage; lastStemStage = stemStage
             val procs = arrayOf(stage, stemStage, EqualizerProcessor(), KaraokeVocalProcessor(),
